@@ -12,7 +12,14 @@ Everything the repo cannot do for itself. Work top to bottom.
 3. **Smoke `install.bat` on a machine or VM without Python** — branch 3
    (the uv path) could not be fully exercised on the dev box (its network
    blocks uv's CPython download).
-4. **Fresh-history public branch** (so drafts of the private repo's history
+4. **Publishing later versions** (public is an orphan branch, so plain
+   merge refuses with "unrelated histories" — take main's tree instead):
+       git checkout public
+       git checkout main -- .
+       git commit -m "<release note>"
+       git push origin public
+       git checkout main
+5. **Fresh-history public branch** (first release only — already done) (so drafts of the private repo's history
    never publish):
        git checkout --orphan public
        git add -A && git commit -m "Wikimatica"
@@ -20,4 +27,4 @@ Everything the repo cannot do for itself. Work top to bottom.
        git push -u origin public
    Set `public` as the default branch on GitHub, then optionally rename it
    to main in the GitHub UI.
-5. **Tag it**: `git tag v0.1.0 && git push --tags`.
+6. **Tag it**: `git tag v0.1.0 && git push --tags`.
