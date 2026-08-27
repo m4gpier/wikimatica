@@ -1,0 +1,24 @@
+{% extends "base.html" %}
+{% block title %}All features · {{ world.name }}{% endblock %}
+{% block content %}
+<h1>All features · {{ world.name }}</h1>
+<p class="muted" style="margin-top:0">Every page this world offers, one line each.
+The concepts behind them live on the <a href="/help">Help page</a>.</p>
+
+<div class="card">
+  <p class="muted" style="margin-top:0">Everything this world offers, one line each —
+    the full tour lives on the <a href="/help">Help page</a>.</p>
+  <div class="twocol">
+    {% for g in nav_groups if g.world %}
+    <div>
+      <span class="nglabel">{{ g.label }}</span>
+      {% for it in g["items"] %}
+      <p style="margin:0.3rem 0; font-size:0.9rem">
+        <a href="{{ wp ~ it.path }}"><strong>{{ it.label }}</strong></a>
+        <span class="muted">— {{ it.help }}</span></p>
+      {% endfor %}
+    </div>
+    {% endfor %}
+  </div>
+</div>
+{% endblock %}

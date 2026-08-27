@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% block title %}{{ world.name }}{% endblock %}</title>
+{# The favicon rides along as a data URI: an exported wiki is opened from
+   the filesystem, where an /assets/ path would resolve to nothing. #}
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64' fill='none'%3E%3Cstyle%3E.s%7Bstroke:%231a1a1a%7D.f%7Bfill:%231a1a1a%7D@media(prefers-color-scheme:dark)%7B.s%7Bstroke:%23fafaf9%7D.f%7Bfill:%23fafaf9%7D%7D%3C/style%3E%3Cpath class='s' d='M16 12 V52' stroke-width='10' stroke-linecap='round'/%3E%3Cpath class='s' d='M16 32 H34' stroke-width='10' stroke-linecap='round'/%3E%3Ccircle class='f' cx='46' cy='32' r='9'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Spectral:wght@400;600;700&family=Source+Sans+3:wght@400;600;700&family=IBM+Plex+Mono:wght@400;500&display=swap">
+<style id="theme">{{ theme_css | safe }}</style>
+<style>
+{% include "_stylecore.html" %}
+  /* Export-only chrome on top of the shared core. */
+  :root { --header-h:0px; }
+  [id] { scroll-margin-top: calc(var(--header-h) + 0.5rem); }
+  header.top { display:flex; align-items:center; gap:1rem; flex-wrap:wrap;
+    padding:0.55rem 1.25rem; background:var(--surface); border-bottom:1px solid var(--line); }
+  @media (min-width: 768px) {
+    header.top { position:sticky; top:0; z-index:40; box-shadow:0 1px 8px var(--scrim-1); }
+  }
+  header.top .brand { font-family:var(--font-display); font-weight:700; font-size:1.15rem;
+    color:var(--ink); text-decoration:none; white-space:nowrap; }
+  header.top nav { display:flex; gap:1rem; flex-wrap:wrap; align-items:center; }
+  header.top a { color:var(--accent-ink); text-decoration:none; font-size:0.95rem; }
+  header.top a:hover { text-decoration:underline; }
+  header.top .export-note { margin-left:auto; font-family:var(--font-mono);
+    font-size:0.72rem; color:var(--ink-soft); }
+  .infobox img { width:100%; display:block; border-bottom:1px solid var(--line);
+    margin:0; }
+</style>
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="index.html">{{ world.name }}</a>
+  <nav>
+    <a href="index.html">Index</a>
+  </nav>
+  <span class="export-note">static wiki export{% if generated %} · {{ generated }}{% endif %}
+    {%- if asof %} · as of {{ asof.label }}{% endif %}</span>
+</header>
+<main>
+{% block content %}{% endblock %}
+</main>
+<script>
+(() => {
+  const hd = document.querySelector('header.top');
+  const set = () => document.documentElement.style.setProperty('--header-h',
+    (matchMedia('(min-width: 768px)').matches ? hd.offsetHeight : 0) + 'px');
+  set();
+  addEventListener('resize', set);
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,58 @@
+{% extends "base.html" %}
+{% block title %}Scan · {{ world.name }}{% endblock %}
+{% block content %}
+<h1>Scan preview · {{ world.name }}</h1>
+<p class="muted">Nothing is sent to the LLM until you confirm. Uncheck chapters to trim the run.</p>
+
+{% if warnings %}
+<div class="card" style="border-color:var(--stale)">
+  <strong>Some sources were skipped:</strong>
+  <ul style="margin:0.4rem 0 0">
+    {% for w in warnings %}<li class="muted">{{ w }}</li>{% endfor %}
+  </ul>
+</div>
+{% endif %}
+
+{% if deltas %}
+<form method="post" action="/world/{{ world.id }}/scan"
+      data-run-modal="Scanning the selected chapters"
+      data-run-done="/world/{{ world.id }}/queue"
+      data-run-done-label="See what it found">
+<div class="overflow"><table>
+  <tr><th></th><th>Work</th><th>Chapter</th><th>Change</th><th>Est. tokens</th></tr>
+  {% for d in deltas %}
+  <tr>
+    <td><input type="checkbox" name="chapter_ids" value="{{ d.chapter_id }}" checked></td>
+    <td>{{ d.work_title }}</td>
+    <td>Ch {{ d.ordinal }}{% if d.title %} · {{ d.title }}{% endif %}</td>
+    <td><span class="pill {{ 'ok' if d.kind == 'new' else 'warn' }}">{{ d.kind }}</span>
+        {% if d.is_excerpt %}<span class="muted">(changed paragraphs only)</span>{% endif %}</td>
+    <td class="mono">{{ "{:,}".format(d.est_tokens) }}</td>
+  </tr>
+  {% endfor %}
+</table></div>
+
+<div class="card">
+  <h2 style="margin-top:0">Cost by model · raw estimate {{ "{:,}".format(est.raw_tokens) }} tokens</h2>
+  {{ cost_table(est) }}
+  <div class="row" style="margin-top:1rem">
+    <label>Model
+      <select name="model">
+        {% for g in est.groups %}
+        <optgroup label="{{ g.label }}">
+          {% for o in g.options %}
+          <option value="{{ o.value }}" {{ 'selected' if o.value == default_model }}>{{ o.name }}</option>
+          {% endfor %}
+        </optgroup>
+        {% endfor %}
+      </select>
+    </label>
+    <label><input type="checkbox" name="override" value="true"> Override budget cap (this run only, logged)</label>
+    <button>Run scan</button>
+  </div>
+</div>
+</form>
+{% else %}
+<p>Everything is up to date. No chapter needs extraction, so this scan costs zero tokens.</p>
+{% endif %}
+{% endblock %}

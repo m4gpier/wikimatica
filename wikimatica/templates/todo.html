@@ -1,0 +1,154 @@
+{% extends "base.html" %}
+{% block title %}To run · {{ world.name }}{% endblock %}
+{% block content %}
+<h1 style="margin-bottom:0.15rem">To run · {{ world.name }}</h1>
+<p class="muted" style="margin:0.2rem 0 1rem">Everything the LLM can do for you
+right now. Pick exactly what to run — nothing starts until you press a button,
+and every run is previewed and budgeted first.</p>
+
+<style>
+  .run-bar { position:sticky; top:var(--header-h, 0px); z-index:5;
+    background:var(--side-bg); border:1px solid var(--line); border-radius:8px;
+    padding:0.5rem 0.7rem; margin-bottom:0.6rem; gap:0.5rem 0.8rem;
+    flex-wrap:wrap; }
+  .run-list { border:1px solid var(--line); border-radius:8px;
+    padding:0.35rem 0.8rem; max-height:26rem; overflow-y:auto; }
+  .run-row { display:flex; align-items:center; gap:0.6rem; padding:0.18rem 0; }
+  .run-row .who { flex:1; overflow:hidden; text-overflow:ellipsis;
+    white-space:nowrap; }
+  .run-row.hide { display:none; }
+</style>
+
+{% if running %}
+<div class="card" style="border-left:3px solid var(--accent); margin-bottom:0.9rem">
+  <div class="row">
+    <span>{{ running | length }} run{{ 's' if running | length != 1 }} already in
+      progress ({{ running | map(attribute='kind') | join(', ') }}).</span>
+    <a href="/world/{{ world.id }}/runs" style="margin-left:auto">
+      <button type="button" class="quiet">Watch progress</button></a>
+  </div>
+</div>
+{% endif %}
+
+{# 1. Scanning comes first: facts have to exist before articles can use them. #}
+<h2 style="margin-top:0">Chapters to scan <span class="pill {{ 'warn' if unscanned else '' }}">{{ unscanned }}</span></h2>
+{% if unscanned %}
+<div class="row card" style="padding:0.6rem 1rem">
+  <span>{{ unscanned }} chapter{{ 's' if unscanned != 1 }} changed or never scanned —
+    scanning extracts their entities, facts, and threads.</span>
+  <a href="/world/{{ world.id }}/scan" style="margin-left:auto">
+    <button type="button">Preview a scan</button></a>
+</div>
+{% else %}
+<p class="muted">Every chapter is scanned and up to date.</p>
+{% endif %}
+
+{# 2. Stubs: entities with no written article yet. #}
+<h2>Stubs — no article yet <span class="pill {{ 'warn' if stubs else '' }}">{{ stubs | length }}</span></h2>
+{% if stubs %}
+<p class="muted" style="margin-top:0">Entities whose page is still the automatic
+stub. Busiest first — mentions are the best signal for what deserves prose.</p>
+<form method="post" action="/world/{{ world.id }}/generate_selected" id="stub-form"
+      data-run-modal="Writing {{ stubs | length }} article(s)"
+      data-run-done="run" data-run-done-label="See what was written"></form>
+<div class="row run-bar">
+  <label class="muted"><input type="checkbox" onchange="pickAll('stub', this)">
+    select all</label>
+  <span class="muted mono" id="stub-count">0 selected</span>
+  <label class="muted" style="font-size:0.85rem">top
+    <input type="number" id="stub-top" value="0" min="0" style="width:3.4rem"
+           oninput="pickTop('stub')" title="Tick the N most-mentioned at once"></label>
+  {{ model_select('model', prose_model, form_id='stub-form') }}
+  <label title="Run even when the meter says this exceeds the cap">
+    <input type="checkbox" name="override" value="true" form="stub-form"> override cap</label>
+  <button form="stub-form" style="margin-left:auto"
+          onclick="return pickGuard('stub')">Generate selected</button>
+</div>
+<div class="run-list" id="stub-list">
+  {% for e in stubs %}
+  <label class="run-row" data-group="stub" data-n="{{ e.mentions }}">
+    <input type="checkbox" name="entity_ids" value="{{ e.id }}" form="stub-form"
+           onchange="pickCount('stub')">
+    <span class="who"><a href="/world/{{ world.id }}/entity/{{ e.id }}">{{ e.name }}</a></span>
+    <span class="pill">{{ e.type }}</span>
+    <span class="muted mono" style="font-size:0.78rem; min-width:4rem; text-align:right">{{ e.mentions }}×</span>
+  </label>
+  {% endfor %}
+</div>
+{% if est_stub %}<div style="margin-top:0.6rem">{{ gen_weights(est_stub) }}</div>{% endif %}
+{% else %}
+<p class="muted">Every active entity has a written article.</p>
+{% endif %}
+
+{# 3. Outdated: articles whose facts moved on since they were written. #}
+<h2>Out of date articles <span class="pill {{ 'warn' if outdated else '' }}">{{ outdated | length }}</span></h2>
+{% if outdated %}
+<p class="muted" style="margin-top:0">Articles with canon facts newer than the
+prose. Most-changed first; regenerating rewrites the article from every fact.</p>
+<form method="post" action="/world/{{ world.id }}/generate_selected" id="old-form"
+      data-run-modal="Rewriting {{ outdated | length }} article(s)"
+      data-run-done="run" data-run-done-label="See what was written"></form>
+<div class="row run-bar">
+  <label class="muted"><input type="checkbox" onchange="pickAll('old', this)">
+    select all</label>
+  <span class="muted mono" id="old-count">0 selected</span>
+  <label class="muted" style="font-size:0.85rem">at least
+    <input type="number" id="old-min" value="0" min="0" style="width:3.4rem"
+           oninput="pickMin('old')" title="Tick everything with at least N new facts">
+    new facts</label>
+  {{ model_select('model', prose_model, form_id='old-form') }}
+  <label title="Run even when the meter says this exceeds the cap">
+    <input type="checkbox" name="override" value="true" form="old-form"> override cap</label>
+  <button form="old-form" style="margin-left:auto"
+          onclick="return pickGuard('old')">Regenerate selected</button>
+</div>
+<div class="run-list" id="old-list">
+  {% for e in outdated %}
+  <label class="run-row" data-group="old" data-n="{{ e.new_facts }}">
+    <input type="checkbox" name="entity_ids" value="{{ e.id }}" form="old-form"
+           onchange="pickCount('old')">
+    <span class="who"><a href="/world/{{ world.id }}/entity/{{ e.id }}">{{ e.name }}</a></span>
+    <span class="pill">{{ e.type }}</span>
+    <span class="pill warn" style="min-width:5rem; text-align:center">+{{ e.new_facts }} facts</span>
+  </label>
+  {% endfor %}
+</div>
+{% if est_outdated %}<div style="margin-top:0.6rem">{{ gen_weights(est_outdated) }}</div>{% endif %}
+{% else %}
+<p class="muted">Every article is current with its facts.</p>
+{% endif %}
+
+<script>
+// Each section owns its own empty form; rows reach it through form="…", so
+// the per-row links stay clickable and no form ever nests inside another.
+function rows(g) {
+  return [...document.querySelectorAll('.run-row[data-group="' + g + '"]')];
+}
+function pickCount(g) {
+  const n = rows(g).filter(r => r.querySelector('input').checked).length;
+  document.getElementById(g + '-count').textContent = n + ' selected';
+}
+function pickAll(g, box) {
+  rows(g).forEach(r => r.querySelector('input').checked = box.checked);
+  pickCount(g);
+}
+function pickTop(g) {
+  const n = Number(document.getElementById(g + '-top').value) || 0;
+  rows(g).forEach((r, i) => r.querySelector('input').checked = i < n);
+  pickCount(g);
+}
+function pickMin(g) {
+  const min = Number(document.getElementById(g + '-min').value) || 0;
+  rows(g).forEach(r => r.querySelector('input').checked =
+    min > 0 && Number(r.dataset.n) >= min);
+  pickCount(g);
+}
+function pickGuard(g) {
+  const n = rows(g).filter(r => r.querySelector('input').checked).length;
+  if (!n) { alert('Nothing selected.'); return false; }
+  return confirm('Write ' + n + ' article' + (n === 1 ? '' : 's') +
+    '? The cost preview below the list is for the whole section; this run is '
+    + n + ' of them.');
+}
+</script>
+{% endblock %}

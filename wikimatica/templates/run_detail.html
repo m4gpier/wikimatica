@@ -1,0 +1,83 @@
+{% extends "base.html" %}
+{% block title %}Run #{{ run.id }} · {{ world.name }}{% endblock %}
+{% block content %}
+<p style="margin:0"><a href="/world/{{ world.id }}/runs">&larr; all runs</a></p>
+{# Swapped in place by the poller below while the run is live — no page
+   reloads, scroll position kept. #}
+<div id="live-zone" data-live="{{ '1' if run.status == 'running' else '0' }}">
+<div class="row">
+  <h1 style="margin:0">Run #{{ run.id }} · {{ run.kind }}</h1>
+  <span class="pill" title="{{ run.model }}">{{ nick(run.model) }}</span>
+  <span class="pill {{ 'ok' if run.status == 'done' else ('bad' if run.status == 'failed' else 'warn') }}">{{ run.status }}</span>
+  {% if run.status == 'running' and not run.detail.stopping %}
+  <form method="post" action="/world/{{ world.id }}/runs/{{ run.id }}/stop" class="inline"
+        onsubmit="return confirm('Stop this run? In-flight LLM calls are killed; finished chapters are kept.')">
+    <button class="danger">STOP</button>
+  </form>
+  {% elif run.detail.stopping and run.status == 'running' %}
+  <span class="pill warn">stopping…</span>
+  {% endif %}
+</div>
+
+<div class="card">
+  <div class="row mono" style="gap:2rem">
+    <span>{{ run.detail.done or 0 }}/{{ run.detail.total or 0 }} chapters</span>
+    <span>{{ "{:,}".format(totals.input) }} in / {{ "{:,}".format(totals.output) }} out</span>
+    <span>{{ "%.0f" | format(totals.seconds) }}s total</span>
+    <span>{{ totals.entities }} new entities</span>
+    <span>{{ totals.facts }} facts</span>
+  </div>
+  {% if run.detail.current %}
+  <p class="muted" style="margin-bottom:0">extracting now: {{ run.detail.current | join(', ') }}</p>
+  {% endif %}
+</div>
+
+<div class="overflow"><table>
+  <tr><th>Chapter / page</th><th>Status</th><th>Time</th><th>Tokens in/out</th>
+      <th>Extracted</th><th>I/O</th><th>Error</th></tr>
+  {% for e in events %}
+  <tr>
+    <td>{%- if e.target_kind == 'entity' -%}
+      <a href="/world/{{ world.id }}/entity/{{ e.target_id }}" title="Open the article this run wrote">{{ e.label }}</a>
+    {%- elif e.target_kind == 'chapter' -%}
+      <a href="/world/{{ world.id }}/chapter/{{ e.target_id }}" title="Open the chapter this event worked on">{{ e.label }}</a>
+    {%- elif e.target_kind == 'group' -%}
+      <a href="/world/{{ world.id }}/group/{{ e.target_id }}" title="Open the group page this run wrote">{{ e.label }}</a>
+    {%- else -%}{{ e.label }}{%- endif -%}</td>
+    <td><span class="pill {{ 'ok' if e.status == 'ok' else ('bad' if e.status == 'failed' else 'warn') }}">{{ e.status }}</span></td>
+    <td class="mono">{% if e.seconds is not none %}{{ "%.0f" | format(e.seconds) }}s{% endif %}</td>
+    <td class="mono">{{ "{:,}".format(e.input_tokens) }} / {{ "{:,}".format(e.output_tokens) }}</td>
+    <td class="mono muted">
+      {%- if e.stats.new_entities is defined -%}
+        {{ e.stats.new_entities }} ent · {{ e.stats.facts }} facts · {{ e.stats.aliases }} aliases · {{ e.stats.threads }} threads
+      {%- elif e.stats.lint_violations is defined -%}
+        {{ 'lint clean' if not e.stats.lint_violations else (e.stats.lint_violations ~ ' lint violations') }}
+      {%- endif -%}</td>
+    <td>{% if e.log_file %}<a href="/logs/{{ e.log_file }}" class="mono"
+        title="The exact prompt sent and response received for this chapter">view</a>{% endif %}</td>
+    <td class="muted" style="max-width:22rem">{{ e.error or '' }}</td>
+  </tr>
+  {% else %}
+  <tr><td colspan="6" class="muted">No events yet.</td></tr>
+  {% endfor %}
+</table></div>
+</div>
+
+{% if run.status == 'running' %}
+<script>
+(function () {
+  const tick = setInterval(async () => {
+    try {
+      const r = await fetch(location.href);
+      if (!r.ok) return;
+      const doc = new DOMParser().parseFromString(await r.text(), 'text/html');
+      const fresh = doc.getElementById('live-zone');
+      if (!fresh) return;
+      document.getElementById('live-zone').innerHTML = fresh.innerHTML;
+      if (fresh.dataset.live !== '1') clearInterval(tick);
+    } catch (e) { /* transient fetch failure — keep polling */ }
+  }, 5000);
+})();
+</script>
+{% endif %}
+{% endblock %}

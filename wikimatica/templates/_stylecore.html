@@ -1,0 +1,113 @@
+  /* Shared style core: everything the live app AND the static export use.
+     Colors and fonts come exclusively from the theme variable block
+     (style#theme) injected before this sheet — no palette lives here. */
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--paper); color:var(--ink);
+         font-family:var(--font-body); font-size:1rem; line-height:1.55; }
+  a { color:var(--accent-ink); }
+  main { max-width:64rem; margin:0 auto; padding:1.5rem 1.25rem 4rem; width:100%;
+    min-width:0; }
+  h1,h2,h3 { font-family:var(--font-display); line-height:1.2; }
+  h1 { font-size:1.9rem; margin:0.5rem 0 1rem; }
+  h2 { font-size:1.3rem; margin:1.75rem 0 0.5rem; }
+  table { border-collapse:collapse; width:100%; font-variant-numeric:tabular-nums;
+    font-size:0.95rem; }
+  th,td { text-align:left; padding:0.45rem 0.8rem 0.45rem 0; border-bottom:1px solid var(--line);
+    vertical-align:top; }
+  th { font-family:var(--font-mono); font-size:0.72rem; text-transform:uppercase;
+    letter-spacing:0.07em; color:var(--ink-soft); font-weight:500; }
+  .card { background:var(--surface); border:1px solid var(--line); border-radius:6px;
+    padding:1rem 1.25rem; margin:1rem 0; }
+  .pill { display:inline-block; font-family:var(--font-mono); font-size:0.7rem;
+    padding:0.05em 0.5em; border:1px solid var(--line); border-radius:999px;
+    color:var(--ink-soft); white-space:nowrap; }
+  .pill.warn { border-color:var(--stale); color:var(--stale); }
+  .pill.ok { border-color:var(--accent); color:var(--accent-ink); }
+  .pill.bad { border-color:var(--danger); color:var(--danger); }
+  /* Dormant is a CONDITION, not a category — dashed and soft so it reads as a
+     state of the thing rather than as another kind of it. */
+  .pill.dormant { border-style:dashed; border-color:var(--ink-soft);
+    color:var(--ink-soft); }
+  button, input[type=submit] { background:var(--accent); color:var(--on-accent); border:none;
+    border-radius:4px; padding:0.4rem 0.9rem; font:inherit; cursor:pointer; }
+  button.quiet { background:transparent; color:var(--accent-ink);
+    border:1px solid var(--line); }
+  button.danger { background:var(--danger); color:var(--on-accent); }
+  input[type=text], input[type=number], input[type=search], input[type=password],
+  input:not([type]), select, textarea {
+    background:var(--surface); color:var(--ink); border:1px solid var(--line);
+    border-radius:4px; padding:0.35rem 0.5rem; font:inherit; max-width:100%; }
+  input[type=checkbox], input[type=radio], input[type=range] {
+    accent-color: var(--accent); }
+  /* A file input is the one control the browser draws itself, so "Browse…"
+     showed up as raw OS chrome in the middle of a themed page — on Appearance
+     and wherever media is added. The field takes the same shell as every other
+     input and its button matches button.quiet, hovering to the accent like a
+     real one. ::file-selector-button is the standard; the -webkit- alias is
+     kept for older engines that only know that name. */
+  input[type=file] {
+    background:var(--surface); color:var(--ink-soft); border:1px solid var(--line);
+    border-radius:4px; padding:0.28rem 0.5rem; font:inherit; max-width:100%;
+    font-size:0.9rem; }
+  input[type=file]::file-selector-button,
+  input[type=file]::-webkit-file-upload-button {
+    background:transparent; color:var(--accent-ink);
+    border:1px solid var(--line); border-radius:4px;
+    padding:0.3rem 0.85rem; margin-right:0.7rem; font:inherit; font-size:0.9rem;
+    cursor:pointer; }
+  input[type=file]:hover::file-selector-button,
+  input[type=file]:hover::-webkit-file-upload-button {
+    border-color:var(--accent); color:var(--accent-ink); }
+  input[type=file]::file-selector-button:hover,
+  input[type=file]::-webkit-file-upload-button:hover {
+    background:var(--accent); color:var(--on-accent); border-color:var(--accent); }
+  textarea { width:100%; }
+  form.inline { display:inline; }
+  .muted { color:var(--ink-soft); }
+  .mono { font-family:var(--font-mono); font-size:0.85em; }
+  .row { display:flex; gap:1rem; flex-wrap:wrap; align-items:center; }
+  /* Any author display rule (like .row's flex) silently beats the browser's
+     built-in [hidden] → display:none; without this, hidden .row elements
+     (the ⋯ edge-action drawers) render anyway. */
+  [hidden] { display:none !important; }
+  /* flow-root: the heading's box (and so its divider line) stops at the
+     floated infobox instead of running underneath it. */
+  .wiki-body h2 { border-top:1px solid var(--line); padding-top:0.75rem;
+    display:flow-root; }
+  .overflow { overflow-x:auto; }
+  .infobox { float:right; width:16.5rem; max-width:45%; margin:0 0 1rem 1.25rem;
+    background:var(--surface); border:1px solid var(--line); border-radius:6px;
+    font-size:0.88rem; overflow:hidden; }
+  .infobox .ib-title { font-family:var(--font-display); font-weight:700;
+    font-size:1.05rem; text-align:center; padding:0.5rem 0.75rem;
+    border-bottom:1px solid var(--line); }
+  .infobox img { max-width:100%; display:block; margin:0 auto; }
+  /* The table must obey the box: an auto-layout table sizes to its content
+     (a nowrap pill was enough), pushing every value cell past the border. */
+  .infobox table { font-size:0.85rem; width:100%; table-layout:fixed; }
+  .infobox .pill { white-space:normal; }
+  .infobox th, .infobox td { padding:0.3rem 0.6rem; border-bottom:1px solid var(--line); }
+  /* Local model ids ("hf.co/bartowski/TheDrummer_Cydonia-24B…") are giant
+     unbreakable tokens; without this they shoot out the right of the box. */
+  .infobox td { overflow-wrap:anywhere; word-break:break-word; }
+  .infobox th { width:38%; vertical-align:top; text-transform:none; letter-spacing:0;
+    font-family:inherit; font-weight:600; font-size:0.82rem; }
+  .infobox tr:last-child th, .infobox tr:last-child td { border-bottom:none; }
+  .breadcrumb, .crumb { font-size:0.85rem; color:var(--ink-soft); margin:0 0 0.25rem; }
+  .breadcrumb a, .crumb a { color:var(--accent-ink); text-decoration:none; }
+  .catbar { clear:both; border-top:1px solid var(--line); margin-top:2rem;
+    padding-top:0.6rem; font-size:0.88rem; color:var(--ink-soft); }
+  .cat-grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(11.5rem, 1fr));
+    gap:0.75rem; }
+  .cat-card { background:var(--surface); border:1px solid var(--line); border-radius:6px;
+    padding:0.8rem 1rem; text-decoration:none !important; color:var(--ink) !important;
+    display:block; }
+  .cat-card:hover { border-color:var(--accent); }
+  .cat-card .n { font-family:var(--font-mono); color:var(--accent-ink);
+    font-size:1.3rem; font-weight:500; }
+  .entry-grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(17rem, 1fr));
+    gap:0.6rem; margin:0.5rem 0 1rem; }
+  .entry-grid .wiki-entry { margin:0; }
+  details.wiki-cat > summary { cursor:pointer; margin:1.5rem 0 0.25rem; }
+  details.wiki-cat > summary h2 { display:inline; margin:0; }
+  @media (max-width: 640px) { .infobox { float:none; width:100%; max-width:100%; margin:0 0 1rem; } }

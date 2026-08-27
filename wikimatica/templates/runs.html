@@ -1,0 +1,88 @@
+{% extends "base.html" %}
+{% block title %}Runs · {{ world.name }}{% endblock %}
+{% block content %}
+<div class="row">
+  <h1 style="margin:0">Runs · {{ 'all worlds' if all_worlds else world.name }}</h1>
+  {% if all_worlds %}
+  <a href="/world/{{ world.id }}/runs" class="pill">← this world only</a>
+  {% else %}
+  <a href="/world/{{ world.id }}/runs?all=1" class="pill"
+     title="One list across every world, with a world column">all worlds</a>
+  {% endif %}
+</div>
+{% set live = runs and runs[0].status == 'running' %}
+{# The whole zone is re-fetched and swapped by the poller below, so the
+   page never navigates: no flicker, scroll position kept. #}
+<div id="live-zone" data-live="{{ '1' if live else '0' }}">
+{% if live %}
+<p class="muted">A run is in progress — this page updates in place every 5 seconds.</p>
+{% endif %}
+<div class="overflow"><table>
+  <tr><th>#</th>{% if all_worlds %}<th>World</th>{% endif %}<th>Kind</th>
+      <th>Model</th><th>Status</th><th>Progress</th>
+      <th>Tokens in/out</th><th>Started</th></tr>
+  {% for r in runs %}
+  <tr>
+    <td><a href="/world/{{ r.world_id or world.id }}/runs/{{ r.id }}">#{{ r.id }}</a></td>
+    {% if all_worlds %}<td>{{ r.world_name or '—' }}</td>{% endif %}
+    <td>{{ r.kind }}</td>
+    <td class="mono" title="{{ r.model }}">{{ nick(r.model) }}</td>
+    <td>
+      {% if r.status == 'running' and r.detail.stopping %}
+      <span class="pill warn">stopping…</span>
+      {% else %}
+      <span class="pill {{ 'ok' if r.status == 'done' else ('bad' if r.status == 'failed' else 'warn') }}">{{ r.status }}</span>
+      {% endif %}
+      {% if r.status == 'running' and not r.detail.stopping %}
+      <form method="post" action="/world/{{ r.world_id or world.id }}/runs/{{ r.id }}/stop" class="inline"
+            onsubmit="return confirm('Stop run #{{ r.id }}? In-flight LLM calls are killed; finished chapters are kept and unfinished ones return on the next scan.')">
+        <button class="danger">STOP</button>
+      </form>
+      {% endif %}
+    </td>
+    <td class="mono">{{ r.detail.done or 0 }}/{{ r.detail.total or 0 }}
+        {% if r.detail.failed %}· {{ r.detail.failed }} failed{% endif %}
+        {% if r.detail.current %}<br><span class="muted">extracting:
+          {{ r.detail.current | join(', ') }}</span>{% endif %}</td>
+    <td class="mono">{{ "{:,}".format(r.tokens_in) }} / {{ "{:,}".format(r.tokens_out) }}</td>
+    <td class="mono muted">{{ fmt_time(r.created_at) }}</td>
+  </tr>
+  {% if r.detail.errors %}
+  <tr><td></td><td colspan="{{ 7 if all_worlds else 6 }}" class="muted">{{ r.detail.errors | join(' · ') }}</td></tr>
+  {% endif %}
+  {% else %}
+  <tr><td colspan="{{ 8 if all_worlds else 7 }}" class="muted">No runs yet.</td></tr>
+  {% endfor %}
+</table></div>
+
+<h2>Token history (30 days)</h2>
+<div class="overflow"><table>
+  <tr><th>Day</th><th>Model</th><th>Calls</th><th>Input</th><th>Output</th></tr>
+  {% for h in hist %}
+  <tr><td class="mono">{{ h.day }}</td><td class="mono" title="{{ h.model }}">{{ nick(h.model) }}</td>
+      <td>{{ h.calls }}</td><td class="mono">{{ "{:,}".format(h.input_tokens) }}</td>
+      <td class="mono">{{ "{:,}".format(h.output_tokens) }}</td></tr>
+  {% else %}
+  <tr><td colspan="5" class="muted">No spend recorded.</td></tr>
+  {% endfor %}
+</table></div>
+</div>
+
+{% if live %}
+<script>
+(function () {
+  const tick = setInterval(async () => {
+    try {
+      const r = await fetch(location.href);
+      if (!r.ok) return;
+      const doc = new DOMParser().parseFromString(await r.text(), 'text/html');
+      const fresh = doc.getElementById('live-zone');
+      if (!fresh) return;
+      document.getElementById('live-zone').innerHTML = fresh.innerHTML;
+      if (fresh.dataset.live !== '1') clearInterval(tick);
+    } catch (e) { /* transient fetch failure — keep polling */ }
+  }, 5000);
+})();
+</script>
+{% endif %}
+{% endblock %}

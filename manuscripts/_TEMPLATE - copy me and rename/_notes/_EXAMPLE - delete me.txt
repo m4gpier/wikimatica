@@ -1,0 +1,1 @@
+﻿Each .md or .txt file in _notes is a note category (Cosmology.md, Factions.md...). Files starting with _ are ignored.

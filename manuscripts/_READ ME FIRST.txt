@@ -1,0 +1,72 @@
+WIKIMATICA MANUSCRIPTS FOLDER
+=============================
+
+Each world gets ONE folder here. The folder layout IS the format; the scanner
+reads it automatically every time you open the Scan page. Nothing is sent to
+your AI backend until you confirm a scan.
+
+(You never HAVE to touch this folder: the app's Library page can upload files
+and paste text for you, and the Notes page files worldbuilding notes here.
+This folder is for people who like syncing files directly.)
+
+THE FORMAT
+----------
+
+manuscripts\
+  <Your World Name>\                 <- one folder per world
+    01 - <Story Name>\               <- one folder per story, numbered
+      01 - <Book or Work Title>.docx <- one file per book/work, numbered
+      02 - <Next Book>.md
+    02 - <Another Story>\
+      01 - <Its Book>.txt
+    _notes\                          <- optional: worldbuilding notes
+      Cosmology.md                   <- one file per category
+      Characters.md
+
+SUPPORTED FORMATS
+-----------------
+
+  .docx   chapters split on Word Heading styles or "Chapter N" lines
+  .md     chapters split on #, ##, ### headings or "Chapter N" lines
+  .txt    chapters split on "Chapter N" / "Ch N" / "Part N" lines;
+          paragraphs are separated by blank lines
+
+A file with no recognizable chapter headings becomes one single chapter.
+
+RULES
+-----
+
+1. World folder name = the world's name in the app. Create the world in the
+   app's Library page with the same name (or the app creates the folder for
+   you when you create a world there).
+
+2. Story folder prefixes define the timeline:
+
+     01 - Name    mainline story, timeline position 1
+     1A - Name    SIDE story: takes place around position 1
+                  (reads after mainline 1, before 2; 1B follows 1A)
+     A - Name     SUPPLEMENTAL story: no position in the timeline at all
+
+   Order matters: it defines "last mentioned" staleness. Side stories count
+   toward staleness at their anchor position. Supplemental stories are still
+   scanned and their mentions recorded on entity pages, but they never reset
+   an entity's "chapters ago" clock, because they sit outside the timeline.
+
+   Books inside a story always use plain number prefixes ("01 - ", "02 - ").
+
+3. A file dropped directly in the world folder (not in a story subfolder)
+   lands in an auto-created story called "Main".
+
+4. The _notes\ folder holds worldbuilding notes: each .md/.txt file is a
+   category ("Cosmology.md", "Factions.md"). Notes are scanned like
+   manuscript text, so entities and facts in them land in the wiki — but
+   they sit outside the reading order, so they never affect staleness,
+   spoiler mode, or the timeline. The Notes page in the app writes here.
+
+5. Folders and files starting with _ or . are ignored by story discovery
+   (that's why _notes is special-cased). Word's ~$ lock files are ignored.
+
+6. To update a manuscript, just overwrite the file with a new export. The
+   scanner detects exactly which chapters changed and only those cost tokens.
+
+A copyable template lives in "_TEMPLATE - copy me and rename\".

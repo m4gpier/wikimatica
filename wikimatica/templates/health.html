@@ -1,0 +1,381 @@
+{% extends "base.html" %}
+{% block title %}Health · {{ world.name }}{% endblock %}
+{% block main_class %}main-wide{% endblock %}
+{% block content %}
+<div class="row" style="align-items:flex-start">
+  <h1 style="margin-bottom:0.15rem">World health · {{ world.name }}</h1>
+  <form method="post" action="/world/{{ world.id }}/cleanup"
+        style="margin-left:auto"
+        onsubmit="this.querySelector('button').disabled = true;
+          wmProgress('Cleaning up {{ world.name | e }}', 'Mechanical pass, no LLM calls: alias hygiene, relationship consolidation, duplicate facts, retirement strays, spelling drift.')">
+    <button class="quiet"
+      title="One mechanical sweep of the whole world — no LLM calls: duplicate aliases removed, safe ones auto-approved, relationships consolidated to one row per pair, reworded facts and past-retirement strays proposed to the Queue, spelling drift flagged, mentions reindexed, stubs refreshed.">
+      🧹 Run cleanup</button>
+  </form>
+</div>
+<p class="muted" style="margin:0.2rem 0 1rem">What's drifting: cast that has gone
+quiet, plot threads still owed a payoff, and continuity the scans flagged.</p>
+
+<style>
+  /* Staleness fills the left two thirds; threads and flags stack in the
+     right third. Every box maximizes the same way: ⛶ grows its HEIGHT in
+     place (no overlay, no width change) until ✕ collapses it again. */
+  .health-grid { display:grid; grid-template-columns:minmax(0, 2fr) minmax(0, 1fr);
+    gap:1.2rem 1.25rem; align-items:start; }
+  @media (max-width: 62rem) { .health-grid { grid-template-columns:minmax(0, 1fr); } }
+  .stale-box { border:1px solid var(--line); border-radius:8px; }
+  /* The column heads live INSIDE the scroller (sticky), not above it: a
+     header outside the box keeps the scrollbar's width that the rows lose,
+     so every data column sat a few pixels left of its own heading. Same
+     container, same geometry. Side padding therefore rides on the rows. */
+  .stale-list { overflow-y:auto; max-height:24rem; padding:0 0 0.5rem; }
+  .stale-list .stale-row { padding-left:0.8rem; padding-right:0.8rem; }
+  .stale-box.max .stale-list { max-height:none; }
+  .stale-head { padding:0.55rem 0.8rem; border-bottom:1px solid var(--line);
+    background:var(--side-bg); border-radius:8px 8px 0 0; }
+  /* Staleness at a glance: a bar per entity, longest-forgotten first. These
+     lived in base.html when the dashboard owned the list; this page is their
+     only consumer now, so every column decision sits together here. */
+  .stale-row { display:flex; align-items:center; gap:0.7rem; padding:0.22rem 0; }
+  .stale-row.hide { display:none; }
+  .stale-row .who { width:11rem; min-width:7rem; overflow:hidden;
+    text-overflow:ellipsis; white-space:nowrap; text-align:center; }
+  .stale-row .track { flex:1; background:var(--code-bg); border-radius:3px;
+    height:0.7rem; overflow:hidden; }
+  /* display:block matters — width % on an inline <span> is silently ignored,
+     which left every staleness meter rendering empty. */
+  .stale-row .fill { display:block; height:100%; background:var(--stale);
+    border-radius:3px; min-width:2px; }
+  /* width, never min-width: a long custom type or work title used to WIDEN
+     its column, which shoved that row's bar out of line with every other
+     row and with the header labels. It truncates to the column instead;
+     min-width:0 lets the column give ground on a cramped row rather than
+     overflow the box. */
+  .stale-row .cat { font-family:var(--font-mono); font-size:0.72rem;
+    color:var(--ink-soft); width:5.5rem; min-width:0; text-align:center;
+    overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .stale-row .seen { font-size:0.8rem; color:var(--ink-soft);
+    width:11rem; min-width:0; overflow:hidden; text-overflow:ellipsis;
+    white-space:nowrap; }
+  /* Two columns, not one cell: "12 ch ago · 1085×" was a single blob of
+     shifting width, so neither number ever sat under its own heading.
+     Centered to match the centered header labels. */
+  .stale-row .ago, .stale-row .hits { font-family:var(--font-mono);
+    font-size:0.8rem; color:var(--ink-soft); width:4.5rem; min-width:0;
+    text-align:center; overflow:hidden; white-space:nowrap; }
+  /* One-off filter controls: a spinnerless % field and a ? hint instead of a
+     cramped native number input and a trailing sentence. */
+  .st-opt { font-size:0.85rem; display:inline-flex; align-items:center; gap:0.35rem;
+    white-space:nowrap; }
+  .stale-head input[type=number] { width:2.7rem; text-align:center;
+    border:1px solid var(--line); border-radius:5px; background:var(--surface);
+    color:var(--ink); padding:0.14rem 0.2rem; font:inherit; font-size:0.85rem;
+    -moz-appearance:textfield; appearance:textfield; }
+  .stale-head input[type=number]::-webkit-inner-spin-button,
+  .stale-head input[type=number]::-webkit-outer-spin-button {
+    -webkit-appearance:none; margin:0; }
+  .hint { display:inline-flex; align-items:center; justify-content:center;
+    width:1.05rem; height:1.05rem; border-radius:50%; border:1px solid var(--line);
+    font-size:0.68rem; color:var(--ink-soft); cursor:help; flex:none; }
+  /* The right-rail boxes show two cards until maximized. */
+  .hbox .hlist { padding:0.15rem 0.7rem 0.45rem; }
+  .hbox:not(.max) .hlist > :nth-child(n+3) { display:none; }
+  .hbox.max .capmore, .hbox.max .cap-count { display:none; }
+  /* Column labels for the staleness list: one word each, the tooltip does
+     the explaining. Pinned above the list so they never scroll away. */
+  .stale-cols { position:sticky; top:0; z-index:1; background:var(--paper);
+    padding-top:0.4rem; padding-bottom:0.3rem;
+    border-bottom:1px solid var(--line); }
+  /* .stale-row.stale-cols, not .stale-cols: the column rules above set
+     text-align and overflow at equal specificity, and a bare .stale-cols
+     would only win that tie by source order. */
+  /* overflow:visible matters — .who/.cat/.seen clip for truncation, which
+     would swallow the divider rule sitting just outside each label box.
+     One-word labels never need the clipping anyway. */
+  .stale-row.stale-cols .colh { font-family:var(--font-mono); font-size:0.62rem;
+    letter-spacing:0.08em; text-transform:uppercase; color:var(--ink-soft);
+    cursor:help; text-align:center; position:relative; overflow:visible; }
+  /* A rule centered in the flex gap between each pair of labels, spanning the
+     header's full height: the strip reads as a table head, and the lines stop
+     where the data begins. */
+  .stale-row.stale-cols .colh + .colh::before { content:''; position:absolute;
+    left:-0.35rem; top:-0.4rem; bottom:-0.3rem; border-left:1px solid var(--line); }
+  .capmore { width:100%; text-align:center; padding:0.35rem 0;
+    border-top:1px solid var(--line); font-size:0.8rem;
+    border-radius:0 0 8px 8px; }
+  /* Ruling dialog */
+  #flag-dlg { max-width:34rem; }
+  #flag-dlg .fm-group { margin:0.8rem 0 0; }
+  #flag-dlg .fm-label { display:block; font-size:0.8rem; color:var(--ink-soft);
+    margin-bottom:0.3rem; }
+</style>
+
+<div class="health-grid">
+<section>
+<h2 id="staleness" style="margin-top:0">Staleness</h2>
+<div class="stale-box" id="stale-box">
+  <div class="row stale-head" style="gap:0.5rem 0.9rem">
+    <label class="muted st-opt">
+      <input type="checkbox" id="st-oneoff" checked onchange="stApply()">
+      hide one-offs</label>
+    <span class="muted st-opt">&lt;
+      <input type="number" id="st-pct" value="{{ one_off_pct }}" min="0" max="100"
+             oninput="stApply()">
+      % of peak
+      <span class="hint" title="The cutoff is a share of the most-mentioned entity's count ({{ peak_mentions }} mentions). Cast first seen inside the last {{ grace_chapters }} chapters is never hidden — it hasn't had time to earn mentions yet. The dashboard's stale tally counts what this filter leaves showing.">?</span>
+    </span>
+    <span class="row" id="st-cats" style="gap:0.3rem; margin-left:auto"></span>
+    <label class="muted st-opt">sort
+      <select id="st-sort" onchange="stSort()">
+        <option value="ago">longest offstage</option>
+        <option value="mentions">most mentioned</option>
+        <option value="name">A–Z</option>
+      </select></label>
+    <button type="button" class="quiet" style="font-size:0.78rem"
+            onclick="boxMax('stale-box', this)" id="st-max"
+            title="Grow to full height">⛶</button>
+  </div>
+  {# One list, not a summary plus a hidden table: every entity is here, with
+     its bar, category, and last sighting; the box scrolls until maximized.
+     The column heads are the list's own first row, pinned — see the CSS. #}
+  <div class="stale-list" id="stale-list">
+    <div class="stale-row stale-cols">
+      <span class="who colh" title="Who or what — click a name to open its wiki page.">Entity</span>
+      <span class="cat colh" title="The entity's category.">Type</span>
+      <span class="colh" style="flex:1"
+            title="Silence bar — how long since the last mention, scaled to the most-forgotten entity. Longer bar, longer offstage.">Offstage</span>
+      <span class="seen colh" title="The most recent chapter (and work) that mentions this entity.">Last seen</span>
+      <span class="ago colh" title="Chapters between that last mention and the end of the reading order.">Ago</span>
+      <span class="hits colh" title="Total appearances across the whole manuscript, every chapter counted.">Mentions</span>
+    </div>
+    {% set top = (stale | map(attribute='chapters_ago') | reject('none') | list | max)
+                 if stale else 0 %}
+    {% for s in stale %}
+    <div class="stale-row" data-ago="{{ s.chapters_ago if s.chapters_ago is not none else -1 }}"
+         data-mentions="{{ s.total_mentions }}" data-type="{{ s.type }}"
+         data-name="{{ s.name | lower }}"
+         data-first="{{ s.first_pos if s.first_pos is not none else -1 }}">
+      <a class="who" href="/world/{{ world.id }}/entity/{{ s.entity_id }}">{{ s.name }}</a>
+      <span class="cat">{{ s.type }}</span>
+      <span class="track"><span class="fill" style="width:{{
+        (100 * s.chapters_ago / top) | round(1) if s.chapters_ago and top else 0 }}%"></span></span>
+      <span class="seen">{% if s.last_chapter %}Ch {{ s.last_chapter.ordinal }} ·
+        {{ s.last_chapter.work_title }}{% else %}never mentioned{% endif %}</span>
+      {# No stray newline inside the cell: it renders as a trailing space and
+         drags the centered value off its column. #}
+      <span class="ago">{% if s.chapters_ago is not none %}{{ s.chapters_ago }} ch{% else %}—{% endif %}</span>
+      <span class="hits">{{ s.total_mentions }}×</span>
+    </div>
+    {% else %}
+    <p class="muted" style="margin:0.3rem">No entities yet. Run a scan.</p>
+    {% endfor %}
+  </div>
+  <p class="muted" id="st-count"
+     style="margin:0; padding:0.4rem 0.8rem; border-top:1px solid var(--line);
+            font-size:0.8rem"></p>
+</div>
+</section>
+
+<aside>
+<h2 id="open-threads" style="margin-top:0">Open threads
+  <a href="/world/{{ world.id }}/threads" style="font-size:0.9rem">(manage)</a></h2>
+{% if threads %}
+<div class="stale-box hbox" id="threads-box">
+  {% if threads | length > 2 %}
+  <div class="row stale-head" style="gap:0.5rem">
+    <span class="muted cap-count" style="font-size:0.8rem">2 of {{ threads | length }}</span>
+    <button type="button" class="quiet" style="font-size:0.78rem; margin-left:auto"
+            onclick="boxMax('threads-box', this)" id="th-max"
+            title="Show every thread">⛶</button>
+  </div>
+  {% endif %}
+  <div class="hlist">
+    {% for t in threads %}
+    <div class="card th-card" data-thread="{{ t.id }}"
+         style="margin:0.5rem 0; padding:0.55rem 0.8rem">
+      <div class="row" style="align-items:flex-start">
+        <span style="flex:1; font-size:0.92rem">{{ t.description }}</span>
+        <button type="button" class="quiet th-close"
+                title="Close: paid off at the latest chapter of {{ t.story_name }}"
+                data-confirm="Close this thread? It gets marked paid off{% if t.last_ordinal %} at Ch {{ t.last_ordinal }} (latest of {{ t.story_name }}){% endif %}.">✓</button>
+      </div>
+      <div class="row" style="margin-top:0.3rem; gap:0.3rem">
+        <span class="pill warn">open</span>
+        <span class="pill">{{ t.story_name }}</span>
+      </div>
+      <p class="muted th-note" style="margin:0.3rem 0 0; font-size:0.82rem"></p>
+    </div>
+    {% endfor %}
+  </div>
+  {% if threads | length > 2 %}
+  <button type="button" class="quiet capmore"
+          onclick="boxMax('threads-box', document.getElementById('th-max'))">
+    +{{ threads | length - 2 }} more</button>
+  {% endif %}
+</div>
+{% else %}<p class="muted">No open threads recorded.</p>{% endif %}
+
+<h2 id="flags" style="margin-top:1.2rem">Flags</h2>
+{% if flags %}
+<div class="stale-box hbox" id="flags-box">
+  {% if flags | length > 2 %}
+  <div class="row stale-head" style="gap:0.5rem">
+    <span class="muted cap-count" style="font-size:0.8rem">2 of {{ flags | length }}</span>
+    <button type="button" class="quiet" style="font-size:0.78rem; margin-left:auto"
+            onclick="boxMax('flags-box', this)" id="fl-max"
+            title="Show every flag">⛶</button>
+  </div>
+  {% endif %}
+  <ul style="list-style:none; margin:0" class="hlist" id="flag-list">
+    {% for f in flags %}
+    {{ flag_card(world, f) }}
+    {% endfor %}
+  </ul>
+  {% if flags | length > 2 %}
+  <button type="button" class="quiet capmore"
+          onclick="boxMax('flags-box', document.getElementById('fl-max'))">
+    +{{ flags | length - 2 }} more</button>
+  {% endif %}
+</div>
+{% else %}<p class="muted">Nothing flagged.</p>{% endif %}
+</aside>
+</div>
+
+<dialog id="flag-dlg">
+  <button type="button" class="dlg-close"
+          onclick="this.closest('dialog').close()">✕</button>
+  <h3 style="margin:0 0 0.2rem">Rule on this flag</h3>
+  <div id="fd-body"></div>
+</dialog>
+
+<script>
+// Staleness filters live in the header: a one-off cutoff (with a grace period
+// for cast introduced in the last 10 chapters), category toggles, and sorting.
+const PEAK = {{ peak_mentions or 0 }};
+const CHAPTERS = {{ n_chapters or 0 }};
+const GRACE = {{ grace_chapters }};   // mentions.GRACE_CHAPTERS, so the page
+                                      // and the dashboard tally agree
+// :not(.stale-cols) — the pinned column heads are a row in this list too, and
+// they must never be filtered, sorted, or counted as a category.
+const stRows = [...document.querySelectorAll('#stale-list .stale-row:not(.stale-cols)')];
+const catsOff = new Set();
+(() => {                                     // one toggle pill per category present
+  const bar = document.getElementById('st-cats');
+  [...new Set(stRows.map(r => r.dataset.type))].sort().forEach(t => {
+    const p = document.createElement('span');
+    p.className = 'pill kind-pill active';
+    p.style.cursor = 'pointer';
+    p.textContent = t;
+    p.onclick = () => {
+      if (catsOff.has(t)) catsOff.delete(t); else catsOff.add(t);
+      p.classList.toggle('active', !catsOff.has(t));
+      stApply();
+    };
+    bar.appendChild(p);
+  });
+})();
+function stApply() {
+  const cut = document.getElementById('st-oneoff').checked
+    ? PEAK * (Number(document.getElementById('st-pct').value) || 0) / 100 : 0;
+  let shown = 0, hidden = 0;
+  stRows.forEach(r => {
+    const first = Number(r.dataset.first);
+    const isNew = first >= 0 && CHAPTERS - first <= GRACE;   // grace period
+    const thin = Number(r.dataset.mentions) < cut && !isNew;
+    const off = catsOff.has(r.dataset.type);
+    const hide = thin || off;
+    r.classList.toggle('hide', hide);
+    if (hide) hidden++; else shown++;
+  });
+  document.getElementById('st-count').textContent =
+    shown + ' shown' + (hidden ? ' · ' + hidden + ' hidden by filters' : '');
+}
+function stSort() {
+  const key = document.getElementById('st-sort').value;
+  const list = document.getElementById('stale-list');
+  stRows.slice().sort((a, b) => {
+    if (key === 'name') return a.dataset.name.localeCompare(b.dataset.name);
+    if (key === 'mentions') return b.dataset.mentions - a.dataset.mentions;
+    return b.dataset.ago - a.dataset.ago;      // never-mentioned (-1) sink
+  }).forEach(r => list.appendChild(r));
+}
+// ⛶ grows a box to its full height IN PLACE (the page scrolls); ✕ collapses.
+function boxMax(id, btn) {
+  const box = document.getElementById(id);
+  box.classList.toggle('max');
+  btn.textContent = box.classList.contains('max') ? '✕' : '⛶';
+}
+stApply();
+
+// ---- Threads: quick close = paid off at the latest chapter of its story ----
+document.addEventListener('click', async ev => {
+  const btn = ev.target.closest('.th-close');
+  if (!btn) return;
+  if (!confirm(btn.dataset.confirm)) return;
+  const card = btn.closest('.th-card');
+  const note = card.querySelector('.th-note');
+  btn.disabled = true;
+  note.textContent = 'closing…';
+  try {
+    const r = await fetch('/world/{{ world.id }}/threads/' + card.dataset.thread + '/close',
+                          { method: 'POST', headers: { accept: 'application/json' } });
+    const d = await r.json();
+    note.textContent = d.detail || (d.ok ? 'Closed.' : 'Failed.');
+    if (d.ok) {
+      card.style.transition = 'opacity 0.4s';
+      card.style.opacity = 0.35;
+      btn.remove();
+      const pill = card.querySelector('.pill.warn');
+      if (pill) { pill.textContent = 'paid off'; pill.classList.remove('warn'); }
+    } else btn.disabled = false;
+  } catch (e) {
+    note.textContent = 'Failed: ' + e;
+    btn.disabled = false;
+  }
+});
+
+// ---- Flags: the ✎ pen opens the ruling dialog with THIS card's menu ----
+// Rulings resolve in place: the card reports what happened and fades out, so
+// working down a list never bounces you back to the top of the page.
+const flagDlg = document.getElementById('flag-dlg');
+let flagCard = null;
+document.addEventListener('click', ev => {
+  const pen = ev.target.closest('.flag-pen');
+  if (!pen) return;
+  flagCard = pen.closest('.flag-card');
+  const tpl = flagCard.querySelector('.flag-menu');
+  document.getElementById('fd-body').replaceChildren(tpl.content.cloneNode(true));
+  flagDlg.showModal();
+});
+flagDlg.addEventListener('click', async ev => {
+  const btn = ev.target.closest('[data-act]');
+  if (!btn || !flagCard) return;
+  if (btn.dataset.confirm && !confirm(btn.dataset.confirm)) return;
+  const varsEl = document.querySelector('#fd-body .fm-variants');
+  const body = new URLSearchParams({ action: btn.dataset.act });
+  if (btn.dataset.canonical) body.append('canonical', btn.dataset.canonical);
+  (varsEl ? JSON.parse(varsEl.textContent) : []).forEach(v => body.append('variants', v));
+  const note = flagCard.querySelector('.flag-note');
+  const acts = [...flagDlg.querySelectorAll('button[data-act]')];
+  acts.forEach(b => b.disabled = true);
+  note.textContent = 'saving…';
+  try {
+    const r = await fetch('/world/{{ world.id }}/flags/' + flagCard.dataset.flag,
+                          { method: 'POST', headers: { accept: 'application/json' },
+                            body: body });
+    const d = await r.json();
+    note.textContent = d.detail || (d.ok ? 'Done.' : 'Failed.');
+    if (d.ok) {
+      flagCard.style.transition = 'opacity 0.4s';
+      flagCard.style.opacity = 0.35;
+      const pen = flagCard.querySelector('.flag-pen');
+      if (pen) pen.remove();
+      flagDlg.close();
+    } else acts.forEach(b => b.disabled = false);
+  } catch (e) {
+    note.textContent = 'Failed: ' + e;
+    acts.forEach(b => b.disabled = false);
+  }
+});
+</script>
+{% endblock %}

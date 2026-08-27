@@ -1,0 +1,49 @@
+{% extends "base.html" %}
+{% block title %}Call logs · Wikimatica{% endblock %}
+{% block content %}
+{% if entry %}
+<h1>Call log · {{ entry_name }}</h1>
+<p><a href="/logs">&larr; all logs</a>
+{% if entry.provider %} · <span class="pill">{{ entry.provider }}</span>{% endif %}
+ · model: <span class="mono" title="{{ entry.model }}">{{ nick(entry.model) }}</span>
+{% if entry.usage %} · usage: <span class="mono">{{ entry.usage.input_tokens }} in,
+  {%- if entry.usage.cache_creation_input_tokens is defined %}
+  {{ entry.usage.cache_creation_input_tokens }} cache-write,
+  {{ entry.usage.cache_read_input_tokens }} cache-read,
+  {%- endif %}
+  {{ entry.usage.output_tokens }} out</span>
+  {%- if entry.usage.estimated %} <span class="pill warn"
+    title="this backend reports no usage; counts are local estimates">estimated</span>{% endif %}
+{% endif %}
+{% if entry.duration_s %} · {{ entry.duration_s }}s{% endif %}</p>
+{% if entry.error %}
+<div class="card" style="border-color:var(--danger)"><strong>Call failed:</strong> {{ entry.error }}</div>
+{% endif %}
+{% if entry.endpoint %}<p class="muted mono" style="font-size:0.8rem">{{ entry.endpoint }}</p>{% endif %}
+
+<h2>Prompt sent</h2>
+<div class="card"><pre style="white-space:pre-wrap; max-height:30rem; overflow:auto; margin:0">{{ entry.prompt }}</pre></div>
+
+<h2>Response received</h2>
+<div class="card"><pre style="white-space:pre-wrap; max-height:30rem; overflow:auto; margin:0">{{ entry.response }}</pre></div>
+
+{% if entry.stderr %}
+<h2>Stderr</h2>
+<div class="card"><pre style="white-space:pre-wrap; margin:0">{{ entry.stderr }}</pre></div>
+{% endif %}
+{% else %}
+<h1>Call logs</h1>
+<p class="muted">Every LLM call, verbatim: the exact prompt sent and response received,
+whichever backend served it. Newest first, last 100 shown. Files live in
+<span class="mono">call_logs\</span>.</p>
+<div class="overflow"><table>
+  <tr><th>File</th><th>Size</th></tr>
+  {% for f in files %}
+  <tr><td><a href="/logs/{{ f.name }}" class="mono">{{ f.name }}</a></td>
+      <td class="mono">{{ f.size_kb }} KB</td></tr>
+  {% else %}
+  <tr><td colspan="2" class="muted">No calls logged yet.</td></tr>
+  {% endfor %}
+</table></div>
+{% endif %}
+{% endblock %}

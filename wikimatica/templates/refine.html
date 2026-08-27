@@ -1,0 +1,95 @@
+{% extends "base.html" %}
+{% block title %}Refine · {{ world.name }}{% endblock %}
+{% block main_class %}main-wide{% endblock %}
+{% block content %}
+<h1 style="margin-bottom:0.15rem">Refine pass · {{ world.name }}</h1>
+<p class="muted" style="margin:0.2rem 0 0.9rem">Pick entities to polish with a stronger model.
+Only the chapters where they appear are re-read, with a prompt focused on them. Refined data
+supersedes broad-pass data — previewing spends nothing.</p>
+
+{# The selection form owns no layout: its controls sit in the page header and
+   its checkboxes in the picker below, joined by form="refine-pick". That lets
+   the cost preview slot between them without nesting forms. #}
+<form id="refine-pick" method="get" action="/world/{{ world.id }}/refine"></form>
+
+<div class="page-head">
+  {% call entity_picker_bar('refine-picker', presets) %}
+    <span class="ph-sep"></span>
+    <label class="muted" style="font-size:0.82rem"
+           title="How many of their densest chapters to re-read">deepest
+      <input type="number" name="max_chapters" form="refine-pick" value="{{ max_chapters }}"
+             min="1" max="99" style="width:3.6rem"> chapters</label>
+    <button form="refine-pick" title="Free: shows the chapter list and per-model cost">Preview cost</button>
+  {% endcall %}
+</div>
+
+{% if selected and est %}
+<form method="post" action="/world/{{ world.id }}/refine" id="refine-run-form"
+      data-run-modal="Refining {{ selected | length }} {{ 'entity' if selected | length == 1 else 'entities' }}"
+      data-run-done="run" data-run-done-label="See what changed">
+  {% for eid in selected %}<input type="hidden" name="entity_ids" value="{{ eid }}">{% endfor %}
+  <div class="card" id="cost" style="border-color:var(--accent)">
+    <h2 style="margin-top:0; text-align:center">{{ chapters | length }} of {{ total_present }} chapters
+      where they appear · raw estimate {{ "{:,}".format(est.raw_tokens) }} tokens</h2>
+    {% if total_present > chapters | length %}
+    <p class="muted" style="text-align:center">Showing the {{ chapters | length }} densest chapters;
+    raise the limit in the header to include more. Uncheck any chapter to trim further.</p>
+    {% endif %}
+    <div class="twogrid">
+      <div class="overflow pane-chapters"><table>
+        <tr><th></th><th>Chapter</th><th>Work</th><th>Their mentions</th></tr>
+        {% for ch in chapters %}
+        <tr>
+          <td><input type="checkbox" name="chapter_ids" value="{{ ch.id }}" checked
+                     form="refine-run-form"></td>
+          <td>Ch {{ ch.ordinal }}{% if ch.title %} · {{ ch.title }}{% endif %}</td>
+          <td class="muted">{{ ch.work_title }}</td>
+          <td class="mono">{{ ch.mention_count }}</td>
+        </tr>
+        {% endfor %}
+      </table></div>
+      <div class="pane-cost">{{ cost_table(est) }}</div>
+    </div>
+    <div class="row" style="margin-top:1rem">
+      <label>Model
+        <select name="model">
+          {% for g in est.groups %}
+          <optgroup label="{{ g.label }}">
+            {% for o in g.options %}
+            <option value="{{ o.value }}" {{ 'selected' if o.value == default_model }}>{{ o.name }}</option>
+            {% endfor %}
+          </optgroup>
+          {% endfor %}
+        </select>
+      </label>
+      <label><input type="checkbox" name="override" value="true"> Override budget cap</label>
+      <button>Run refine</button>
+    </div>
+  </div>
+</form>
+<style>
+  /* Which chapters on the left, what they cost on the right: equal halves
+     that bleed to the card's edges, split by a full-height rule, with the
+     cost side recessed — side-bg reads deeper than a card in every bundled
+     theme, light and dark. */
+  .twogrid { display:grid; gap:0; grid-template-columns:1fr 1fr;
+    align-items:stretch; margin:0.75rem -1.25rem -1rem;
+    border-top:1px solid var(--line); }
+  .twogrid > * { padding:0.5rem 1.25rem 0.9rem; min-width:0; }
+  .twogrid .pane-cost { background:var(--side-bg);
+    border-left:1px solid var(--line); border-radius:0 0 6px 0; }
+  /* Short values, so centred reads tidier than ragged left. Chapter titles
+     stay left-aligned — they wrap. */
+  .twogrid .pane-cost th, .twogrid .pane-cost td { text-align:center; }
+  @media (max-width: 58rem) {
+    .twogrid { grid-template-columns:1fr; }
+    .twogrid .pane-cost { border-left:none; border-top:1px solid var(--line);
+      border-radius:0 0 6px 6px; }
+  }
+</style>
+{% endif %}
+
+<h2 style="margin:0 0 0.3rem">Who to refine</h2>
+{{ entity_picker('entity_ids', groups, selected, height='none', columns=true,
+                 id='refine-picker', form_id='refine-pick', bar=false) }}
+{% endblock %}

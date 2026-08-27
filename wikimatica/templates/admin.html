@@ -1,0 +1,243 @@
+{% extends "base.html" %}
+{% block title %}World settings · {{ world.name }}{% endblock %}
+{% block content %}
+<h1 style="margin-bottom:0.15rem">World settings · {{ world.name }}</h1>
+<p class="muted" style="margin:0.2rem 0 0.6rem">Everything that belongs to
+{{ world.name }} alone, kept off the pages you work on. Backends, budgets and
+limits are shared by every world and live in
+<a href="/settings">System settings</a>.</p>
+<p class="toc-inline">
+  <a href="#sources">Sources &amp; structure</a>
+  <a href="#types">Entity types</a>
+  <a href="#maintenance">Maintenance &amp; export</a>
+  <a href="#danger" style="color:var(--danger)">Danger zone</a>
+</p>
+
+<h2 id="sources">Sources &amp; structure</h2>
+<p class="muted" style="margin-top:0">The manuscripts this world is built from,
+the stories they belong to, and the tone the LLM writes in. This used to live on
+the Library, where every world's sources were folded into the app's front door at
+once; it belongs to the world it describes.</p>
+
+  {% if world.source_folder %}<p class="mono muted" style="margin:0.5rem 0 0; font-size:0.82rem">{{ world.source_folder }}</p>{% endif %}
+  <form method="post" action="/worlds/{{ world.id }}/tone" class="row" style="margin:0.5rem 0">
+    <input type="text" name="tone" value="{{ world.tone }}" size="45"
+           placeholder="Tone/genre, e.g. comedic isekai LitRPG with occasional sincerity">
+    <button class="quiet">Save tone</button>
+  </form>
+  <p class="muted" style="margin-top:0; font-size:0.85rem">Tone is given to the LLM during scans
+  and article writing, so comedic beats are recorded as comedy.</p>
+
+  <details style="margin:0.6rem 0">
+    <summary style="cursor:pointer"><strong>＋ Add a manuscript</strong>
+      <span class="muted">— upload a file or paste text (.docx, .txt, .md)</span></summary>
+    <div class="row" style="align-items:flex-start; gap:2rem; margin-top:0.7rem; flex-wrap:wrap">
+      <form method="post" action="/world/{{ world.id }}/upload" enctype="multipart/form-data"
+            style="min-width:16rem">
+        <h4 style="margin:0 0 0.4rem">Upload a file</h4>
+        <input type="file" name="file" accept=".docx,.txt,.md" required>
+        <div class="row" style="margin-top:0.4rem">
+          <select name="story_id">
+            <option value="">— new or Main story —</option>
+            {% for s in stories %}<option value="{{ s.id }}">{{ s.name }}</option>{% endfor %}
+          </select>
+          <input type="text" name="new_story" placeholder="New story name (optional)" size="18">
+        </div>
+        <button style="margin-top:0.4rem">Upload</button>
+      </form>
+      <form method="post" action="/world/{{ world.id }}/paste" style="flex:1; min-width:20rem">
+        <h4 style="margin:0 0 0.4rem">Paste text</h4>
+        <input type="text" name="title" placeholder="Title (becomes the file name)" required
+               style="width:100%">
+        <textarea name="text" rows="4" required style="width:100%; margin-top:0.4rem"
+                  placeholder="Paste a chapter or a whole manuscript. Chapter headings like 'Chapter 2' split it automatically."></textarea>
+        <div class="row" style="margin-top:0.4rem">
+          <select name="story_id">
+            <option value="">— new or Main story —</option>
+            {% for s in stories %}<option value="{{ s.id }}">{{ s.name }}</option>{% endfor %}
+          </select>
+          <input type="text" name="new_story" placeholder="New story name (optional)" size="18">
+          <button>Add text</button>
+        </div>
+      </form>
+    </div>
+  </details>
+  {% for s in stories %}
+    <h3>{{ s.name }}
+      {% if s.timeline == 'side' %}<span class="pill warn">side · around {{ s.ord }}{{ s.sub }}</span>
+      {% elif s.timeline == 'supplemental' %}<span class="pill">supplemental · no timeline position</span>
+      {% else %}<span class="pill ok">mainline {{ s.ord }}</span>{% endif %}</h3>
+    {% if s.works %}
+    <div class="overflow"><table>
+      <tr><th>Order</th><th>Work</th><th>Chapters</th><th>Source</th></tr>
+      {% for wk in s.works %}
+      <tr><td>{{ wk.ord }}</td><td>{{ wk.title }}</td><td>{{ wk.n_chapters }}</td>
+          <td class="mono muted">{{ wk.source_path }}</td></tr>
+      {% endfor %}
+    </table></div>
+    {% endif %}
+    <details style="margin-top:0.4rem">
+      <summary class="muted" style="cursor:pointer; font-size:0.85rem">Register a file
+        living elsewhere on disk…</summary>
+      <form method="post" action="/stories/{{ s.id }}/works" class="row" style="margin-top:0.4rem">
+        <input type="text" name="title" placeholder="Work title" required>
+        <input type="text" name="source_path" placeholder="Path to .docx / .txt / .md" required size="40">
+        <input type="number" name="ord" value="{{ s.works | length }}" style="width:4rem">
+        <button class="quiet">Add work</button>
+      </form>
+    </details>
+  {% endfor %}
+  <form method="post" action="/worlds/{{ world.id }}/stories" class="row" style="margin-top:1rem">
+    <input type="text" name="name" placeholder="New story name" required>
+    <input type="number" name="ord" value="{{ stories | length }}" style="width:4rem">
+    <button class="quiet">Add story</button>
+  </form>
+
+<h2 id="maintenance">Maintenance & export</h2>
+<div class="card">
+  <div class="row" style="align-items:flex-start; gap:0.75rem">
+    <form method="post" action="/world/{{ world.id }}/export" class="inline"
+          onsubmit="wmProgress('Exporting the static wiki', 'Every page is rendered to plain HTML in wiki_export\.')">
+      <button class="quiet">Export static wiki</button>
+    </form>
+    <span class="muted" style="font-size:0.88rem; flex:1; min-width:14rem">A folder of
+      plain HTML pages in <span class="mono">wiki_export\</span>, styled like the live
+      wiki. Spoiler-safe if an as-of cap is set.</span>
+  </div>
+  <div class="row" style="align-items:flex-start; gap:0.75rem; margin-top:0.6rem">
+    <form method="post" action="/world/{{ world.id }}/export_obsidian" class="inline"
+          onsubmit="wmProgress('Exporting the Obsidian vault', 'Markdown notes with wikilinks are being written.')">
+      <button class="quiet">Export Obsidian vault</button>
+    </form>
+    <span class="muted" style="font-size:0.88rem; flex:1; min-width:14rem">Markdown notes
+      with [[wikilinks]] and frontmatter — open the folder as an Obsidian vault.</span>
+  </div>
+  <div class="row" style="align-items:flex-start; gap:0.75rem; margin-top:0.6rem">
+    <form method="post" action="/world/{{ world.id }}/reindex" class="inline">
+      <button class="quiet">Rebuild mention index</button>
+    </form>
+    <span class="muted" style="font-size:0.88rem; flex:1; min-width:14rem">Rescan all
+      text for known aliases and refresh stubs. Free — no LLM calls.</span>
+  </div>
+  <div class="row" style="align-items:flex-start; gap:0.75rem; margin-top:0.6rem">
+    <form method="post" action="/world/{{ world.id }}/terminology" class="inline">
+      <button class="quiet">Check terminology</button>
+    </form>
+    <span class="muted" style="font-size:0.88rem; flex:1; min-width:14rem">Scan the
+      corpus for spelling drift in invented terms (Avoisan vs Aviosian). Free — no LLM calls.</span>
+  </div>
+</div>
+
+<h2 id="types">Entity types</h2>
+<div class="card">
+  <p class="muted" style="margin-top:0">Beyond the built-in five, this world can have
+    its own categories (species, spell, ship…). Scans offer them to the LLM, the wiki
+    groups by them, and the graph colors them.</p>
+  <div class="row" style="flex-wrap:wrap">
+    {% for t in ['character','location','faction','concept','item'] %}
+    <span class="pill">{{ t }}</span>
+    {% endfor %}
+    {% for t in custom_types %}
+    {# Sibling forms inside the chip: edit, sweep and delete, none nested. #}
+    <span class="pill" style="border-color:{{ t.color }}">
+      <span style="display:inline-block;width:0.6em;height:0.6em;border-radius:50%;background:{{ t.color }};margin-right:0.2em"></span>{{ t.label }}
+      <button type="button" style="all:unset; cursor:pointer; margin-left:0.35em"
+              title="Rename or recolour {{ t.label }}"
+              onclick="typeEdit('{{ t.id }}')">✎</button>
+      <form method="post" action="/world/{{ world.id }}/types/{{ t.id }}/sweep"
+            class="inline" data-run-modal="Sweeping the cast for {{ t.label }}"
+            data-run-done="/world/{{ world.id }}/queue"
+            data-run-done-label="See the proposals">
+        <button style="all:unset; cursor:pointer; margin-left:0.35em"
+          title="Ask a utility model which existing entities belong in {{ t.label }} — every hit lands in the Queue as a proposal; nothing is retyped without you">⌕</button>
+      </form>
+      <form method="post" action="/world/{{ world.id }}/types/{{ t.id }}/delete"
+            class="inline"
+            onsubmit="return confirm('Delete the {{ t.key }} type? Only possible while no entity uses it.')">
+        <button style="all:unset; cursor:pointer; margin-left:0.3em"
+                title="Delete (only when unused)">✕</button>
+      </form>
+    </span>
+    {% endfor %}
+  </div>
+  {# One editor per type, revealed by its ✎ — a rename changes the label
+     only, never the key entities are filed under. #}
+  {% for t in custom_types %}
+  <form method="post" action="/world/{{ world.id }}/types/{{ t.id }}/edit"
+        class="row type-edit" id="type-edit-{{ t.id }}" hidden
+        style="margin-top:0.6rem">
+    <label class="muted" style="font-size:0.85rem">name
+      <input type="text" name="label" value="{{ t.label }}" required size="16"></label>
+    <label class="muted" style="font-size:0.85rem">colour
+      <input type="color" name="color" value="{{ t.color }}"></label>
+    <button class="quiet">Save</button>
+    <button type="button" class="quiet"
+            onclick="typeEdit('{{ t.id }}')">Cancel</button>
+    <span class="muted" style="font-size:0.8rem">filed as
+      <span class="mono">{{ t.key }}</span> — renaming keeps that</span>
+  </form>
+  {% endfor %}
+  <script>
+  function typeEdit(id) {
+    const f = document.getElementById('type-edit-' + id);
+    document.querySelectorAll('.type-edit').forEach(o => {
+      if (o !== f) o.hidden = true;
+    });
+    f.hidden = !f.hidden;
+    if (!f.hidden) f.querySelector('input[name=label]').focus();
+  }
+  </script>
+  <div class="row" hidden>
+  </div>
+  <form method="post" action="/world/{{ world.id }}/types" class="row" style="margin-top:0.6rem">
+    <input type="text" name="label" placeholder="New type, e.g. Species" required size="16">
+    <input type="color" name="color" value="{{ next_type_color }}"
+           title="Graph & pill color — pre-picked to differ from the types you already have">
+    <button class="quiet">Add type</button>
+  </form>
+</div>
+
+<h2 id="danger" style="color:var(--danger)">Danger zone</h2>
+<div class="card" style="border-color:var(--danger)">
+  <p class="muted" style="margin-top:0">Blank-slate reset: deletes ALL wiki data for this
+  world (entities, aliases, facts, events, threads, relationships, pages, notes, groups,
+  flags). Manuscripts, settings, and token history survive; a backup is taken first.
+  The next scan re-offers every chapter. Type the world name to confirm.</p>
+  <form method="post" action="/world/{{ world.id }}/reset" class="row"
+        onsubmit="return confirm('Really wipe {{ world.name }} to a blank slate? A backup is saved to backups\\ first.')">
+    <input type="text" name="confirm_name" placeholder="{{ world.name }}" required>
+    <button class="danger">Reset world</button>
+  </form>
+</div>
+{# Deleting a world is the one action here with no way back, so it does not
+   sit open beside the ones that have one. #}
+<details class="dz-drawer">
+  <summary><span class="dz-caret">▸</span> Delete this world…
+    <span class="muted" style="font-weight:400">— removes {{ world.name }} from
+      Wikimatica entirely</span></summary>
+<div class="card" style="border-color:var(--danger); margin-top:0.5rem">
+  <p class="muted" style="margin-top:0"><strong>Delete this world.</strong> Everything
+  above, plus its chapters, works and stories, its custom entity types and its run
+  history — then the world itself. A backup is taken first.</p>
+  <p class="muted" style="margin:0.4rem 0"><strong>Your manuscript files are not
+  touched.</strong> Wikimatica registered them; it never wrote them. If the folder is
+  still in <span class="mono">manuscripts/</span> the world re-registers (empty) on the
+  next rescan — move or delete the folder yourself if you want it gone for good.</p>
+  <form method="post" action="/world/{{ world.id }}/delete" class="row"
+        onsubmit="return confirm('Delete {{ world.name }} and everything Wikimatica built from it? The manuscript files stay on disk. A backup is saved to backups\ first.')">
+    <input type="text" name="confirm_name" placeholder="{{ world.name }}" required>
+    <button class="danger">Delete world</button>
+  </form>
+</div>
+</details>
+<style>
+  .dz-drawer > summary { cursor:pointer; list-style:none; display:inline-flex;
+    align-items:baseline; gap:0.4rem; padding:0.5rem 0.9rem; border-radius:8px;
+    border:1px solid var(--danger); color:var(--danger); font-weight:700; }
+  .dz-drawer > summary::-webkit-details-marker { display:none; }
+  .dz-drawer > summary:hover { background:var(--danger); color:var(--on-accent); }
+  .dz-drawer > summary:hover .muted { color:inherit; }
+  .dz-caret { display:inline-block; transition:transform 0.15s ease; }
+  .dz-drawer[open] > summary .dz-caret { transform:rotate(90deg); }
+</style>
+{% endblock %}

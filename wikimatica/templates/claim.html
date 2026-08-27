@@ -1,0 +1,45 @@
+{% extends "base.html" %}
+{% block title %}Claim facts · {{ entity.name }}{% endblock %}
+{% block content %}
+<p class="breadcrumb"><a href="/world/{{ world.id }}/wiki">{{ world.name }} wiki</a> ›
+  <a href="/world/{{ world.id }}/entity/{{ entity.id }}">{{ entity.name }}</a> › Claim facts</p>
+<h1>Claim facts for {{ entity.name }}</h1>
+<p class="muted">Facts recorded on other entities that mention "{{ entity.name }}" or an alias.
+Check the ones that really belong to {{ entity.name }} and move them over. Free — no LLM calls.</p>
+
+{% if facts %}
+<form method="post" action="/world/{{ world.id }}/entity/{{ entity.id }}/claim">
+<div class="row" style="margin-bottom:0.5rem">
+  <label><input type="checkbox"
+    onchange="document.querySelectorAll('.f-check').forEach(c => c.checked = this.checked)"> select all</label>
+  <button>Move selected to {{ entity.name }}</button>
+  <a href="/world/{{ world.id }}/entity/{{ entity.id }}"><button type="button" class="quiet">Skip</button></a>
+</div>
+<div class="overflow"><table>
+  <tr><th></th><th>Currently on</th><th>Chapter</th><th>Fact</th></tr>
+  {% for f in facts %}
+  <tr>
+    <td><input type="checkbox" class="f-check" name="fact_ids" value="{{ f.id }}"></td>
+    <td><span class="pill">{{ f.owner }}</span></td>
+    <td class="mono">{% if f.ordinal %}Ch {{ f.ordinal }}{% endif %}</td>
+    <td>{{ f.statement }}</td>
+  </tr>
+  {% endfor %}
+</table></div>
+</form>
+{% else %}
+<p>No facts elsewhere mention {{ entity.name }}.
+  <a href="/world/{{ world.id }}/entity/{{ entity.id }}">Back to the page</a>.</p>
+{% endif %}
+
+<div class="card" style="margin-top:1.5rem">
+  <strong>Next steps for a split-off entity:</strong>
+  <ol style="margin:0.5rem 0 0">
+    <li>Mentions are already indexed (free; happened on creation).</li>
+    <li>Run a <a href="/world/{{ world.id }}/refine?entity_ids={{ entity.id }}">Refine pass</a>
+        on {{ entity.name }} to extract anything the shared history missed
+        (re-reads only their chapters).</li>
+    <li>Generate the prose page to consolidate relationships and write the article.</li>
+  </ol>
+</div>
+{% endblock %}

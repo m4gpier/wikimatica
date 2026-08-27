@@ -1,0 +1,160 @@
+{% extends "base.html" %}
+{% block title %}Split {{ entity.name }} · {{ world.name }}{% endblock %}
+{% block content %}
+<p class="breadcrumb"><a href="/world/{{ world.id }}/entity/{{ entity.id }}">← {{ entity.name }}</a></p>
+<h1>Split {{ entity.name }}</h1>
+<p class="muted">Define one or more new entities, then deal out the facts. The classic
+case: one name turns out to be several characters (Julia → Pinklia, Bluelia, Greylia).
+Everything is one form — nothing changes until you press Apply at the bottom.</p>
+
+<form method="post" action="/world/{{ world.id }}/entity/{{ entity.id }}/split">
+<div class="card">
+  <h2 style="margin-top:0">1 · New entities</h2>
+  <div id="new-rows">
+    {% for i in range(3) %}
+    <div class="row new-row" style="margin-bottom:0.5rem">
+      <input type="text" name="new_name_{{ i }}" placeholder="Name" size="18"
+             oninput="splitSync()">
+      <select name="new_type_{{ i }}">
+        {% for t in etypes %}
+        <option value="{{ t }}" {{ 'selected' if t == entity.type }}>{{ t }}</option>
+        {% endfor %}
+      </select>
+      <input type="text" name="new_aliases_{{ i }}" placeholder="Aliases, comma-separated"
+             size="24" oninput="splitSync()">
+      <input type="text" name="new_summary_{{ i }}" placeholder="One-line summary (optional)"
+             size="30">
+    </div>
+    {% endfor %}
+  </div>
+  <button type="button" class="quiet" onclick="splitAddRow()">＋ another entity</button>
+</div>
+
+<div class="card">
+  <div class="row">
+    <h2 style="margin:0">2 · Deal out the facts</h2>
+    <button type="button" class="quiet" onclick="splitAuto()"
+      title="Assign every fact whose text mentions a new entity's name or alias">
+      Auto-assign by name</button>
+    <span class="muted" id="split-count"></span>
+  </div>
+  <p class="muted" style="margin:0.3rem 0">Facts currently on {{ entity.name }}
+    ({{ own_facts | length }}){% if other_facts %} plus {{ other_facts | length }}
+    text-matched fact(s) from other entities{% endif %}. "Keep" leaves a fact where it is.</p>
+  <div class="overflow"><table>
+    <tr><th>Ch</th><th>Fact</th><th>Owner</th><th style="min-width:11rem">Goes to</th></tr>
+    {% for f in own_facts %}
+    <tr>
+      <td class="mono">{{ f.ordinal or '?' }}</td>
+      <td class="fact-text">{{ f.statement }}</td>
+      <td class="muted">{{ entity.name }}</td>
+      <td><select name="fact_assign_{{ f.id }}" class="split-assign">
+        <option value="">Keep with {{ entity.name }}</option>
+      </select></td>
+    </tr>
+    {% endfor %}
+    {% for f in other_facts %}
+    <tr>
+      <td class="mono">{{ f.ordinal or '?' }}</td>
+      <td class="fact-text">{{ f.statement }}</td>
+      <td class="muted">{{ f.owner }}</td>
+      <td><select name="fact_assign_{{ f.id }}" class="split-assign">
+        <option value="">Keep with {{ f.owner }}</option>
+      </select></td>
+    </tr>
+    {% endfor %}
+  </table></div>
+</div>
+
+{% if rels %}
+<div class="card">
+  <h2 style="margin-top:0">3 · Relationships <span class="muted" style="font-size:0.85rem">
+    (optional — move a dynamic that really belongs to a new entity)</span></h2>
+  <div class="overflow"><table>
+    <tr><th>With</th><th>Type</th><th style="min-width:11rem">Belongs to</th></tr>
+    {% for r in rels %}
+    <tr>
+      <td>{{ r.other_name }}</td>
+      <td>{{ r.type }}{% if r.note %} <span class="muted">({{ r.note }})</span>{% endif %}</td>
+      <td><select name="rel_assign_{{ r.id }}" class="split-assign">
+        <option value="">Keep with {{ entity.name }}</option>
+      </select></td>
+    </tr>
+    {% endfor %}
+  </table></div>
+</div>
+{% endif %}
+
+<div class="row">
+  <button>Apply split</button>
+  <span class="muted">Creates the entities, moves the chosen facts, rewires
+    relationships, and reindexes mentions.</span>
+</div>
+</form>
+
+<script>
+let splitRowN = 3;
+function splitAddRow() {
+  if (splitRowN >= 20) return;
+  const rows = document.getElementById('new-rows');
+  const first = rows.querySelector('.new-row');
+  const div = first.cloneNode(true);
+  div.querySelectorAll('input, select').forEach(el => {
+    el.name = el.name.replace(/_\d+$/, '_' + splitRowN);
+    if (el.tagName === 'INPUT') el.value = '';
+  });
+  rows.appendChild(div);
+  splitRowN++;
+  splitSync();
+}
+function splitEntities() {
+  const out = [];
+  document.querySelectorAll('.new-row').forEach(row => {
+    const name = row.querySelector('input[name^="new_name_"]');
+    if (!name || !name.value.trim()) return;
+    const idx = name.name.replace('new_name_', '');
+    const aliases = (row.querySelector('input[name^="new_aliases_"]').value || '')
+      .split(',').map(s => s.trim()).filter(Boolean);
+    out.push({ idx, name: name.value.trim(), terms: [name.value.trim(), ...aliases] });
+  });
+  return out;
+}
+function splitSync() {
+  const ents = splitEntities();
+  document.querySelectorAll('.split-assign').forEach(sel => {
+    const current = sel.value;
+    while (sel.options.length > 1) sel.remove(1);
+    ents.forEach(e => {
+      const o = document.createElement('option');
+      o.value = e.idx; o.textContent = '→ ' + e.name;
+      sel.appendChild(o);
+    });
+    sel.value = [...sel.options].some(o => o.value === current) ? current : '';
+  });
+  splitCount();
+}
+function splitAuto() {
+  const ents = splitEntities();
+  document.querySelectorAll('tr').forEach(tr => {
+    const text = tr.querySelector('.fact-text');
+    const sel = tr.querySelector('.split-assign');
+    if (!text || !sel) return;
+    const hay = text.textContent.toLowerCase();
+    for (const e of ents) {
+      if (e.terms.some(t => t && hay.includes(t.toLowerCase()))) {
+        sel.value = e.idx;
+        break;
+      }
+    }
+  });
+  splitCount();
+}
+function splitCount() {
+  const n = [...document.querySelectorAll('.split-assign')].filter(s => s.value !== '').length;
+  document.getElementById('split-count').textContent = n ? n + ' assigned' : '';
+}
+document.addEventListener('change', ev => {
+  if (ev.target.classList && ev.target.classList.contains('split-assign')) splitCount();
+});
+</script>
+{% endblock %}

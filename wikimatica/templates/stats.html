@@ -1,0 +1,69 @@
+{% extends "base.html" %}
+{% block title %}Stats · {{ world.name }}{% endblock %}
+{% block content %}
+<h1>Writing stats</h1>
+<p class="muted" style="margin-top:0">Computed from what's already indexed —
+no LLM calls. Word counts are estimates.</p>
+
+<style>
+  .bar-row { display:flex; align-items:center; gap:0.6rem; margin:0.15rem 0; }
+  .bar-row .lbl { width:14rem; min-width:8rem; font-size:0.82rem;
+    white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .bar-row .track { flex:1; background:var(--code-bg); border-radius:3px; }
+  .bar-row .fill { height:0.75rem; background:var(--accent); border-radius:3px;
+    min-width:2px; }
+  .bar-row .val { font-family:var(--font-mono); font-size:0.78rem;
+    color:var(--ink-soft); min-width:4.5rem; text-align:right; }
+</style>
+
+{{ stat_tiles([
+  {'n': '~' ~ knum(totals.words), 'label': 'words'},
+  {'n': totals.chapters, 'label': 'chapters', 'href': wp ~ '/chapters',
+   'title': 'The full chapter list — everything registered, scanned or not'},
+  {'n': totals.entities, 'label': 'entities', 'href': wp ~ '/wiki',
+   'title': 'Browse every entity, grouped by category'},
+  {'n': totals.facts, 'label': 'canon facts', 'href': wp ~ '/search?facts=1',
+   'title': 'Every canon fact in one scrollable, searchable list'}]) }}
+
+{% if not ordered %}
+<p class="muted">No chapters in the reading order yet — scan something first.</p>
+{% else %}
+
+<h2>Words per chapter</h2>
+<div class="card">
+  {% for ch in ordered %}
+  <div class="bar-row">
+    <a class="lbl" href="/world/{{ world.id }}/chapter/{{ ch.id }}"
+       title="{{ ch.story_name }} · {{ ch.work_title }}">Ch {{ ch.ordinal }}{% if ch.title %} · {{ ch.title }}{% endif %}</a>
+    <div class="track"><div class="fill" style="width:{{ (100 * ch.words / max_words) | round(1) }}%"></div></div>
+    <span class="val">{{ "{:,}".format(ch.words) }}</span>
+  </div>
+  {% endfor %}
+</div>
+
+<h2>Cast growth <span class="muted" style="font-size:0.85rem">— entities introduced by each chapter</span></h2>
+<div class="card">
+  {% for ch in ordered %}
+  <div class="bar-row">
+    <span class="lbl" title="{{ ch.story_name }} · {{ ch.work_title }}">Ch {{ ch.ordinal }}{% if ch.title %} · {{ ch.title }}{% endif %}</span>
+    <div class="track"><div class="fill" style="width:{{ (100 * ch.cast / max_cast) | round(1) }}%; background:var(--accent-ink)"></div></div>
+    <span class="val">{{ ch.cast }}{% if ch.new_cast %} <span style="color:var(--stale)">+{{ ch.new_cast }}</span>{% endif %}</span>
+  </div>
+  {% endfor %}
+</div>
+
+<h2>Screen time <span class="muted" style="font-size:0.85rem">— share of all mentions</span></h2>
+<div class="card">
+  {% for t in top if t.n %}
+  <div class="bar-row">
+    <a class="lbl" href="/world/{{ world.id }}/entity/{{ t.id }}">{{ t.name }}
+      <span class="muted">({{ t.type }})</span></a>
+    <div class="track"><div class="fill" style="width:{{ (100 * t.n / max_top) | round(1) }}%"></div></div>
+    <span class="val">{{ (100 * t.n / total_mentions) | round(1) }}%</span>
+  </div>
+  {% else %}
+  <p class="muted">No mentions indexed yet.</p>
+  {% endfor %}
+</div>
+{% endif %}
+{% endblock %}

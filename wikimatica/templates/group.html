@@ -1,0 +1,131 @@
+{% extends "base.html" %}
+{% from "_charts.html" import lifeline_chart %}
+{% from "_graph.html" import graph_widget, graph_widget_js %}
+{% block title %}{{ g.name }} · {{ world.name }}{% endblock %}
+{% block content %}
+<p class="breadcrumb"><a href="/world/{{ world.id }}/wiki">{{ world.name }} wiki</a> ›
+<a href="/world/{{ world.id }}/groups">Groups</a> › {{ g.name }}</p>
+<div class="row">
+  <h1 style="margin:0">{{ g.name }}</h1>
+  <span class="pill {{ 'warn' if g.kind == 'variant' else ('ok' if g.kind in ('family','manual') else '') }}">{{ g.kind }}</span>
+  {% if g.status == 'dismissed' %}<span class="pill bad">dismissed</span>{% endif %}
+  {% if g.page_kind == 'prose' %}<span class="pill ok" title="{{ g.model }}">article · {{ nick(g.model) }}</span>{% endif %}
+  {% if g.manual_members %}<span class="pill" title="Membership is hand-curated; automatic sync no longer changes it">curated</span>{% endif %}
+</div>
+{% if g.summary %}<p><em>{{ g.summary }}</em></p>{% endif %}
+
+{% if body %}
+<div class="wiki-body card">{{ body | safe }}</div>
+{% else %}
+<p class="muted">No article yet. Generate one below, or it stays a structured listing.</p>
+{% endif %}
+
+<h2>Members</h2>
+<div class="overflow"><table>
+  <tr><th>Name</th><th>Type</th><th>Summary</th><th></th></tr>
+  {% for m in members %}
+  <tr>
+    <td><a href="/world/{{ world.id }}/entity/{{ m.id }}">{{ m.name }}</a>
+        {% if m.narrative_status %}<span class="pill warn">{{ m.narrative_status }}</span>{% endif %}</td>
+    <td><span class="pill">{{ m.type }}</span></td>
+    <td class="muted">{{ m.summary }}</td>
+    <td class="edit-ui"><form method="post" class="inline"
+          action="/world/{{ world.id }}/group/{{ g.id }}/members/{{ m.id }}/remove"
+          onsubmit="return confirm('Remove {{ m.name }} from {{ g.name }}?')">
+        <button class="quiet">Remove</button></form></td>
+  </tr>
+  {% else %}
+  <tr><td colspan="4" class="muted">No members.</td></tr>
+  {% endfor %}
+</table></div>
+
+{% if lifelines.rows | length >= 2 %}
+<h2>Member lifelines</h2>
+<p class="muted" style="margin:0.25rem 0 0">Who shows up when: each cell is a
+chapter, darker = more mentions.
+<a href="/world/{{ world.id }}/timeline#lifelines">Full cast →</a></p>
+{{ lifeline_chart(world, lifelines) }}
+{% endif %}
+
+{% if rels %}
+<h2>Relationship dynamics</h2>
+{{ graph_widget('/world/' ~ world.id ~ '/group/' ~ g.id ~ '/graph.json',
+                uid='groupgraph', height='26rem') }}
+{{ graph_widget_js() }}
+{% endif %}
+
+{% call tools_zone([('identity','Identity'), ('members','Members'),
+                    ('generation','Generation'), ('notes','Notes'),
+                    ('danger','Danger')], 'wm-group-tab') %}
+
+  <div class="tool-pane" id="pane-identity">
+  <h3>Name & summary</h3>
+  <p class="muted">The summary shows on the group's wiki card and feeds the LLM when
+  it writes the group article.</p>
+  <form method="post" action="/world/{{ world.id }}/group/{{ g.id }}/edit" class="row">
+    <input type="text" name="name" value="{{ g.name }}" required>
+    <input type="text" name="summary" value="{{ g.summary }}" placeholder="One-line summary" size="45">
+    <button class="quiet">Save name & summary</button>
+  </form>
+  </div>
+
+  <div class="tool-pane" id="pane-members">
+  <h3>Add a member</h3>
+  <p class="muted">Remove members from the table above. Hand-editing membership marks
+  the group curated — automatic sync stops changing it.</p>
+  <form method="post" action="/world/{{ world.id }}/group/{{ g.id }}/members/add" class="row">
+    <select name="entity_id" required>
+      {% for o in non_members %}<option value="{{ o.id }}">{{ o.name }}</option>{% endfor %}
+    </select>
+    <button class="quiet">Add member</button>
+  </form>
+  </div>
+
+  <div class="tool-pane" id="pane-generation">
+  <h3>Write the group article</h3>
+  <p class="muted" style="margin:0.2rem 0">Prose about the group as a whole — shared
+  history, dynamics, contrasts — from the members' facts and relationships.</p>
+  <div class="gen-split">
+    <div>
+      <p class="gen-head">Generate</p>
+      <form method="post" action="/world/{{ world.id }}/group/{{ g.id }}/generate"
+            id="gen-form" data-run-modal="Writing the {{ g.name }} article">
+        <div class="row" style="justify-content:center">
+          {{ model_select('model', model_options.prose_default) }}
+          <label title="Run even when the meter says this exceeds the cap">
+            <input type="checkbox" name="override" value="true"> override cap</label>
+        </div>
+        <p style="text-align:center; margin:0.7rem 0 0"><button>Generate group article</button></p>
+      </form>
+      <p class="muted" style="font-size:0.82rem; text-align:center; margin:0.6rem 0 0">
+        {{ members | length }} member{{ 's' if members | length != 1 }} and their
+        relationships go in; a full article comes back.</p>
+    </div>
+    {{ gen_weights(gen_est) }}
+  </div>
+  </div>
+
+  <div class="tool-pane" id="pane-notes">
+  <h3>Worldbuilding note</h3>
+  <p class="muted">Filed into a category's notes file and SCANNED like any manuscript —
+  lore about {{ g.name }} that lives outside your chapters still reaches the wiki.</p>
+  {{ worldbuilding_note(world.id, '/world/' ~ world.id ~ '/group/' ~ g.id,
+       'Lore worth scanning — mention the members by name so it attributes to them…') }}
+  <p class="muted" style="font-size:0.85rem">Authorial notes (intent, misdirection…)
+  attach to individual entities — open a member's page to add one.</p>
+  </div>
+
+  <div class="tool-pane" id="pane-danger">
+  <h3 style="color:var(--danger)">{{ 'Delete' if g.kind == 'manual' else 'Dismiss' }}</h3>
+  <div class="card" style="border-color:var(--danger)">
+    <p class="muted" style="margin-top:0">{{ 'Manual groups are deleted permanently.'
+      if g.kind == 'manual' else 'Automatic groups are dismissed, not deleted: the group
+      hides everywhere, sync never re-creates it, and it stays restorable from the wiki page.' }}</p>
+    <form method="post" action="/world/{{ world.id }}/group/{{ g.id }}/dismiss"
+          onsubmit="return confirm('{{ 'Delete this manual group permanently?' if g.kind == 'manual' else 'Dismiss this automatic group? It hides everywhere and will not be re-created; restorable from the wiki page.' }}')">
+      <button class="danger">{{ 'Delete group' if g.kind == 'manual' else 'Dismiss group (not apt)' }}</button>
+    </form>
+  </div>
+  </div>
+{% endcall %}
+{% endblock %}

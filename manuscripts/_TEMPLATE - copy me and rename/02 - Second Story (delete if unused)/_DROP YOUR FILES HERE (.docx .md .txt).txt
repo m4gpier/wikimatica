@@ -1,0 +1,4 @@
+A second story in the same world (shared characters and places, separate
+narrative). Same rules: numbered .docx files in reading order.
+
+Delete this whole folder if the world has only one story.

@@ -1,0 +1,47 @@
+{% extends "base.html" %}
+{% block title %}Audience · {{ world.name }}{% endblock %}
+{% block content %}
+<h1>Audience understanding · {{ world.name }}</h1>
+<p class="muted">What an attentive reader knows, falsely believes, and wonders, as of the
+latest chapter. Recency-biased (readers forget), and misdirection-aware: your misdirection
+notes shape "believes" without leaking the truth. One LLM call per story, on demand;
+regenerate after adding chapters. Generation takes up to a minute; the page loads when done.</p>
+
+{% for s in stories %}
+<div class="card">
+  <div class="row">
+    <h2 style="margin:0">{{ s.name }}</h2>
+    {% if s.model %}
+    <span class="pill">as of Ch {{ s.model.as_of_chapter }}</span>
+    <span class="pill" title="{{ s.model.model }}">{{ nick(s.model.model) }}</span>
+    <span class="muted mono">{{ fmt_time(s.model.generated_at) }}</span>
+    {% endif %}
+    <form method="post" action="/world/{{ world.id }}/reader/{{ s.id }}" class="inline row"
+          style="margin-left:auto" onsubmit="this.querySelector('button').textContent='Generating…'; this.querySelector('button').disabled=true; this.submit()">
+      {{ model_select('model', model_options.prose_default) }}
+      <button>{{ 'Regenerate' if s.model else 'Generate' }}</button>
+    </form>
+  </div>
+  {% if s.model %}
+  <div class="row" style="align-items:flex-start; gap:2rem; margin-top:0.75rem">
+    <div style="flex:1; min-width:16rem">
+      <h3 style="margin:0 0 0.4rem">Knows</h3>
+      <ul style="margin:0">{% for x in s.model.knows %}<li>{{ x }}</li>{% endfor %}</ul>
+    </div>
+    <div style="flex:1; min-width:16rem">
+      <h3 style="margin:0 0 0.4rem">Believes <span class="pill warn">may be false</span></h3>
+      <ul style="margin:0">{% for x in s.model.believes %}<li>{{ x }}</li>{% endfor %}</ul>
+    </div>
+    <div style="flex:1; min-width:16rem">
+      <h3 style="margin:0 0 0.4rem">Wonders</h3>
+      <ul style="margin:0">{% for x in s.model.wonders %}<li>{{ x }}</li>{% endfor %}</ul>
+    </div>
+  </div>
+  {% else %}
+  <p class="muted">Not generated yet.</p>
+  {% endif %}
+</div>
+{% else %}
+<p class="muted">No stories in this world yet.</p>
+{% endfor %}
+{% endblock %}

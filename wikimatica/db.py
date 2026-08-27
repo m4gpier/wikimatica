@@ -1,0 +1,837 @@
+"""SQLite layer. One database for the whole library."""
+import json
+import shutil
+import sqlite3
+import time
+from pathlib import Path
+
+DB_PATH = Path(__file__).resolve().parent.parent / "wikimatica.db"
+BACKUP_KEEP = 10
+
+
+def adopt_legacy_db() -> bool:
+    """One-time rename of a pre-rename autowiki.db to wikimatica.db.
+    Guarded on DB_PATH's real filename so tests overriding DB_PATH with a
+    temp path can never touch a real database."""
+    if DB_PATH.name != "wikimatica.db" or DB_PATH.exists():
+        return False
+    legacy = DB_PATH.parent / "autowiki.db"
+    if not legacy.is_file():
+        return False
+    legacy.rename(DB_PATH)
+    for sidecar in ("-wal", "-shm"):
+        old = legacy.parent / (legacy.name + sidecar)
+        if old.exists():
+            old.rename(DB_PATH.parent / (DB_PATH.name + sidecar))
+    return True
+
+
+def backup() -> Path | None:
+    """Timestamped copy of the database; prunes to the newest BACKUP_KEEP.
+    Called at every server start, before migrations run. The backup folder
+    sits next to the database, so tests using a temp DB_PATH never touch
+    (or prune!) the real backups."""
+    adopt_legacy_db()
+    if not DB_PATH.is_file():
+        return None
+    backup_dir = DB_PATH.parent / "backups"
+    backup_dir.mkdir(exist_ok=True)
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    dest = backup_dir / f"wikimatica-{stamp}.db"
+    # sqlite backup API copies safely even if another process holds the file.
+    src = sqlite3.connect(DB_PATH)
+    dst = sqlite3.connect(dest)
+    with dst:
+        src.backup(dst)
+    src.close()
+    dst.close()
+    old = sorted(backup_dir.glob("wikimatica-*.db"))[:-BACKUP_KEEP]
+    for p in old:
+        p.unlink(missing_ok=True)
+    return dest
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS worlds (
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE,
+    source_folder TEXT,
+    tone TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS stories (
+    id INTEGER PRIMARY KEY,
+    world_id INTEGER NOT NULL REFERENCES worlds(id),
+    name TEXT NOT NULL,
+    ord INTEGER NOT NULL DEFAULT 0,
+    sub TEXT NOT NULL DEFAULT '',
+    timeline TEXT NOT NULL DEFAULT 'main'
+        CHECK(timeline IN ('main','side','supplemental')),
+    time_base_chapter INTEGER REFERENCES chapters(id)
+);
+CREATE TABLE IF NOT EXISTS works (
+    id INTEGER PRIMARY KEY,
+    story_id INTEGER NOT NULL REFERENCES stories(id),
+    title TEXT NOT NULL,
+    source_path TEXT,
+    ord INTEGER NOT NULL DEFAULT 0,
+    content_hash TEXT
+);
+CREATE TABLE IF NOT EXISTS chapters (
+    id INTEGER PRIMARY KEY,
+    work_id INTEGER NOT NULL REFERENCES works(id),
+    ordinal INTEGER NOT NULL,
+    title TEXT,
+    text TEXT NOT NULL DEFAULT '',
+    content_hash TEXT,
+    last_extracted_hash TEXT,
+    story_day REAL,
+    story_day_curated INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS entities (
+    id INTEGER PRIMARY KEY,
+    world_id INTEGER NOT NULL REFERENCES worlds(id),
+    type TEXT NOT NULL,
+    name TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending_approval'
+        CHECK(status IN ('active','dormant','pending_approval')),
+    summary TEXT NOT NULL DEFAULT '',
+    shared_across_worlds INTEGER NOT NULL DEFAULT 0,
+    refined_model TEXT,
+    narrative_status TEXT NOT NULL DEFAULT '',
+    dup_hint_entity_id INTEGER,
+    clarifier TEXT NOT NULL DEFAULT '',
+    clarifier_curated INTEGER NOT NULL DEFAULT 0,
+    created_at REAL,
+    -- The entity's active life as a window. Nothing before debut_chapter or
+    -- after retired_after_chapter attributes facts, aliases, relationships,
+    -- or mentions here: a split-off does not exist before it splits off
+    -- (Pinklia debuts at Ch 36), and the original stops owning the name after
+    -- (Julia retires at Ch 25). Both are author rulings, and both are kept in
+    -- sync with the ALTER migrations below — the custom-type CHECK rebuild
+    -- recreates this table from THIS text.
+    debut_chapter INTEGER REFERENCES chapters(id),
+    retired_after_chapter INTEGER REFERENCES chapters(id),
+    authority TEXT NOT NULL DEFAULT 'ai' CHECK(authority IN ('ai','semi','authorial'))
+);
+CREATE TABLE IF NOT EXISTS entity_types (
+    id INTEGER PRIMARY KEY,
+    world_id INTEGER NOT NULL REFERENCES worlds(id),
+    key TEXT NOT NULL,
+    label TEXT NOT NULL,
+    color TEXT NOT NULL DEFAULT '#888888',
+    UNIQUE(world_id, key)
+);
+CREATE TABLE IF NOT EXISTS proposals (
+    id INTEGER PRIMARY KEY,
+    world_id INTEGER NOT NULL REFERENCES worlds(id),
+    target_kind TEXT NOT NULL,     -- fact | relationship | thread | summary
+    target_id INTEGER NOT NULL,
+    action TEXT NOT NULL,          -- obsolete | update
+    proposed TEXT NOT NULL DEFAULT '',  -- new text/JSON for update actions
+    reason TEXT NOT NULL DEFAULT '',
+    run_id INTEGER REFERENCES runs(id),
+    status TEXT NOT NULL DEFAULT 'pending'
+        CHECK(status IN ('pending','accepted','rejected')),
+    created_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS aliases (
+    id INTEGER PRIMARY KEY,
+    entity_id INTEGER NOT NULL REFERENCES entities(id),
+    alias TEXT NOT NULL,
+    approved INTEGER NOT NULL DEFAULT 0,
+    misspelling INTEGER NOT NULL DEFAULT 0,
+    -- 'always': the name reliably means this entity. 'situational': it only
+    -- applies sometimes ("Dad", "the misses") — it steers extraction through
+    -- disambiguation but never counts raw mentions.
+    scope TEXT NOT NULL DEFAULT 'always' CHECK(scope IN ('always','situational')),
+    UNIQUE(entity_id, alias)
+);
+CREATE TABLE IF NOT EXISTS mentions (
+    entity_id INTEGER NOT NULL REFERENCES entities(id),
+    chapter_id INTEGER NOT NULL REFERENCES chapters(id),
+    count INTEGER NOT NULL,
+    PRIMARY KEY (entity_id, chapter_id)
+);
+CREATE TABLE IF NOT EXISTS facts (
+    id INTEGER PRIMARY KEY,
+    entity_id INTEGER NOT NULL REFERENCES entities(id),
+    chapter_id INTEGER REFERENCES chapters(id),
+    statement TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'canon' CHECK(status IN ('canon','obsolete','flagged')),
+    model TEXT,
+    created_at REAL,
+    curated INTEGER NOT NULL DEFAULT 0,
+    authority TEXT NOT NULL DEFAULT 'ai' CHECK(authority IN ('ai','semi','authorial'))
+);
+CREATE TABLE IF NOT EXISTS relationships (
+    id INTEGER PRIMARY KEY,
+    entity_a INTEGER NOT NULL REFERENCES entities(id),
+    entity_b INTEGER NOT NULL REFERENCES entities(id),
+    type TEXT NOT NULL DEFAULT '',
+    note TEXT NOT NULL DEFAULT '',
+    overview TEXT NOT NULL DEFAULT '',
+    as_of_chapter INTEGER,
+    directed_from INTEGER REFERENCES entities(id),
+    first_seen_chapter INTEGER REFERENCES chapters(id),
+    authority TEXT NOT NULL DEFAULT 'ai' CHECK(authority IN ('ai','semi','authorial')),
+    UNIQUE(entity_a, entity_b, type)
+);
+CREATE TABLE IF NOT EXISTS threads (
+    id INTEGER PRIMARY KEY,
+    story_id INTEGER NOT NULL REFERENCES stories(id),
+    description TEXT NOT NULL,
+    planted_chapter INTEGER REFERENCES chapters(id),
+    resolved_chapter INTEGER REFERENCES chapters(id),
+    status TEXT NOT NULL DEFAULT 'open' CHECK(status IN ('open','paid_off','abandoned')),
+    authority TEXT NOT NULL DEFAULT 'ai' CHECK(authority IN ('ai','semi','authorial'))
+);
+CREATE TABLE IF NOT EXISTS events (
+    id INTEGER PRIMARY KEY,
+    story_id INTEGER NOT NULL REFERENCES stories(id),
+    chapter_id INTEGER REFERENCES chapters(id),
+    description TEXT NOT NULL,
+    in_world_date TEXT,
+    story_day REAL,
+    story_day_curated INTEGER NOT NULL DEFAULT 0,
+    authority TEXT NOT NULL DEFAULT 'ai' CHECK(authority IN ('ai','semi','authorial'))
+);
+CREATE TABLE IF NOT EXISTS notes (
+    id INTEGER PRIMARY KEY,
+    world_id INTEGER REFERENCES worlds(id),
+    type TEXT NOT NULL CHECK(type IN ('intent','misdirection','planned','retcon',
+                                      'inbox','disambiguation')),
+    body TEXT NOT NULL,
+    target_kind TEXT,
+    target_id INTEGER,
+    created_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS pages (
+    entity_id INTEGER PRIMARY KEY REFERENCES entities(id),
+    html TEXT NOT NULL,
+    kind TEXT NOT NULL DEFAULT 'stub' CHECK(kind IN ('stub','prose','manual')),
+    model TEXT,
+    generated_at REAL,
+    prior_html TEXT
+);
+CREATE TABLE IF NOT EXISTS flags (
+    id INTEGER PRIMARY KEY,
+    world_id INTEGER REFERENCES worlds(id),
+    kind TEXT NOT NULL,
+    detail TEXT NOT NULL,
+    entity_id INTEGER REFERENCES entities(id),
+    status TEXT NOT NULL DEFAULT 'open'
+        CHECK(status IN ('open','dismissed','suppressed_by_note'))
+);
+CREATE TABLE IF NOT EXISTS runs (
+    id INTEGER PRIMARY KEY,
+    kind TEXT NOT NULL CHECK(kind IN ('scan','refine','generate','rebuild')),
+    model TEXT NOT NULL,
+    world_id INTEGER REFERENCES worlds(id),
+    target_entities TEXT,
+    status TEXT NOT NULL DEFAULT 'running'
+        CHECK(status IN ('running','done','failed','blocked','stopped')),
+    detail TEXT NOT NULL DEFAULT '',
+    created_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS token_log (
+    id INTEGER PRIMARY KEY,
+    run_id INTEGER REFERENCES runs(id),
+    task TEXT NOT NULL,
+    model TEXT NOT NULL,
+    world_id INTEGER REFERENCES worlds(id),
+    input_tokens INTEGER NOT NULL,
+    output_tokens INTEGER NOT NULL,
+    overridden_cap INTEGER NOT NULL DEFAULT 0,
+    created_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS run_events (
+    id INTEGER PRIMARY KEY,
+    run_id INTEGER NOT NULL REFERENCES runs(id),
+    label TEXT NOT NULL,
+    status TEXT NOT NULL CHECK(status IN ('ok','failed','skipped')),
+    seconds REAL,
+    input_tokens INTEGER NOT NULL DEFAULT 0,
+    output_tokens INTEGER NOT NULL DEFAULT 0,
+    stats TEXT NOT NULL DEFAULT '{}',
+    error TEXT,
+    log_file TEXT,
+    created_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS groups (
+    id INTEGER PRIMARY KEY,
+    world_id INTEGER NOT NULL REFERENCES worlds(id),
+    name TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK(kind IN ('affiliation','cluster','variant','family','manual')),
+    auto_key TEXT,
+    summary TEXT NOT NULL DEFAULT '',
+    description_html TEXT NOT NULL DEFAULT '',
+    page_kind TEXT NOT NULL DEFAULT 'stub' CHECK(page_kind IN ('stub','prose','manual')),
+    model TEXT,
+    generated_at REAL,
+    status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','dismissed')),
+    manual_members INTEGER NOT NULL DEFAULT 0
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_groups_auto ON groups(world_id, auto_key)
+    WHERE auto_key IS NOT NULL;
+CREATE TABLE IF NOT EXISTS group_members (
+    group_id INTEGER NOT NULL REFERENCES groups(id),
+    entity_id INTEGER NOT NULL REFERENCES entities(id),
+    PRIMARY KEY (group_id, entity_id)
+);
+CREATE TABLE IF NOT EXISTS reader_model (
+    story_id INTEGER PRIMARY KEY REFERENCES stories(id),
+    knows TEXT NOT NULL DEFAULT '[]',
+    believes TEXT NOT NULL DEFAULT '[]',
+    wonders TEXT NOT NULL DEFAULT '[]',
+    as_of_chapter INTEGER,
+    model TEXT,
+    generated_at REAL
+);
+CREATE TABLE IF NOT EXISTS spinoff_proposals (
+    entity_id INTEGER PRIMARY KEY REFERENCES entities(id),
+    source_entity_id INTEGER NOT NULL REFERENCES entities(id),
+    reason TEXT NOT NULL DEFAULT '',
+    fact_ids TEXT NOT NULL DEFAULT '[]'
+);
+CREATE TABLE IF NOT EXISTS tombstones (
+    id INTEGER PRIMARY KEY,
+    world_id INTEGER NOT NULL REFERENCES worlds(id),
+    kind TEXT NOT NULL CHECK(kind IN ('entity','alias')),
+    entity_id INTEGER,
+    value TEXT NOT NULL,
+    created_at REAL NOT NULL,
+    UNIQUE(world_id, kind, entity_id, value)
+);
+-- Fact pairs the author has ruled can coexist: either they rejected the
+-- duplicate proposal outright, or they accepted it while keeping both. The
+-- duplicate sweep never groups a remembered pair again, so a ruling sticks
+-- instead of the same cards returning after every cleanup.
+CREATE TABLE IF NOT EXISTS dedup_ok (
+    fact_a INTEGER NOT NULL REFERENCES facts(id),
+    fact_b INTEGER NOT NULL REFERENCES facts(id),
+    PRIMARY KEY (fact_a, fact_b)
+);
+-- Spelling clusters the author ruled "never flag again": every member
+-- spelling, lowercased. A cluster is only exempt while ALL its members are
+-- here, so a NEW drifted spelling joining an ignored cluster still flags.
+CREATE TABLE IF NOT EXISTS term_ignores (
+    world_id INTEGER NOT NULL REFERENCES worlds(id),
+    term TEXT NOT NULL,
+    PRIMARY KEY (world_id, term)
+);
+CREATE TABLE IF NOT EXISTS settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_mentions_chapter ON mentions(chapter_id);
+CREATE INDEX IF NOT EXISTS idx_token_log_time ON token_log(created_at);
+"""
+
+DEFAULT_SETTINGS = {
+    "window_hours": "5",
+    "window_capacity_tokens": "2000000",
+    "cap_percent": "20",
+    # Legacy pre-provider keys, kept so old settings posts and tests never
+    # KeyError; live code reads the provider_* blobs below.
+    "model_weights": json.dumps({"haiku": 0.25, "sonnet": 1.0, "opus": 5.0}),
+    "default_scan_model": "haiku",
+    "default_prose_model": "sonnet",
+    "stub_mention_threshold": "5",
+    "llm_concurrency": "2",
+    "max_thinking_tokens": "2048",
+    "banned_phrases": json.dumps([
+        "it's worth noting", "it is worth noting", "serves as", "plays a pivotal role",
+        "plays a crucial role", "little did", "masterfully", "poignant", "shocking twist",
+        "in the end,", "ultimately,", "arguably", "perhaps most",
+    ]),
+    # ---- AI backends. One JSON blob per provider so switching the active
+    # provider never wipes another's config. budget_mode: weighted_window
+    # (subscription meter) | dollars (per-model $/Mtok pricing) | none
+    # (plain token counts, no cap). pricing values are $ per 1M tokens;
+    # dollar_cap 0 = meter only, no gate.
+    "setup_done": "0",
+    "theme": "parchment",
+    # When set, the Library's "start the local server" button runs THIS
+    # command instead of auto-starting Ollama/LM Studio — point it at your
+    # own script to fire a different stack.
+    "local_server_command": "",
+    # Off by default: starting a local server loads a model into VRAM, so it
+    # happens only when the author has asked for it (this, or a Start click).
+    "local_autostart": "0",
+    # The Library's demo-world offer: "1" once the author dismissed it.
+    "demo_dismissed": "0",
+    # Measured generation speeds per model selector: {"pid:model": {"tps": N,
+    # "at": ts}} — filled by the Settings speed test, used for run ETAs.
+    "model_speeds": "{}",
+    # What the author's own edits become: authorial (locked) | semi (AI must
+    # propose changes) | ai (freely updatable).
+    "default_author_authority": "authorial",
+    "ai_provider": "claude_cli",
+    "task_providers": json.dumps({"scan": "", "prose": "", "utility": ""}),
+    "provider_claude_cli": json.dumps({
+        "models": ["haiku", "sonnet", "opus",
+                   "claude-sonnet-4-6", "claude-opus-4-6"],
+        # Older generations ship configured but hidden — unhide with the
+        # models textarea ("-" prefix) when wanted.
+        "hidden_models": ["claude-sonnet-4-6", "claude-opus-4-6"],
+        "nicknames": {"claude-sonnet-4-6": "Sonnet 4.6",
+                      "claude-opus-4-6": "Opus 4.6"},
+        "scan_model": "haiku", "prose_model": "sonnet", "utility_model": "haiku",
+        "budget_mode": "weighted_window",
+        "weights": {"haiku": 0.25, "sonnet": 1.0, "opus": 5.0},
+    }),
+    "provider_agent_cli": json.dumps({
+        "preset": "codex",
+        "argv": ["codex", "exec", "--sandbox", "read-only",
+                 "--skip-git-repo-check", "--model", "{model}", "-"],
+        "prompt_via": "stdin",
+        "models": [], "scan_model": "", "prose_model": "", "utility_model": "",
+        "budget_mode": "none", "weights": {},
+    }),
+    "provider_openai_compat": json.dumps({
+        "base_url": "http://localhost:11434/v1", "api_key": "",
+        "json_mode": False, "max_tokens_param": "max_tokens",
+        "max_output_tokens": 8192,
+        # Ollama loads models with this context size (native API); its
+        # default 4096 silently truncates real scan/article prompts.
+        "num_ctx": 16384,
+        "models": [], "scan_model": "", "prose_model": "", "utility_model": "",
+        "budget_mode": "none", "weights": {}, "pricing": {}, "dollar_cap": 0,
+    }),
+    "provider_anthropic_api": json.dumps({
+        "base_url": "https://api.anthropic.com", "api_key": "",
+        "max_output_tokens": 16000,
+        "models": ["claude-haiku-4-5", "claude-sonnet-5", "claude-opus-5",
+                   "claude-sonnet-4-6", "claude-opus-4-6"],
+        "hidden_models": ["claude-sonnet-4-6", "claude-opus-4-6"],
+        "nicknames": {"claude-sonnet-4-6": "Sonnet 4.6",
+                      "claude-opus-4-6": "Opus 4.6"},
+        "scan_model": "claude-haiku-4-5", "prose_model": "claude-sonnet-5",
+        "utility_model": "claude-haiku-4-5",
+        "budget_mode": "dollars", "weights": {},
+        "pricing": {"claude-haiku-4-5": {"in": 1.0, "out": 5.0},
+                    "claude-sonnet-5": {"in": 2.0, "out": 10.0},
+                    "claude-opus-5": {"in": 5.0, "out": 25.0}},
+        "dollar_cap": 5.0,
+    }),
+    "provider_gemini_api": json.dumps({
+        "base_url": "https://generativelanguage.googleapis.com", "api_key": "",
+        "max_output_tokens": 16000, "json_mode": True,
+        "models": ["gemini-2.5-flash", "gemini-2.5-pro"],
+        "scan_model": "gemini-2.5-flash", "prose_model": "gemini-2.5-pro",
+        "utility_model": "gemini-2.5-flash",
+        "budget_mode": "dollars", "weights": {}, "pricing": {}, "dollar_cap": 0,
+    }),
+}
+
+
+def connect() -> sqlite3.Connection:
+    con = sqlite3.connect(DB_PATH)
+    con.row_factory = sqlite3.Row
+    con.execute("PRAGMA foreign_keys = ON")
+    con.execute("PRAGMA busy_timeout = 10000")
+    # WAL lets the UI read while a worker thread writes; sticky per database,
+    # but setting it on every connection keeps fresh test databases covered.
+    con.execute("PRAGMA journal_mode = WAL")
+    return con
+
+
+def dedupe_aliases(con) -> int:
+    """Mechanical alias uniqueness, retroactively: deletes self-aliases (an
+    alias equal to its entity's own name — Greylia carried 'Greylia'),
+    collapses case/whitespace duplicates within an entity (the ruled-on row
+    wins: approved first, then oldest), and trims the survivors. Returns rows
+    removed. init() runs this BEFORE creating the case-insensitive unique
+    index that enforces it from then on."""
+    removed = 0
+    groups: dict[tuple[int, str], list] = {}
+    for r in con.execute(
+        "SELECT a.id, a.entity_id, a.alias, a.approved, e.name "
+        "FROM aliases a JOIN entities e ON a.entity_id=e.id").fetchall():
+        key = r["alias"].strip().lower()
+        if not key or key == r["name"].strip().lower():
+            con.execute("DELETE FROM aliases WHERE id=?", (r["id"],))
+            removed += 1
+            continue
+        groups.setdefault((r["entity_id"], key), []).append(r)
+    for rows in groups.values():
+        rows.sort(key=lambda r: (-r["approved"], r["id"]))
+        for loser in rows[1:]:
+            con.execute("DELETE FROM aliases WHERE id=?", (loser["id"],))
+            removed += 1
+        keeper = rows[0]
+        if keeper["alias"] != keeper["alias"].strip():
+            con.execute("UPDATE aliases SET alias=? WHERE id=?",
+                        (keeper["alias"].strip(), keeper["id"]))
+    con.commit()
+    return removed
+
+
+def init() -> None:
+    con = connect()
+    con.executescript(SCHEMA)
+    # Migrations for databases created before these columns existed.
+    wcols = {r["name"] for r in con.execute("PRAGMA table_info(worlds)").fetchall()}
+    if "tone" not in wcols:
+        con.execute("ALTER TABLE worlds ADD COLUMN tone TEXT NOT NULL DEFAULT ''")
+    ecols = {r["name"] for r in con.execute("PRAGMA table_info(entities)").fetchall()}
+    if "narrative_status" not in ecols:
+        con.execute("ALTER TABLE entities ADD COLUMN narrative_status TEXT NOT NULL DEFAULT ''")
+    if "dup_hint_entity_id" not in ecols:
+        con.execute("ALTER TABLE entities ADD COLUMN dup_hint_entity_id INTEGER")
+    if "clarifier" not in ecols:
+        con.execute("ALTER TABLE entities ADD COLUMN clarifier TEXT NOT NULL DEFAULT ''")
+        con.execute("ALTER TABLE entities ADD COLUMN clarifier_curated INTEGER NOT NULL DEFAULT 0")
+    if "created_at" not in ecols:
+        # Pre-existing entities keep NULL (unknown creation time).
+        con.execute("ALTER TABLE entities ADD COLUMN created_at REAL")
+    if "debut_chapter" not in ecols:
+        # The other end of the active window: nothing before this chapter is
+        # theirs (a split-off does not exist before it splits off).
+        con.execute("ALTER TABLE entities ADD COLUMN debut_chapter "
+                    "INTEGER REFERENCES chapters(id)")
+    if "retired_after_chapter" not in ecols:
+        # The entity's active life ends after this chapter (Julia splits at
+        # Ch 25): later chapters never attribute new facts, aliases, or
+        # mentions to it — the name belongs to its successors from there on.
+        con.execute("ALTER TABLE entities ADD COLUMN retired_after_chapter "
+                    "INTEGER REFERENCES chapters(id)")
+    evcols = {r["name"] for r in con.execute("PRAGMA table_info(run_events)").fetchall()}
+    if "target_kind" not in evcols:
+        # What the event wrote: ('entity'|'chapter'|'group', id) — stamped by
+        # the runner so run rows can link straight to their output.
+        con.execute("ALTER TABLE run_events ADD COLUMN target_kind TEXT")
+        con.execute("ALTER TABLE run_events ADD COLUMN target_id INTEGER")
+    if evcols and "log_file" not in evcols:
+        con.execute("ALTER TABLE run_events ADD COLUMN log_file TEXT")
+    fcols = {r["name"] for r in con.execute("PRAGMA table_info(facts)").fetchall()}
+    if "created_at" not in fcols:
+        con.execute("ALTER TABLE facts ADD COLUMN created_at REAL")
+    if "curated" not in fcols:
+        con.execute("ALTER TABLE facts ADD COLUMN curated INTEGER NOT NULL DEFAULT 0")
+    rcols = {r["name"] for r in con.execute("PRAGMA table_info(relationships)").fetchall()}
+    if "note" not in rcols:
+        con.execute("ALTER TABLE relationships ADD COLUMN note TEXT NOT NULL DEFAULT ''")
+    if "directed_from" not in rcols:
+        con.execute("ALTER TABLE relationships ADD COLUMN directed_from INTEGER "
+                    "REFERENCES entities(id)")
+    if "overview" not in rcols:
+        con.execute("ALTER TABLE relationships ADD COLUMN overview TEXT NOT NULL DEFAULT ''")
+        con.execute("ALTER TABLE relationships ADD COLUMN as_of_chapter INTEGER")
+    acols = {r["name"] for r in con.execute("PRAGMA table_info(aliases)").fetchall()}
+    if "misspelling" not in acols:
+        con.execute("ALTER TABLE aliases ADD COLUMN misspelling INTEGER NOT NULL DEFAULT 0")
+    if "scope" not in acols:
+        con.execute("ALTER TABLE aliases ADD COLUMN scope TEXT NOT NULL DEFAULT 'always' "
+                    "CHECK(scope IN ('always','situational'))")
+    # Alias uniqueness is case- and whitespace-insensitive, enforced by the
+    # DATABASE so no code path can slip a duplicate in ('The Hero'/'the hero',
+    # in the field). Existing duplicates must go first or the index refuses.
+    dedupe_aliases(con)
+    con.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_aliases_nocase "
+                "ON aliases(entity_id, alias COLLATE NOCASE)")
+    cols = {r["name"] for r in con.execute("PRAGMA table_info(stories)").fetchall()}
+    if "sub" not in cols:
+        con.execute("ALTER TABLE stories ADD COLUMN sub TEXT NOT NULL DEFAULT ''")
+    if "timeline" not in cols:
+        con.execute("ALTER TABLE stories ADD COLUMN timeline TEXT NOT NULL DEFAULT 'main'")
+    if "time_base_chapter" not in cols:
+        # The chapter whose "present" anchors relative time markers
+        # ("N months earlier"); NULL falls back to the story's first chapter.
+        con.execute("ALTER TABLE stories ADD COLUMN time_base_chapter INTEGER "
+                    "REFERENCES chapters(id)")
+    ccols = {r["name"] for r in con.execute("PRAGMA table_info(chapters)").fetchall()}
+    if "story_day" not in ccols:
+        # Story clock: this chapter's present, in days since the story's time
+        # base (day 0). Filled by the date-events run; time only moves forward.
+        con.execute("ALTER TABLE chapters ADD COLUMN story_day REAL")
+    if "story_day_curated" not in ccols:
+        # Author-pinned clock values: the clock run never touches them and
+        # a re-clock wipe leaves them standing.
+        con.execute("ALTER TABLE chapters ADD COLUMN story_day_curated "
+                    "INTEGER NOT NULL DEFAULT 0")
+    excols = {r["name"] for r in con.execute("PRAGMA table_info(events)").fetchall()}
+    if "story_day" not in excols:
+        # Set only for events NOT at their chapter's present (flashbacks);
+        # everything else inherits chapters.story_day.
+        con.execute("ALTER TABLE events ADD COLUMN story_day REAL")
+    if "story_day_curated" not in excols:
+        con.execute("ALTER TABLE events ADD COLUMN story_day_curated "
+                    "INTEGER NOT NULL DEFAULT 0")
+    # Older runs tables lack 'stopped' in the status CHECK; rebuild in place.
+    # Correct SQLite recipe: FK enforcement off, create-copy-drop-rename. A bare
+    # RENAME rewrites other tables' FK clauses to follow it, which is exactly
+    # the breakage the token_log repair below undoes.
+    runs_sql = con.execute(
+        "SELECT sql FROM sqlite_master WHERE type='table' AND name='runs'").fetchone()
+    if runs_sql and "'stopped'" not in runs_sql["sql"]:
+        con.execute("PRAGMA foreign_keys = OFF")
+        con.executescript("""
+            CREATE TABLE runs_new (
+                id INTEGER PRIMARY KEY,
+                kind TEXT NOT NULL CHECK(kind IN ('scan','refine','generate','rebuild')),
+                model TEXT NOT NULL,
+                world_id INTEGER REFERENCES worlds(id),
+                target_entities TEXT,
+                status TEXT NOT NULL DEFAULT 'running'
+                    CHECK(status IN ('running','done','failed','blocked','stopped')),
+                detail TEXT NOT NULL DEFAULT '',
+                created_at REAL NOT NULL
+            );
+            INSERT INTO runs_new SELECT * FROM runs;
+            DROP TABLE runs;
+            ALTER TABLE runs_new RENAME TO runs;
+        """)
+        con.execute("PRAGMA foreign_keys = ON")
+    # Older notes tables lack the 'disambiguation' type; rebuild with the same
+    # safe recipe (FK off, create-copy-drop-rename).
+    notes_sql = con.execute(
+        "SELECT sql FROM sqlite_master WHERE type='table' AND name='notes'").fetchone()
+    if notes_sql and "'disambiguation'" not in notes_sql["sql"]:
+        con.execute("PRAGMA foreign_keys = OFF")
+        con.executescript("""
+            CREATE TABLE notes_new (
+                id INTEGER PRIMARY KEY,
+                world_id INTEGER REFERENCES worlds(id),
+                type TEXT NOT NULL CHECK(type IN ('intent','misdirection','planned',
+                                                  'retcon','inbox','disambiguation')),
+                body TEXT NOT NULL,
+                target_kind TEXT,
+                target_id INTEGER,
+                created_at REAL NOT NULL
+            );
+            INSERT INTO notes_new (id, type, body, target_kind, target_id, created_at)
+                SELECT id, type, body, target_kind, target_id, created_at FROM notes;
+            DROP TABLE notes;
+            ALTER TABLE notes_new RENAME TO notes;
+        """)
+        con.execute("PRAGMA foreign_keys = ON")
+    # Repair token_log left pointing at the dropped runs_old by the old migration.
+    tl_sql = con.execute(
+        "SELECT sql FROM sqlite_master WHERE type='table' AND name='token_log'").fetchone()
+    if tl_sql and "runs_old" in tl_sql["sql"]:
+        con.execute("PRAGMA foreign_keys = OFF")
+        con.executescript("""
+            CREATE TABLE token_log_new (
+                id INTEGER PRIMARY KEY,
+                run_id INTEGER REFERENCES runs(id),
+                task TEXT NOT NULL,
+                model TEXT NOT NULL,
+                world_id INTEGER REFERENCES worlds(id),
+                input_tokens INTEGER NOT NULL,
+                output_tokens INTEGER NOT NULL,
+                overridden_cap INTEGER NOT NULL DEFAULT 0,
+                created_at REAL NOT NULL
+            );
+            INSERT INTO token_log_new SELECT * FROM token_log;
+            DROP TABLE token_log;
+            ALTER TABLE token_log_new RENAME TO token_log;
+            CREATE INDEX IF NOT EXISTS idx_token_log_time ON token_log(created_at);
+        """)
+        con.execute("PRAGMA foreign_keys = ON")
+    # World isolation: notes and flags are stamped with their world so nothing
+    # from one world ever surfaces in another. Runs after the table rebuilds
+    # above so the added column is never lost to a rebuild.
+    ncols = {r["name"] for r in con.execute("PRAGMA table_info(notes)").fetchall()}
+    flcols = {r["name"] for r in con.execute("PRAGMA table_info(flags)").fetchall()}
+    if "world_id" not in ncols:
+        con.execute("ALTER TABLE notes ADD COLUMN world_id INTEGER REFERENCES worlds(id)")
+    if "world_id" not in flcols:
+        con.execute("ALTER TABLE flags ADD COLUMN world_id INTEGER REFERENCES worlds(id)")
+    if "world_id" not in ncols or "world_id" not in flcols:
+        # Backfill from the targeted entity where there is one.
+        con.execute(
+            "UPDATE notes SET world_id = (SELECT world_id FROM entities e "
+            "WHERE e.id = notes.target_id) "
+            "WHERE world_id IS NULL AND target_kind='entity' AND target_id IS NOT NULL")
+        con.execute(
+            "UPDATE flags SET world_id = (SELECT world_id FROM entities e "
+            "WHERE e.id = flags.entity_id) "
+            "WHERE world_id IS NULL AND entity_id IS NOT NULL")
+        # Untargeted rows (inbox notes, terminology flags) predate stamping.
+        # If exactly one world has manuscript content, they belong to it.
+        owners = [r["world_id"] for r in con.execute(
+            "SELECT DISTINCT s.world_id FROM chapters c "
+            "JOIN works w ON c.work_id=w.id JOIN stories s ON w.story_id=s.id").fetchall()]
+        if len(owners) == 1:
+            con.execute("UPDATE notes SET world_id=? WHERE world_id IS NULL", (owners[0],))
+            con.execute("UPDATE flags SET world_id=? WHERE world_id IS NULL", (owners[0],))
+    # ---- authority states (ai | semi | authorial) on every wiki datum.
+    for table in ("facts", "relationships", "threads", "events", "entities"):
+        cols = {r["name"] for r in con.execute(
+            f"PRAGMA table_info({table})").fetchall()}
+        if cols and "authority" not in cols:
+            con.execute(f"ALTER TABLE {table} ADD COLUMN authority TEXT NOT NULL "
+                        f"DEFAULT 'ai' CHECK(authority IN ('ai','semi','authorial'))")
+    # Facts an author had already hand-edited keep their protection.
+    con.execute("UPDATE facts SET authority='authorial' "
+                "WHERE curated=1 AND authority='ai'")
+    # Custom entity types: the original enum CHECK must go. SQLite can't drop
+    # a CHECK, so rebuild the table once with the safe recipe (FK off,
+    # create-copy-drop-rename, like the runs/notes rebuilds above). Never
+    # RENAME a referenced table aside first: SQLite rewrites every other
+    # table's REFERENCES clause to follow the rename, and dropping the copy
+    # then leaves them dangling — the repair right below undoes exactly that.
+    esql = con.execute("SELECT sql FROM sqlite_master WHERE name='entities' "
+                       "AND type='table'").fetchone()
+    if esql and "CHECK(type IN" in (esql["sql"] or ""):
+        import re as _re
+        create = _re.search(r"CREATE TABLE IF NOT EXISTS entities \(.*?\n\);",
+                            SCHEMA, _re.S).group(0)
+        collist = ", ".join(r["name"] for r in con.execute(
+            "PRAGMA table_info(entities)").fetchall())
+        con.commit()
+        con.execute("PRAGMA foreign_keys = OFF")
+        con.execute(create.replace("IF NOT EXISTS entities", "entities_new"))
+        con.execute(f"INSERT INTO entities_new ({collist}) "
+                    f"SELECT {collist} FROM entities")
+        con.execute("DROP TABLE entities")
+        con.execute("ALTER TABLE entities_new RENAME TO entities")
+        con.commit()
+        con.execute("PRAGMA foreign_keys = ON")
+    # Repair databases the old rename-first rebuild damaged: renaming
+    # entities dragged every child table's REFERENCES clause along to
+    # "entities_old", then dropping the copy left them dangling, so the
+    # first INSERT into facts/aliases/... failed FK resolution with
+    # "no such table: main.entities_old". Rebuild each damaged table from
+    # its own DDL with the reference pointed back, copying rows and named
+    # indexes/triggers verbatim.
+    if not con.execute("SELECT 1 FROM sqlite_master WHERE type='table' "
+                       "AND name='entities_old'").fetchone():
+        damaged = con.execute(
+            "SELECT name, sql FROM sqlite_master WHERE type='table' "
+            "AND instr(sql, 'entities_old') > 0").fetchall()
+        if damaged:
+            con.commit()
+            con.execute("PRAGMA foreign_keys = OFF")
+            for row in damaged:
+                name = row["name"]
+                extras = [r["sql"] for r in con.execute(
+                    "SELECT sql FROM sqlite_master WHERE tbl_name=? AND "
+                    "type IN ('index','trigger') AND sql IS NOT NULL",
+                    (name,)).fetchall()]
+                fixed = (row["sql"]
+                         .replace('"entities_old"', "entities")
+                         .replace("entities_old", "entities")
+                         .replace(f"CREATE TABLE {name}",
+                                  f"CREATE TABLE {name}_fix", 1))
+                con.execute(fixed)
+                con.execute(f"INSERT INTO {name}_fix SELECT * FROM {name}")
+                con.execute(f"DROP TABLE {name}")
+                con.execute(f"ALTER TABLE {name}_fix RENAME TO {name}")
+                for ddl in extras:
+                    con.execute(ddl)
+            con.commit()
+            con.execute("PRAGMA foreign_keys = ON")
+    # The very first rename-first casualty: some databases still carry an
+    # orphaned runs_old copy (its DROP once failed under FK enforcement).
+    # Nothing references it, so sweep it.
+    if (con.execute("SELECT 1 FROM sqlite_master WHERE type='table' "
+                    "AND name='runs_old'").fetchone()
+            and not con.execute(
+                "SELECT 1 FROM sqlite_master WHERE name != 'runs_old' "
+                "AND instr(sql, 'runs_old') > 0").fetchone()):
+        con.execute("DROP TABLE runs_old")
+    tcols = {r["name"] for r in con.execute("PRAGMA table_info(token_log)").fetchall()}
+    if tcols and "provider" not in tcols:
+        # All pre-provider history was served by the Claude CLI, so the
+        # default backfills it correctly and the meter never mixes ledgers.
+        con.execute("ALTER TABLE token_log ADD COLUMN provider TEXT NOT NULL "
+                    "DEFAULT 'claude_cli'")
+    # One-time seed: a user who tuned the legacy model settings gets those
+    # values copied into the claude_cli provider blob, so day-one behavior
+    # is identical. Runs before the INSERT OR IGNORE below can plant defaults.
+    has_legacy = con.execute(
+        "SELECT 1 FROM settings WHERE key='model_weights'").fetchone()
+    has_blob = con.execute(
+        "SELECT 1 FROM settings WHERE key='provider_claude_cli'").fetchone()
+    if has_legacy and not has_blob:
+        def _val(key):
+            row = con.execute("SELECT value FROM settings WHERE key=?",
+                              (key,)).fetchone()
+            return row["value"] if row else DEFAULT_SETTINGS[key]
+        try:
+            weights = json.loads(_val("model_weights"))
+        except ValueError:
+            weights = json.loads(DEFAULT_SETTINGS["model_weights"])
+        blob = json.loads(DEFAULT_SETTINGS["provider_claude_cli"])
+        canon = [m for m in ("haiku", "sonnet", "opus") if m in weights]
+        extra = [str(k) for k in weights if str(k) not in canon]
+        blob.update(weights={str(k): v for k, v in weights.items()},
+                    models=(canon + extra) or blob["models"],
+                    scan_model=_val("default_scan_model"),
+                    prose_model=_val("default_prose_model"))
+        con.execute("INSERT INTO settings (key, value) VALUES (?, ?)",
+                    ("provider_claude_cli", json.dumps(blob)))
+    for k, v in DEFAULT_SETTINGS.items():
+        con.execute("INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)", (k, v))
+    _repair_relocated_paths(con)
+    # Re-assert the alias uniqueness index last: the table rebuilds above can
+    # recreate tables, and an index must survive every path through init.
+    con.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_aliases_nocase "
+                "ON aliases(entity_id, alias COLLATE NOCASE)")
+    con.commit()
+    con.close()
+
+
+def _repair_relocated_paths(con: sqlite3.Connection) -> None:
+    """Stored manuscript paths are absolute, so renaming or moving the app
+    folder strands them. Any dead path with a manuscripts/ segment is
+    re-anchored to THIS install's manuscripts folder when the file or folder
+    actually exists there."""
+    root = DB_PATH.parent / "manuscripts"
+    for table, col in (("worlds", "source_folder"), ("works", "source_path")):
+        for r in con.execute(
+                f"SELECT id, {col} AS p FROM {table} WHERE {col} IS NOT NULL").fetchall():
+            p = Path(r["p"])
+            if p.exists():
+                continue
+            lowered = [part.lower() for part in p.parts]
+            if "manuscripts" not in lowered:
+                continue
+            idx = len(lowered) - 1 - lowered[::-1].index("manuscripts")
+            candidate = root.joinpath(*p.parts[idx + 1:])
+            if candidate.exists():
+                con.execute(f"UPDATE {table} SET {col}=? WHERE id=?",
+                            (str(candidate), r["id"]))
+
+
+def get_setting(con: sqlite3.Connection, key: str) -> str:
+    row = con.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
+    return row["value"] if row else DEFAULT_SETTINGS[key]
+
+
+def set_setting(con: sqlite3.Connection, key: str, value: str) -> None:
+    con.execute(
+        "INSERT INTO settings (key, value) VALUES (?, ?) "
+        "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+        (key, value),
+    )
+    con.commit()
+
+
+def now() -> float:
+    return time.time()
+
+
+def story_time_base(con: sqlite3.Connection, story_id: int) -> dict | None:
+    """The chapter anchoring this story's relative time markers ("N months
+    earlier" counts back from ITS present): the explicit time_base_chapter when
+    set, else the story's first chapter. None only for a chapterless story."""
+    s = con.execute("SELECT time_base_chapter FROM stories WHERE id=?",
+                    (story_id,)).fetchone()
+    row = None
+    if s and s["time_base_chapter"]:
+        row = con.execute("SELECT id, ordinal, title FROM chapters WHERE id=?",
+                          (s["time_base_chapter"],)).fetchone()
+    if row is None:
+        row = con.execute(
+            "SELECT c.id, c.ordinal, c.title FROM chapters c "
+            "JOIN works w ON c.work_id=w.id WHERE w.story_id=? "
+            "ORDER BY w.ord, c.ordinal LIMIT 1", (story_id,)).fetchone()
+    if row is None:
+        return None
+    return {"chapter_id": row["id"], "ordinal": row["ordinal"],
+            "title": row["title"],
+            "label": f"Ch {row['ordinal']}"
+                     + (f" ({row['title']})" if row["title"] else ""),
+            "explicit": bool(s and s["time_base_chapter"])}

@@ -1,0 +1,384 @@
+{% extends "base.html" %}
+{% block title %}Ch {{ ch.ordinal }} · {{ world.name }}{% endblock %}
+{% block main_class %}main-wide{% endblock %}
+{% set type_labels = type_labels_srv %}
+{% block content %}
+<header class="ch-head">
+  <p class="breadcrumb">
+    <a href="/world/{{ world.id }}/wiki">{{ world.name }} wiki</a> ›
+    <a href="/world/{{ world.id }}/chapters">Chapters</a> ›
+    <a href="/world/{{ world.id }}/book/{{ ch.work_id }}">{{ ch.work_title }}</a> ›
+    Ch {{ ch.ordinal }}</p>
+  <div class="ch-nav">
+    {% if prev_id %}
+    <a class="ch-btn" href="/world/{{ world.id }}/chapter/{{ prev_id }}"
+       title="Chapter {{ ch.ordinal - 1 }}">← Previous</a>
+    {% else %}<span class="ch-btn off">← Previous</span>{% endif %}
+    <div class="ch-titles">
+      <h1 class="ch-title">Ch {{ ch.ordinal }}{% if ch.title %} · {{ ch.title }}{% endif %}</h1>
+      <p class="ch-sub">{{ ch.work_title }} · {{ "{:,}".format(words) }} words
+        · {{ n_scenes }} scene{{ 's' if n_scenes != 1 }}</p>
+    </div>
+    {% if next_id %}
+    <a class="ch-btn" href="/world/{{ world.id }}/chapter/{{ next_id }}"
+       title="Chapter {{ ch.ordinal + 1 }}">Next →</a>
+    {% else %}<span class="ch-btn off">Next →</span>{% endif %}
+  </div>
+</header>
+
+<style>
+  /* The chapter IS the page. The prose holds the main column at a reading
+     measure; everything the wiki knows about it sits in a margin beside it,
+     within reach and out of the way. Below 1000px the margin falls under the
+     prose rather than squeezing it — the writing never gets narrower than it
+     wants to be. */
+  /* The header is a band of its own colour: the chapter's identity and the
+     way out of it, fenced off from the writing so the line between chrome and
+     prose is unmistakable. The title sits centred between the two buttons,
+     which keep their width whether or not there is a chapter that way. */
+  .ch-head { background:var(--side-bg); border:1px solid var(--line);
+    border-radius:10px; padding:0.7rem 1.1rem 0.9rem; }
+  .ch-head .breadcrumb { margin:0 0 0.6rem; }
+  .ch-nav { display:flex; align-items:center; gap:1rem; }
+  .ch-titles { flex:1; min-width:0; text-align:center; }
+  .ch-title { margin:0; font-size:1.55rem; line-height:1.25; }
+  .ch-sub { margin:0.3rem 0 0; color:var(--ink-soft); font-size:0.85rem;
+    font-family:"IBM Plex Mono",monospace; letter-spacing:0.04em; }
+  .ch-btn { display:inline-block; white-space:nowrap;
+    background:transparent; color:var(--accent-ink);
+    border:1px solid var(--line); border-radius:4px; padding:0.45rem 0.95rem;
+    font-family:"Source Sans 3",system-ui,sans-serif; font-size:0.92rem;
+    font-weight:600; text-decoration:none; }
+  .ch-btn:hover { background:var(--accent); color:var(--on-accent);
+    border-color:var(--accent); text-decoration:none; }
+  .ch-btn.off { color:var(--ink-soft); opacity:0.4; pointer-events:none; }
+  /* Equal basis on both sides, or "← Previous" being wider than "Next →"
+     shoves the centred title off the band's centre by half the difference. */
+  .ch-nav .ch-btn { flex:0 0 9.5rem; text-align:center; }
+  @media (max-width:640px) {
+    .ch-nav { flex-wrap:wrap; }
+    .ch-titles { order:-1; flex-basis:100%; }
+    .ch-nav .ch-btn { flex:1 1 auto; }
+  }
+  .ch-wrap { display:grid; grid-template-columns:minmax(0, 1fr) 23rem;
+    gap:2.2rem; align-items:start; margin-top:1.1rem; }
+  .ch-read { max-width:40rem; margin:0 auto; font-family:Spectral,Georgia,serif;
+    font-size:1.06rem; line-height:1.75; }
+  .ch-read p { margin:0 0 0.95em; }
+  .ch-scene-break { text-align:center; color:var(--ink-soft);
+    letter-spacing:0.5em; margin:1.4em 0; }
+  .ch-foot { display:flex; justify-content:space-between; gap:1rem;
+    border-top:1px solid var(--line); padding-top:1.1rem; margin-top:1.8rem; }
+  .ch-margin { position:sticky; top:calc(var(--header-h, 0px) + 0.6rem);
+    max-height:calc(100vh - var(--header-h, 0px) - 1.2rem); overflow-y:auto;
+    overscroll-behavior:contain; font-size:0.9rem; }
+  @media (max-width:1000px) {
+    .ch-wrap { grid-template-columns:1fr; }
+    .ch-margin { position:static; max-height:none; overflow:visible; }
+  }
+  /* Margin panels: the same mono label the rest of the app uses for a strip
+     of machinery, so these read as tools rather than as more prose. */
+  .mg { border:1px solid var(--line); border-radius:8px; background:var(--surface);
+    padding:0.55rem 0.75rem 0.7rem; margin:0 0 0.6rem; }
+  .mg > h2 { font-family:"IBM Plex Mono",monospace; font-size:0.66rem;
+    letter-spacing:0.13em; text-transform:uppercase; color:var(--ink-soft);
+    border:none; padding:0; margin:0 0 0.45rem; font-weight:600; }
+  .mg > h2 .n { color:var(--ink); }
+  .mg ul { margin:0; padding-left:1.1rem; }
+  .mg li { margin:0 0 0.35rem; }
+  .mg .row { gap:0.3rem; }
+  .mg .pill { font-size:0.78rem; }
+  .mg input[type=number] { width:5rem; }
+  .mg select, .mg input[type=text] { max-width:100%; font-size:0.85rem; }
+  .mg form.row { gap:0.35rem; }
+
+  /* Marks: every name and alias where it stands, underlined in its type's
+     colour. An underline rather than a wash — a highlighter through a page of
+     prose is unreadable, and the author is here to READ. */
+  .cmark { color:inherit; text-decoration:none;
+    border-bottom:2px solid var(--cm, var(--ink-soft));
+    box-shadow:inset 0 -2px 0 -1px transparent; }
+  .cmark:hover { background:var(--cm, var(--accent)); color:var(--on-accent);
+    border-radius:3px; text-decoration:none; }
+  {% for t in mark_types %}
+  .cmark.ct-{{ t.key }} { --cm:var(--type-{{ t.key }}, var(--accent)); }
+  .mk-sw.ct-{{ t.key }} { --cm:var(--type-{{ t.key }}, var(--accent)); }
+  {% endfor %}
+  /* Switched off, a mark is plain prose — not an invisible link waiting to
+     take a stray click somewhere. */
+  {% for t in mark_types %}
+  .ch-read.off-{{ t.key }} .cmark.ct-{{ t.key }} { border-bottom:none;
+    pointer-events:none; }
+  {% endfor %}
+  .mk-row { display:flex; align-items:center; gap:0.4rem; margin:0.2rem 0;
+    cursor:pointer; user-select:none; }
+  .mk-sw { display:inline-block; width:1.6rem; height:0.35rem; border-radius:2px;
+    background:var(--cm, var(--ink-soft)); flex:none; }
+  .mk-row.off .mk-sw { background:var(--line); }
+  .mk-row.off .mk-name { color:var(--ink-soft); text-decoration:line-through; }
+  /* A custom type is labelled however its author typed it; the switch list
+     reads as one column either way. */
+  .mk-name { text-transform:capitalize; }
+  .mk-n { margin-left:auto; font-family:"IBM Plex Mono",monospace;
+    font-size:0.7rem; color:var(--ink-soft); }
+</style>
+
+<div class="ch-wrap">
+<article class="ch-read" id="read">
+  {% if scenes %}
+  {% for scene in scenes %}
+  {% if not loop.first %}<p class="ch-scene-break">◆ ◆ ◆</p>{% endif %}
+  {% for p in scene %}
+  <p>{{ p | safe }}</p>
+  {% endfor %}
+  {% endfor %}
+  {% else %}
+  <p class="muted">This chapter has no text on file.</p>
+  {% endif %}
+  <div class="ch-foot">
+    {% if prev_id %}
+    <a class="ch-btn" href="/world/{{ world.id }}/chapter/{{ prev_id }}">← Previous chapter</a>
+    {% else %}<span></span>{% endif %}
+    {% if next_id %}
+    <a class="ch-btn" href="/world/{{ world.id }}/chapter/{{ next_id }}">Next chapter →</a>
+    {% endif %}
+  </div>
+</article>
+
+<aside class="ch-margin">
+
+{% if mark_types %}
+<section class="mg">
+  <h2>Marked in the text</h2>
+  <p class="muted" style="margin:0 0 0.4rem; font-size:0.8rem">Every name and alias
+    the wiki knows, underlined where it stands. Click one to open its article;
+    click a row here to quiet that type.</p>
+  {% for t in mark_types %}
+  <div class="mk-row ct-{{ t.key }}" data-ct="{{ t.key }}" onclick="chMark(this)">
+    <span class="mk-sw ct-{{ t.key }}"></span>
+    <span class="mk-name">{{ type_labels.get(t.key, t.key) }}</span>
+    <span class="mk-n">{{ t.n }}</span>
+  </div>
+  {% endfor %}
+</section>
+{% endif %}
+
+<section class="mg" id="story-time">
+  <h2>Story time</h2>
+  <div class="row" style="gap:0.4rem">
+    {% if ch.story_day is not none %}
+    <span class="pill ok" title="This chapter's present on the story clock (days since {{ base.label if base else 'the base' }})">{{ ch_day_label }}{{ ' · 📌 pinned' if ch.story_day_curated }}</span>
+    {% else %}
+    <span class="pill warn" title="Run 'Build the timeline' on the Timeline page, or declare it below">not clocked yet</span>
+    {% endif %}
+    <a href="/world/{{ world.id }}/timeline" class="muted" style="font-size:0.8rem">timeline →</a>
+  </div>
+  <p class="muted" style="margin:0.35rem 0 0; font-size:0.78rem">
+    {% if base %}day 0 = {{ base.label }}{% endif %}
+    {%- if neighbor_day.prev %}<br>prev (Ch {{ neighbor_day.prev.ordinal }}): {{ neighbor_day.prev.label or '—' }}{% endif %}
+    {%- if neighbor_day.next %}<br>next (Ch {{ neighbor_day.next.ordinal }}): {{ neighbor_day.next.label or '—' }}{% endif %}
+  </p>
+  <form method="post" action="/world/{{ world.id }}/chapter/{{ ch.id }}/story_day"
+        class="edit-ui st-pin-form" style="margin-top:0.5rem"
+        data-ref="{{ rel_ref.day if rel_ref }}"
+        onsubmit="stPrepare(this)"
+        title="Authorial declaration: where this chapter's present sits on the story clock. Overrides / seeds the LLM-built clock (the clock run only fills blanks). Stored as an absolute day either way.">
+    <label class="muted" style="font-size:0.78rem">this chapter takes place</label>
+    <div class="row" style="gap:0.3rem; margin-top:0.2rem">
+      <input type="number" name="amount" step="any"
+             value="{{ pin_prefill.amount if pin_prefill.amount is not none }}"
+             placeholder="e.g. 34" oninput="stPreview(this.form)">
+      <select name="unit" onchange="stPreview(this.form)">
+        <option value="1">days</option>
+        <option value="7">weeks</option>
+        <option value="30">months</option>
+        <option value="365">years</option>
+      </select>
+    </div>
+    <select name="mode" onchange="stPreview(this.form)" style="margin-top:0.3rem; width:100%"
+            title="Relative pinning is UI sugar: the value is converted and stored as an absolute day">
+      {% if rel_ref %}
+      <option value="rel" {{ 'selected' if pin_prefill.mode == 'rel' }}>after previous
+        {{ 'pinned' if rel_ref.pinned else 'clocked' }} chapter (Ch {{ rel_ref.ordinal }}, {{ rel_ref.label }})</option>
+      {% endif %}
+      <option value="abs" {{ 'selected' if pin_prefill.mode == 'abs' }}>since {{ base.label if base else 'the base' }}</option>
+    </select>
+    <span class="muted mono st-preview" style="font-size:0.78rem"></span>
+    <input type="hidden" name="story_day">
+    <div class="row" style="gap:0.3rem; margin-top:0.3rem">
+      <button class="quiet">Set</button>
+      <button class="quiet" name="clear" value="1"
+              title="Clear the declaration; the next clock run re-judges it">Clear</button>
+    </div>
+  </form>
+</section>
+
+<section class="mg" id="cast">
+  <h2>Cast present <span class="n">{{ cast | length }}</span></h2>
+  <div class="row">
+    {% for e in cast %}
+    <span class="pill">
+      <a href="/world/{{ world.id }}/entity/{{ e.id }}">{{ e.name }}</a>
+      <span class="muted">×{{ e.count }}</span></span>
+    {% else %}<span class="muted">No indexed entities in this chapter.</span>{% endfor %}
+  </div>
+</section>
+
+{% if debuts %}
+<section class="mg">
+  <h2>First appearances <span class="n">{{ debuts | length }}</span></h2>
+  <div class="row">
+    {% for e in debuts %}
+    <span class="pill ok">
+      <a href="/world/{{ world.id }}/entity/{{ e.id }}">{{ e.name }}</a>
+      <span class="muted">{{ e.type }}</span></span>
+    {% endfor %}
+  </div>
+</section>
+{% endif %}
+
+{% if events %}
+<section class="mg" id="events">
+  <h2>Events <span class="n">{{ events | length }}</span></h2>
+  <ul>
+    {% for ev in events %}
+    <li>{{ ev.html | safe }}
+      {% if ev.day is not none %}
+      <span class="pill warn" title="Explicitly placed on the timeline{{ ' — ' ~ ev.date if ev.date }}">{{ ev.day_label }}{{ ' · 📌' if ev.curated }}</span>
+      {% elif ev.date %}
+      <span class="pill" title="in-world marker">{{ ev.date }}</span>
+      {% endif %}
+      <details class="inline edit-ui" style="display:inline">
+        <summary class="muted" style="cursor:pointer; display:inline; font-size:0.78rem">✎ time</summary>
+        <form method="post" action="/world/{{ world.id }}/event/{{ ev.id }}/time"
+              class="st-pin-form" style="margin:0.25rem 0"
+              data-ref="{{ ch.story_day if ch.story_day is not none }}"
+              onsubmit="stPrepare(this)">
+          <div class="row" style="gap:0.3rem">
+            <input type="number" name="amount" step="any"
+                   value="{{ ev.day if ev.day is not none }}"
+                   placeholder="empty = present" oninput="stPreview(this.form)">
+            <select name="unit" onchange="stPreview(this.form)">
+              <option value="1">days</option>
+              <option value="7">weeks</option>
+              <option value="30">months</option>
+              <option value="365">years</option>
+            </select>
+          </div>
+          <select name="mode" onchange="stPreview(this.form)" style="margin-top:0.25rem; width:100%">
+            <option value="abs">since {{ base.label if base else 'the base' }}</option>
+            {% if ch.story_day is not none %}
+            <option value="rel">from this chapter's present (negative = earlier)</option>
+            {% endif %}
+          </select>
+          <span class="muted mono st-preview" style="font-size:0.78rem"></span>
+          <input type="hidden" name="story_day">
+          <input type="text" name="marker" value="{{ ev.date or '' }}"
+                 placeholder="marker, e.g. 18 months earlier"
+                 style="width:100%; margin-top:0.25rem">
+          <button class="quiet" style="margin-top:0.25rem">Save</button>
+        </form>
+      </details>
+    </li>
+    {% endfor %}
+  </ul>
+</section>
+{% endif %}
+
+{% if rels_formed %}
+<section class="mg">
+  <h2>Connections formed here <span class="n">{{ rels_formed | length }}</span></h2>
+  <ul>
+    {% for r in rels_formed %}
+    <li><a href="/world/{{ world.id }}/entity/{{ r.a_id }}">{{ r.a_name }}</a> ↔
+        <a href="/world/{{ world.id }}/entity/{{ r.b_id }}">{{ r.b_name }}</a>
+        {%- if r.type %} <span class="muted">— {{ r.type }}</span>{% endif %}
+        {%- if r.overview %}<div class="muted" style="font-size:0.82rem">{{ r.overview }}</div>{% endif %}</li>
+    {% endfor %}
+  </ul>
+</section>
+{% endif %}
+
+{% if facts %}
+<section class="mg" id="chapter-facts">
+  <h2>Facts established here <span class="n">{{ facts | length }}</span></h2>
+  <ul>
+    {% for f in facts %}
+    <li><a href="/world/{{ world.id }}/entity/{{ f.eid }}"><strong>{{ f.entity }}</strong></a>:
+        {{ f.html | safe }}</li>
+    {% endfor %}
+  </ul>
+</section>
+{% endif %}
+
+{% if planted or resolved %}
+<section class="mg" id="chapter-threads">
+  <h2>Threads <span class="n">{{ (planted | length) + (resolved | length) }}</span></h2>
+  {% if planted %}
+  <p class="muted" style="margin:0 0 0.2rem; font-size:0.78rem">PLANTED</p>
+  <ul>{% for t in planted %}<li>{{ t | safe }}</li>{% endfor %}</ul>
+  {% endif %}
+  {% if resolved %}
+  <p class="muted" style="margin:0.4rem 0 0.2rem; font-size:0.78rem">PAID OFF</p>
+  <ul>{% for t in resolved %}<li>{{ t | safe }}</li>{% endfor %}</ul>
+  {% endif %}
+</section>
+{% endif %}
+
+</aside>
+</div>
+
+<script>
+// Which types are marked is a per-machine reading preference, like the
+// timeline's section order — never a stored setting.
+const CH_MARK_KEY = 'wm-chapter-marks-{{ world.id }}';
+function chMarkSave() {
+  const off = [...document.querySelectorAll('.mk-row.off')].map(r => r.dataset.ct);
+  try { localStorage.setItem(CH_MARK_KEY, JSON.stringify(off)); } catch (e) { /* private window */ }
+}
+function chMark(row) {
+  const read = document.querySelector('.ch-read');
+  row.classList.toggle('off');
+  read.classList.toggle('off-' + row.dataset.ct, row.classList.contains('off'));
+  chMarkSave();
+}
+(() => {
+  let off = [];
+  try { off = JSON.parse(localStorage.getItem(CH_MARK_KEY) || '[]'); } catch (e) { off = []; }
+  if (!Array.isArray(off)) return;
+  const read = document.querySelector('.ch-read');
+  off.forEach(t => {
+    const row = document.querySelector('.mk-row[data-ct="' + t + '"]');
+    if (row) row.classList.add('off');
+    if (read) read.classList.add('off-' + t);
+  });
+})();
+
+// Timeline pinning forms: relative mode is UI sugar — amount × unit, plus the
+// reference point (previous chapter / this chapter's present) when relative,
+// is converted to an absolute story day before submitting.
+function stDays(f) {
+  const amt = parseFloat(f.amount.value);
+  if (isNaN(amt)) return null;
+  let d = amt * parseFloat(f.unit.value);
+  if (f.mode.value === 'rel') d += parseFloat(f.dataset.ref || '0');
+  return Math.round(d * 100) / 100;
+}
+function stFmt(d) {
+  const a = Math.abs(d), s = d < 0 ? '−' : '+';
+  const rel = a < 45 ? s + Math.round(a) + 'd'
+    : a < 365 ? s + (a / 30).toFixed(1) + 'mo' : s + (a / 365).toFixed(1) + 'y';
+  return 'day ' + d + ' (' + rel + ')';
+}
+function stPreview(f) {
+  const d = stDays(f);
+  f.querySelector('.st-preview').textContent = d === null ? '' : '= ' + stFmt(d);
+}
+function stPrepare(f) {
+  const d = stDays(f);
+  f.story_day.value = d === null ? '' : d;
+  return true;
+}
+document.querySelectorAll('.st-pin-form').forEach(stPreview);
+</script>
+{% endblock %}

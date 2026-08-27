@@ -1,0 +1,141 @@
+{# The shared filter bar — item (w1), decided 2026-08-28.
+
+   One control replaces thirteen bespoke oninput handlers: a filter input
+   (debounced, ✕ to clear, live match count) plus an optional row of category
+   pills with counts. A page declares its categories; items declare
+   data-search (haystack) and data-cat (category key). Filtering is plain
+   hide/show over the target list, and every apply dispatches a bubbling
+   `wmfilter` event on the target so pages with dependent renders (the
+   timeline charts) can listen instead of being called by name.
+
+   Usage:
+     {% from "_filterbar.html" import filter_bar %}
+     {{ filter_bar('#note-list', placeholder='Filter notes…',
+                   cats=[{'key': 'intent', 'label': 'intent', 'n': 4}, …],
+                   multi=false) }}
+
+   `target`  CSS selector for the container; filterable items inside it carry
+             data-search (already the app-wide convention) and data-cat.
+   `cats`    [{key, label, n, color?}] — omit for a bare filter box.
+   `multi`   false: pills are radio-style, one active, click again to clear
+             (wiki's all/articles/stubs). true: each pill TOGGLES its
+             category off (the timeline's hide-a-category behaviour).
+   `manual`  true: no DOM filtering at all — the bar only dispatches
+             `wmfilter`; for surfaces that are not DOM lists (the graph).
+   `item`    selector for filterable items (default '[data-search]').
+#}
+{% macro filter_bar(target, placeholder='Filter…', cats=[], multi=false,
+                    manual=false, item='[data-search]', id='') %}
+<div class="fbar" data-target="{{ target }}" data-item="{{ item }}"
+     {% if multi %}data-multi{% endif %} {% if manual %}data-manual{% endif %}
+     {% if id %}id="{{ id }}"{% endif %}>
+  <span class="fbar-box">
+    <input type="search" placeholder="{{ placeholder }}"
+           aria-label="{{ placeholder }}">
+    <button type="button" class="fbar-x" hidden title="Clear"
+            aria-label="Clear filter">✕</button>
+  </span>
+  <span class="fbar-n" aria-live="polite"></span>
+  {% if cats %}
+  <span class="fbar-cats">
+    {% for c in cats %}
+    <button type="button" class="pill fbar-cat" data-cat="{{ c.key }}"
+            {% if c.color %}style="--fc:{{ c.color }}"{% endif %}
+            title="{{ 'Click to hide/show this category' if multi else 'Show only this category (again for all)' }}">
+      {%- if c.color %}<span class="fbar-dot"></span>{% endif -%}
+      {{ c.label }} <small>{{ c.n }}</small></button>
+    {% endfor %}
+  </span>
+  {% endif %}
+</div>
+{% endmacro %}
+
+{% macro filter_bar_css() %}
+  .fbar { display:flex; align-items:center; gap:0.35rem 0.6rem; flex-wrap:wrap;
+    margin:0 0 0.5rem; }
+  .fbar-box { position:relative; display:inline-flex; align-items:center; }
+  .fbar-box input { min-width:14rem; padding-right:1.7rem; }
+  .fbar-x { position:absolute; right:0.25rem; background:none; border:none;
+    color:var(--ink-soft); cursor:pointer; padding:0.1rem 0.3rem;
+    font-size:0.85rem; }
+  .fbar-x:hover { color:var(--danger); }
+  .fbar-n { font-family:var(--font-mono); font-size:0.75rem;
+    color:var(--ink-soft); min-width:4.5rem; }
+  .fbar-cats { display:flex; align-items:center; gap:0.3rem; flex-wrap:wrap; }
+  .fbar-cat { cursor:pointer; user-select:none; background:transparent;
+    font-family:"Source Sans 3",system-ui,sans-serif; font-size:0.85rem;
+    letter-spacing:0; color:var(--ink); padding:0.22em 0.6em; }
+  .fbar-cat small { color:var(--ink-soft); font-variant-numeric:tabular-nums; }
+  .fbar-cat:hover { border-color:var(--fc, var(--accent)); }
+  .fbar-cat.active { border-color:var(--fc, var(--accent));
+    color:var(--accent-ink); }
+  .fbar-cat.off { opacity:0.45; text-decoration:line-through; }
+  .fbar-dot { display:inline-block; width:9px; height:9px; border-radius:50%;
+    background:var(--fc); vertical-align:-1px; margin-right:3px; }
+{% endmacro %}
+
+{% macro filter_bar_js() %}
+// ---- Shared filter bar (item (w1)): one behaviour for every filter box ----
+function wmFbarApply(bar) {
+  const q = bar.querySelector('input').value.trim().toLowerCase();
+  const single = bar._activeCat || null;           // radio mode
+  const off = bar._offCats || new Set();           // toggle mode
+  const multi = bar.hasAttribute('data-multi');
+  bar.querySelector('.fbar-x').hidden = !q && !single && !off.size;
+  const target = document.querySelector(bar.dataset.target);
+  if (!target) return;
+  let shown = 0, total = 0;
+  if (!bar.hasAttribute('data-manual')) {
+    target.querySelectorAll(bar.dataset.item).forEach(el => {
+      total++;
+      const cat = el.dataset.cat || el.dataset.type || '';
+      const okCat = multi ? !off.has(cat) : (!single || cat === single);
+      const ok = okCat && (!q || (el.dataset.search || '').includes(q));
+      el.hidden = !ok;
+      if (ok) shown++;
+    });
+    bar.querySelector('.fbar-n').textContent =
+      (q || single || off.size) ? shown + ' of ' + total : '';
+  }
+  target.dispatchEvent(new CustomEvent('wmfilter', {bubbles: true,
+    detail: {q, cat: single, off: [...off], shown, total}}));
+}
+// Content scripts run BEFORE this shared block, so a page must never call
+// wmFbarApply at parse time — every bar is applied once here instead, which
+// also fires the wmfilter listeners pages attach during parse (the lifelines
+// threshold needs exactly that on load).
+document.addEventListener('DOMContentLoaded', () =>
+  document.querySelectorAll('.fbar').forEach(wmFbarApply));
+document.addEventListener('input', ev => {
+  const bar = ev.target.closest('.fbar');
+  if (!bar || !ev.target.matches('input')) return;
+  clearTimeout(bar._t);
+  bar._t = setTimeout(() => wmFbarApply(bar), 80);
+});
+document.addEventListener('click', ev => {
+  const bar = ev.target.closest('.fbar');
+  if (!bar) return;
+  const pill = ev.target.closest('.fbar-cat');
+  if (pill) {
+    if (bar.hasAttribute('data-multi')) {
+      bar._offCats = bar._offCats || new Set();
+      const c = pill.dataset.cat;
+      bar._offCats.has(c) ? bar._offCats.delete(c) : bar._offCats.add(c);
+      pill.classList.toggle('off', bar._offCats.has(c));
+    } else {
+      const was = bar._activeCat === pill.dataset.cat;
+      bar._activeCat = was ? null : pill.dataset.cat;
+      bar.querySelectorAll('.fbar-cat').forEach(p =>
+        p.classList.toggle('active', p.dataset.cat === bar._activeCat));
+    }
+    wmFbarApply(bar);
+  } else if (ev.target.closest('.fbar-x')) {
+    bar.querySelector('input').value = '';
+    bar._activeCat = null;
+    (bar._offCats || new Set()).clear();
+    bar.querySelectorAll('.fbar-cat').forEach(p =>
+      p.classList.remove('active', 'off'));
+    wmFbarApply(bar);
+  }
+});
+{% endmacro %}

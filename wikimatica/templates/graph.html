@@ -1,0 +1,12 @@
+{% extends "base.html" %}
+{% from "_graph.html" import graph_widget, graph_widget_js %}
+{% block title %}Graph · {{ world.name }}{% endblock %}
+{% block content %}
+<p class="breadcrumb"><a href="/world/{{ world.id }}/wiki">{{ world.name }} wiki</a> › Graph</p>
+<h1 style="margin:0 0 0.5rem">Relationship graph</h1>
+{{ graph_widget('/world/' ~ world.id ~ '/graph.json', uid='worldgraph', height='66vh') }}
+<p class="muted" style="margin-top:1rem">Every recorded relationship between active
+entities. See also <a href="/world/{{ world.id }}/timeline#lifelines">cast lifelines</a> for
+who appears when, and each article's Connections section for its own neighborhood.</p>
+{{ graph_widget_js() }}
+{% endblock %}

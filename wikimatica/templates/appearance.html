@@ -1,0 +1,393 @@
+{% extends "base.html" %}
+{% block title %}Appearance · Wikimatica{% endblock %}
+{% block main_class %}{{ 'main-wide' if editing }}{% endblock %}
+
+{% macro specimen() %}
+{# One page carrying every styled thing the app can show, so a theme can be
+   judged on the whole system rather than on six swatches. Static markup only:
+   it restyles the instant a var changes, with no server round trip. #}
+<div class="card spec" id="specimen">
+  <div class="row" style="align-items:baseline; margin-bottom:0.4rem">
+    <span class="nglabel">Specimen</span>
+    <span class="muted" style="font-size:0.82rem">every element the wiki draws,
+      under the theme you are editing</span>
+  </div>
+  <div class="wiki-body">
+    <aside class="infobox">
+      <div class="ib-title">Rellandra Voss</div>
+      <div class="ib-portrait">portrait</div>
+      <table>
+        <tr><th>Type</th><td><span class="pill">character</span></td></tr>
+        <tr><th>Status</th><td>alive as of <a href="#specimen">Ch 24</a></td></tr>
+        <tr><th>Also called</th><td>Rell, the Grey Hand,
+          <span style="color:var(--danger)" title="misspelling">Rellandria</span></td></tr>
+        <tr><th>Affiliations</th><td>
+          <span class="pill">Thornwood Circle</span>
+          <span class="pill">the Ninth Table</span></td></tr>
+      </table>
+    </aside>
+    <h1>Rellandra Voss</h1>
+    <p><strong>Rellandra Voss</strong> is a courier turned archivist of the
+      <a href="#specimen">Thornwood Circle</a>, first named in
+      <a href="#specimen">Chapter 3</a>. She keeps the ledger that the
+      <a href="#specimen">Ninth Table</a> pretends not to need, and she is the
+      only one of them who reads it.</p>
+    <h2>History</h2>
+    <p>Lorem ipsum dolor sit amet, she carried letters between two cities that
+      were not speaking. <em>Consectetur adipiscing elit</em> — the second city
+      stopped answering, and she kept walking anyway. Sed do eiusmod tempor
+      incididunt ut labore, per the ledger, for eleven years.</p>
+    <h3>The ledger</h3>
+    <p>Ut enim ad minim veniam, <code>quis nostrud</code> exercitation. The
+      binding is <span class="stale-num">no longer</span> original.</p>
+    <blockquote>“You wrote it down. That was the whole crime.”</blockquote>
+    <h2>Reception</h2>
+    <table>
+      <tr><th>Chapter</th><th>Mentions</th><th>Facts</th></tr>
+      <tr><td>Ch 3 · The Long Road</td><td class="mono">12</td><td class="mono">4</td></tr>
+      <tr><td>Ch 11 · Nine at Table</td><td class="mono">31</td><td class="mono">9</td></tr>
+      <tr><td>Ch 24 · What the Ledger Said</td><td class="mono">8</td><td class="mono">2</td></tr>
+    </table>
+  </div>
+
+  <div style="clear:both; padding-top:0.8rem">
+    <span class="nglabel">States &amp; controls</span>
+    <div class="row" style="gap:0.4rem; margin:0.35rem 0 0.6rem; flex-wrap:wrap">
+      <span class="pill ok">scanned</span>
+      <span class="pill warn">pending</span>
+      <span class="pill bad">conflict</span>
+      <span class="pill">neutral</span>
+      <span class="pill kind-pill active">selected</span>
+      <span class="pill kind-pill">unselected</span>
+    </div>
+    <div class="row" style="gap:0.4rem; flex-wrap:wrap">
+      <button type="button" onclick="return false">Primary</button>
+      <button type="button" class="quiet" onclick="return false">Quiet</button>
+      <button type="button" class="danger" onclick="return false">Danger</button>
+      <input type="text" value="a text field" size="14">
+      <select><option>a dropdown</option></select>
+    </div>
+    <div class="row" style="gap:1.5rem; margin-top:0.8rem; align-items:flex-start">
+      <div class="meter" style="min-width:11rem">
+        <span>budget · 42%</span>
+        <div class="bar"><div class="fill" style="width:42%"></div></div>
+      </div>
+      <div class="meter" style="min-width:11rem">
+        <span>budget · <span class="stale-num">91%</span></span>
+        <div class="bar"><div class="fill hot" style="width:91%"></div></div>
+      </div>
+    </div>
+  </div>
+
+  <div style="padding-top:0.9rem">
+    <span class="nglabel">Chart palettes</span>
+    {% for label, prefix, keys in spec_palettes %}
+    <div class="spec-pal">
+      <span class="spec-pal-name">{{ label }}</span>
+      {% for k in keys %}
+      <span class="spec-chip" style="--c:var(--{{ prefix }}{{ k }})">{{ k }}</span>
+      {% endfor %}
+    </div>
+    {% endfor %}
+  </div>
+</div>
+{% endmacro %}
+
+{% block content %}
+<h1 style="margin-bottom:0.15rem">Appearance</h1>
+<p class="muted" style="margin:0.2rem 0 1rem">Themes apply everywhere, static exports
+  included. Every theme can be edited — editing a bundled one saves a custom copy.</p>
+
+<style>
+  .spec .ib-portrait { height:6.5rem; display:flex; align-items:center;
+    justify-content:center; background:var(--code-bg); color:var(--ink-soft);
+    border-radius:4px; font-family:var(--font-mono); font-size:0.72rem;
+    letter-spacing:0.1em; text-transform:uppercase; margin-bottom:0.5rem; }
+  .spec blockquote { border-left:3px solid var(--accent); margin:0.8rem 0;
+    padding:0.2rem 0 0.2rem 0.9rem; color:var(--ink-soft); font-style:italic; }
+  .spec-pal { display:flex; align-items:center; gap:0.35rem; flex-wrap:wrap;
+    margin:0.35rem 0; }
+  .spec-pal-name { font-family:var(--font-mono); font-size:0.62rem;
+    letter-spacing:0.1em; text-transform:uppercase; color:var(--ink-soft);
+    width:7.5rem; flex:none; }
+  .spec-chip { font-size:0.72rem; padding:0.15em 0.55em; border-radius:999px;
+    background:var(--c); color:var(--paper); border:1px solid var(--line); }
+
+  /* Swatches show the palette for the mode you are IN: light values by
+     default, the theme's dark overrides when dark mode is active (same
+     resolution the theme engine itself uses, so previews stay accurate). */
+  .new-theme button { width:100%; height:100%; min-height:8.5rem;
+    display:flex; flex-direction:column; align-items:center;
+    justify-content:center; gap:0.2rem; cursor:pointer;
+    background:transparent; color:var(--ink-soft);
+    border:2px dashed var(--line); border-radius:10px; padding:1rem; }
+  .new-theme button:hover { border-color:var(--accent); color:var(--accent-ink);
+    background:var(--side-bg); }
+  .new-theme .plus { font-size:2.6rem; line-height:1; font-weight:300; }
+  .new-theme .nt-label { font-weight:700; font-size:1rem; color:inherit; }
+  .new-theme .nt-sub { font-size:0.78rem; opacity:0.8; text-align:center; }
+  .theme-swatch { display:inline-block; width:1.4rem; height:1.4rem;
+    border-radius:4px; border:1px solid var(--line); background:var(--sw); }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) .theme-swatch { background:var(--sw-dark, var(--sw)); }
+  }
+  :root[data-theme="dark"] .theme-swatch { background:var(--sw-dark, var(--sw)); }
+
+  /* Editor: one row per variable carrying BOTH modes, so a dark override can
+     be added to any var and not just edited where one already existed. Only
+     the mode being previewed is on screen; the other still posts. */
+  .ap-edit { display:grid; grid-template-columns:minmax(0, 1fr) minmax(0, 1fr);
+    gap:1.5rem; align-items:start; }
+  @media (max-width:1100px) { .ap-edit { grid-template-columns:1fr; } }
+  .ap-spec { position:sticky; top:calc(var(--header-h, 0px) + 0.6rem); }
+  @media (max-width:1100px) { .ap-spec { position:static; } }
+  .vgrid { display:grid; gap:0.5rem 0.9rem;
+    grid-template-columns:repeat(auto-fill, minmax(13rem, 1fr)); }
+  .vrow { display:flex; flex-direction:column; gap:0.15rem; font-size:0.8rem; }
+  .vrow .vname { font-family:var(--font-mono); font-size:0.72rem; }
+  .vin { display:flex; gap:0.3rem; align-items:center; }
+  .vin input[type=color] { width:2.2rem; height:1.8rem; padding:0; flex:none;
+    border:1px solid var(--line); border-radius:4px; background:none; }
+  .vin input[type=text] { flex:1; min-width:0; font-family:var(--font-mono);
+    font-size:0.78rem; }
+  body:not(.pv-dark) .vin.dark { display:none; }
+  body.pv-dark .vin.light { display:none; }
+  .pv-tabs { display:inline-flex; border:1px solid var(--line); border-radius:6px;
+    overflow:hidden; }
+  .pv-tabs button { background:transparent; color:var(--ink); border:none;
+    padding:0.35rem 0.9rem; font-size:0.85rem; }
+  .pv-tabs button.on { background:var(--accent); color:var(--on-accent); }
+  .dark-note { font-size:0.75rem; color:var(--ink-soft); }
+</style>
+
+<div class="card">
+  <h2 style="margin-top:0">Light / dark</h2>
+  <form method="post" action="/appearance/mode" class="row">
+    <input type="hidden" name="back" value="/appearance">
+    {% for m, label in [('auto','Follow my system'), ('light','Always light'), ('dark','Always dark')] %}
+    <button name="mode" value="{{ m }}" class="{{ '' if theme_mode == m else 'quiet' }}">{{ label }}</button>
+    {% endfor %}
+    {% if not theme_has_dark %}
+    <span class="muted">the active theme has one look only — light/dark applies when a
+      theme defines a dark variant</span>
+    {% endif %}
+  </form>
+</div>
+
+<h2>Themes</h2>
+<div class="cat-grid">
+  {# Starting from nothing was the missing door: every custom theme had to
+     begin as a duplicate of someone else's palette. #}
+  <form method="post" action="/appearance/new" class="new-theme">
+    <button type="submit" title="Start a new theme from a neutral palette">
+      <span class="plus">+</span>
+      <span class="nt-label">New theme</span>
+      <span class="nt-sub">a neutral palette, light and dark, ready to edit</span>
+    </button>
+  </form>
+  {% for t in themes %}
+  <div class="cat-card" style="cursor:default">
+    <div class="row" style="gap:0.4rem">
+      <strong>{{ t.name }}</strong>
+      {% if t.id == active_id %}<span class="pill ok">active</span>{% endif %}
+      {% if t.source == 'user' %}<span class="pill">custom</span>{% endif %}
+      {% if t.dark %}<span class="pill" title="switches with light/dark mode">☾</span>{% endif %}
+    </div>
+    <div class="row" style="gap:0.2rem; margin:0.5rem 0">
+      {% for k in swatch %}
+      <span class="theme-swatch" title="{{ k }}"
+        style="--sw:{{ t.vars.get(k, 'transparent') }}{% if t.dark and t.dark.get(k) %}; --sw-dark:{{ t.dark.get(k) }}{% endif %}"></span>
+      {% endfor %}
+    </div>
+    <div class="row" style="gap:0.4rem">
+      <form method="post" action="/appearance/activate" class="inline">
+        <input type="hidden" name="theme" value="{{ t.id }}">
+        <button class="quiet">Apply</button>
+      </form>
+      {# Edit is offered on EVERY theme: saving a bundled one forks it to a
+         '-custom' copy, so there was never anything to protect. #}
+      <a href="/appearance?edit={{ t.id }}#editor"><button type="button" class="quiet"
+        title="{{ 'Edit this theme' if t.source == 'user' else 'Edit — saving creates a custom copy' }}">Edit</button></a>
+      <form method="post" action="/appearance/duplicate" class="inline">
+        <input type="hidden" name="source" value="{{ t.id }}">
+        <button class="quiet" title="Copy to a custom theme">Duplicate</button>
+      </form>
+      <a href="/appearance/export/{{ t.id }}" title="Download as a shareable file"
+         style="text-decoration:none"><button type="button" class="quiet">⇓</button></a>
+      {% if t.source == 'user' %}
+      <form method="post" action="/appearance/delete" class="inline"
+            onsubmit="return confirm('Delete this custom theme?')">
+        <input type="hidden" name="theme_id" value="{{ t.id }}">
+        <button class="danger">✕</button>
+      </form>
+      {% endif %}
+    </div>
+  </div>
+  {% endfor %}
+</div>
+
+<div class="card">
+  <h3 style="margin-top:0">Import a theme</h3>
+  <form method="post" action="/appearance/import" enctype="multipart/form-data" class="row">
+    <input type="file" name="file" accept=".json" required>
+    <button>Import</button>
+  </form>
+</div>
+
+{% if not editing %}
+{{ specimen() }}
+{% endif %}
+
+{% if editing %}
+<h2 id="editor">Edit: {{ editing.name }}
+  {% if editing.source != 'user' %}<span class="pill warn">bundled — saving creates a custom copy</span>{% endif %}
+</h2>
+<div class="ap-edit">
+<div>
+<form method="post" action="/appearance/save">
+  <input type="hidden" name="theme_id"
+         value="{{ editing.id if editing.source == 'user' else editing.id ~ '-custom' }}">
+  <div class="row" style="align-items:center; gap:0.75rem">
+    <label>Theme name <input type="text" name="name" value="{{ editing.name }}"></label>
+    <label><input type="checkbox" name="activate" value="1"
+      {{ 'checked' if editing.id == active_id }}> apply on save</label>
+    <span class="pv-tabs" style="margin-left:auto"
+          title="Preview and edit one mode at a time — the other still saves">
+      <button type="button" id="pv-light" class="on" onclick="pvMode('light')">light</button>
+      <button type="button" id="pv-dark" onclick="pvMode('dark')">dark</button>
+    </span>
+  </div>
+  <p class="muted" style="margin:0.4rem 0 0.8rem; font-size:0.85rem">Changes preview
+    live against the specimen beside this. Empty drops the override —
+    <span class="dark-note">a dark field left empty inherits the light value</span>.</p>
+
+  <div class="card">
+    <h3 style="margin-top:0">Fonts</h3>
+    {% for fk in font_keys %}
+    <p style="margin:0.35rem 0"><label style="font-size:0.85rem">{{ fk }}
+      <input type="text" name="font-{{ fk }}" size="40" class="mono"
+        list="font-suggestions" value="{{ editing.fonts.get(fk, '') }}"
+        placeholder="theme default"
+        oninput="pvFont('font-{{ fk }}', this.value)"></label></p>
+    {% endfor %}
+    <datalist id="font-suggestions">
+      {% for f in font_suggestions %}<option value="{{ f }}">{% endfor %}
+    </datalist>
+  </div>
+
+  {% for group, vars in var_groups %}
+  <div class="card">
+    <h3 style="margin-top:0">{{ group }}</h3>
+    <div class="vgrid">
+      {% for v in vars %}
+      {% set val = editing.vars.get(v, '') %}
+      {% set dval = editing.dark.get(v, '') if editing.dark else '' %}
+      <label class="vrow">
+        <span class="vname">{{ v }}</span>
+        {# Both inputs exist for every var in both modes: a colour well for
+           picking and a text field for what a well cannot say (rgba, a named
+           colour, a gradient-free length). The text field is what posts. #}
+        <span class="vin light">
+          <input type="color" value="{{ val if val|length == 7 and val[0] == '#' else '#888888' }}"
+                 aria-label="{{ v }} colour" oninput="pvPick(this)">
+          <input type="text" name="var-{{ v }}" value="{{ val }}" class="mono"
+                 placeholder="unset" oninput="pvSet('light', '{{ v }}', this.value, this)">
+        </span>
+        <span class="vin dark">
+          <input type="color" value="{{ dval if dval|length == 7 and dval[0] == '#' else (val if val|length == 7 and val[0] == '#' else '#888888') }}"
+                 aria-label="{{ v }} dark colour" oninput="pvPick(this)">
+          <input type="text" name="dark-{{ v }}" value="{{ dval }}" class="mono"
+                 placeholder="{{ val or 'unset' }}" oninput="pvSet('dark', '{{ v }}', this.value, this)">
+        </span>
+      </label>
+      {% endfor %}
+    </div>
+  </div>
+  {% endfor %}
+
+  <div class="card">
+    <div class="row">
+      <h3 style="margin:0">Dark variant</h3>
+      {% if editing.dark %}<span class="pill ok">enabled — auto light/dark works</span>
+      {% else %}<span class="pill">none — single-look theme</span>{% endif %}
+    </div>
+    <p class="muted" style="margin:0.4rem 0; font-size:0.85rem">Switch the editor to
+      <strong>dark</strong> above to set overrides on any variable; filling even one
+      gives this theme a dark variant, and clearing them all removes it again.</p>
+  </div>
+
+  <button>Save theme</button>
+</form>
+{% if editing.source == 'user' %}
+<form method="post" action="/appearance/darken" style="margin-top:0.6rem">
+  <input type="hidden" name="theme_id" value="{{ editing.id }}">
+  <button class="quiet">Generate a dark variant from the light colors</button>
+</form>
+{% endif %}
+</div>
+
+<div class="ap-spec">{{ specimen() }}</div>
+</div>
+
+<script>
+// Live preview across BOTH modes. pv() used to set one inline custom property
+// on the root, which overrides light and dark at once — so a dark value could
+// never be seen. Instead each mode keeps its own edit map and the whole set is
+// reapplied whenever anything changes, with dark layered over light exactly as
+// the theme engine layers them.
+const PV = {light: {}, dark: {}};
+const PV_FONTS = {};
+let PV_MODE = 'light';
+{% for group, vars in var_groups %}{% for v in vars %}
+{% if editing.vars.get(v) %}PV.light['{{ v }}'] = {{ editing.vars.get(v) | tojson }};{% endif %}
+{% if editing.dark and editing.dark.get(v) %}PV.dark['{{ v }}'] = {{ editing.dark.get(v) | tojson }};{% endif %}
+{% endfor %}{% endfor %}
+
+function pvApply() {
+  const root = document.documentElement;
+  // An EMPTY dark field means "inherit the light value" — not "fall through to
+  // whatever theme happens to be active", which is what a plain merge did:
+  // clearing forest's dark accent showed parchment's.
+  const merged = Object.assign({}, PV.light);
+  if (PV_MODE === 'dark') {
+    for (const k in PV.dark) if (PV.dark[k]) merged[k] = PV.dark[k];
+  }
+  for (const name in PV.light) root.style.removeProperty('--' + name);
+  for (const name in PV.dark) root.style.removeProperty('--' + name);
+  for (const name in merged) {
+    if (merged[name]) root.style.setProperty('--' + name, merged[name]);
+  }
+  for (const f in PV_FONTS) {
+    if (PV_FONTS[f]) root.style.setProperty('--' + f, PV_FONTS[f]);
+  }
+}
+function pvSet(mode, name, value, input) {
+  PV[mode][name] = value.trim();
+  // Keep the colour well beside it in step when the text is a plain hex.
+  const well = input.parentElement.querySelector('input[type=color]');
+  if (well && /^#[0-9a-fA-F]{6}$/.test(value.trim())) well.value = value.trim();
+  pvApply();
+}
+function pvPick(well) {
+  const text = well.parentElement.querySelector('input[type=text]');
+  text.value = well.value;
+  text.dispatchEvent(new Event('input', {bubbles: true}));
+}
+function pvFont(name, value) {
+  PV_FONTS[name] = value.trim();
+  pvApply();
+}
+function pvMode(m) {
+  PV_MODE = m;
+  // The page itself flips too: previewing dark against light chrome tells you
+  // nothing about whether the theme works.
+  document.documentElement.setAttribute('data-theme', m);
+  document.body.classList.toggle('pv-dark', m === 'dark');
+  document.getElementById('pv-light').classList.toggle('on', m === 'light');
+  document.getElementById('pv-dark').classList.toggle('on', m === 'dark');
+  pvApply();
+}
+pvApply();
+</script>
+{% endif %}
+{% endblock %}

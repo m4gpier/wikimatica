@@ -1,0 +1,1567 @@
+<!doctype html>
+<html lang="en"{% if theme_mode in ('light', 'dark') %} data-theme="{{ theme_mode }}"{% endif %}>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% block title %}Wikimatica{% endblock %}</title>
+{# Brand: the SVG favicon carries its own light/dark styling; the PNGs cover
+   browsers that ignore SVG icons. theme-color follows the ACTIVE theme's
+   paper so the mobile address bar matches the page it sits above. #}
+<link rel="icon" href="/assets/favicon.svg" type="image/svg+xml">
+<link rel="icon" href="/assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="/assets/apple-touch-icon.png">
+<link rel="manifest" href="/assets/site.webmanifest">
+{% if theme_mode == 'light' %}
+<meta name="theme-color" content="{{ theme_paper.light }}">
+{% elif theme_mode == 'dark' %}
+<meta name="theme-color" content="{{ theme_paper.dark }}">
+{% else %}
+<meta name="theme-color" content="{{ theme_paper.light }}" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="{{ theme_paper.dark }}" media="(prefers-color-scheme: dark)">
+{% endif %}
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Spectral:wght@400;600;700&family=Source+Sans+3:wght@400;600;700&family=IBM+Plex+Mono:wght@400;500&display=swap">
+<style id="theme">{{ theme_css | safe }}</style>
+{% if custom_types %}
+<style>:root { {% for t in custom_types %}--type-{{ t.key }}: {{ t.color }}; {% endfor %}}</style>
+{% endif %}
+<style>
+{% include "_stylecore.html" %}
+  :root { --header-h: 0px; }
+  [id] { scroll-margin-top: calc(var(--header-h) + 0.5rem); }
+
+  /* ---------- Persistent sidebar (desktop, author AND reader mode —
+     reader just gets a slimmer link set) ---------- */
+  body { display:block; }
+  aside.side { display:none; }
+  @media (min-width: 1024px) {
+    body { display:grid; grid-template-columns: 15rem minmax(0, 1fr); }
+    aside.side { display:flex; flex-direction:column;
+      position:sticky; top:0; height:100vh; overflow-y:auto; gap:0.15rem;
+      background:var(--side-bg); border-right:1px solid var(--line);
+      padding:0.9rem 1rem 1rem; }
+    /* `body header.top`: must OUTRANK the base `header.top { display:flex }`
+       that comes later in the sheet — a bare equal-specificity selector here
+       loses on source order, the header joins the grid, and main collapses
+       into the sidebar column. */
+    body header.top { display:none; }
+  }
+  .brand { display:inline-flex; align-items:center; gap:0.4rem; }
+  .brand .brand-mark { flex:none; }
+  aside.side .brand { font-family:var(--font-display); font-weight:700; font-size:1.2rem;
+    color:var(--ink); text-decoration:none; }
+  aside.side .worldname { font-family:var(--font-display); font-weight:600; font-size:1.02rem;
+    color:var(--ink-soft); text-decoration:none; display:block; min-width:0;
+    overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  aside.side .worldname:hover { color:var(--accent-ink); }
+  .world-row { display:flex; align-items:center; gap:0.3rem; margin-bottom:0.4rem; }
+  .world-row .worldname { flex:1; }
+  /* The world's own doors, as glyphs on its name: ⚙ its settings, 📚 its
+     feature directory. Pages, not actions — so they carry active state. */
+  .world-ico { flex:none; text-decoration:none; font-size:0.95rem; line-height:1;
+    padding:0.22rem 0.34rem; border-radius:5px; color:var(--ink-soft);
+    filter:grayscale(1); }
+  .world-ico:hover { background:var(--code-bg); color:var(--accent-ink);
+    filter:none; }
+  .world-ico.active { background:var(--code-bg); filter:none; }
+  .sidegroup { margin-top:0.8rem; }
+  .sidegroup .nglabel { display:block; margin-bottom:0.15rem; }
+  .sidegroup a { display:block; padding:0.14rem 0.5rem; margin-left:-0.5rem;
+    border-radius:5px; text-decoration:none; font-size:0.95rem; }
+  .sidegroup a:hover { background:var(--code-bg); }
+  .sidegroup a.active { color:var(--ink); font-weight:600;
+    box-shadow:inset 3px 0 var(--accent); background:var(--code-bg); }
+  /* The "more" tier: niche pages fold away until asked for (or current).
+     The toggle is the LAST child, so open it sits below the links as "less".
+     Open, the whole fold sits on a darkened well, so where the fold begins
+     and ends is visible rather than inferred. */
+  .navmore .navmore-links { display:none; }
+  .navmore.open { background:var(--scrim-1); border-radius:6px;
+    margin:0.15rem -0.5rem 0; padding:0.2rem 0.5rem 0.1rem; }
+  .navmore.open .navmore-links { display:block; }
+  .navmore.open .navmore-links a { margin-left:0; }
+  .navmore-btn { background:none; border:none; cursor:pointer; user-select:none;
+    display:block; padding:0.1rem 0; font:inherit; font-size:0.78rem;
+    color:var(--ink-soft); opacity:0.85; text-align:left; }
+  .navmore-btn::before { content:'▸ more'; }
+  .navmore.open .navmore-btn::before { content:'▴ less'; }
+  .side-bottom { margin-top:auto; padding-top:1rem; }
+  {% import "_filterbar.html" as fbar %}{{ fbar.filter_bar_css() }}
+  .qs-hint { display:flex; align-items:center; gap:0.4rem; width:100%;
+    background:var(--surface); border:1px solid var(--line); border-radius:6px;
+    color:var(--ink-soft); font:inherit; font-size:0.88rem; padding:0.3rem 0.6rem;
+    cursor:pointer; text-align:left; margin:0.6rem 0 0; }
+  .qs-hint kbd { margin-left:auto; font-family:var(--font-mono); font-size:0.68rem;
+    border:1px solid var(--line); border-radius:4px; padding:0 0.3rem; background:var(--code-bg); }
+
+  /* ---------- Top header (mobile author bar + the whole reader chrome) ---------- */
+  header.top { display:flex; align-items:center; gap:0.9rem; flex-wrap:wrap;
+    padding:0.55rem 1.25rem; background:var(--surface); border-bottom:1px solid var(--line);
+    position:sticky; top:0; z-index:40; box-shadow:0 1px 8px var(--scrim-1); }
+  header.top .brand { font-family:var(--font-display); font-weight:700; font-size:1.15rem;
+    color:var(--ink); text-decoration:none; white-space:nowrap; }
+  header.top .worldname { font-family:var(--font-display); font-weight:600;
+    font-size:1.05rem; color:var(--ink-soft); text-decoration:none; white-space:nowrap; }
+  header.top .worldname:hover { color:var(--accent-ink); }
+  header.top .worldname::before { content:"/"; margin-right:0.6rem; color:var(--line);
+    font-weight:400; }
+  header.top nav { display:flex; gap:0.9rem; flex-wrap:wrap; align-items:center; }
+  header.top a { color:var(--accent-ink); text-decoration:none; font-size:0.95rem; }
+  header.top a:hover { text-decoration:underline; }
+  header.top nav a { padding:0.15rem 0; border-bottom:2px solid transparent; }
+  header.top nav a.active { color:var(--ink); font-weight:600; border-bottom-color:var(--accent); }
+
+  /* Mobile author nav: one visible menu control opening the full grouped list. */
+  details.mnav { position:relative; }
+  details.mnav > summary { list-style:none; cursor:pointer; user-select:none;
+    color:var(--accent-ink); font-size:0.95rem; white-space:nowrap;
+    border:1px solid var(--line); border-radius:6px; padding:0.15rem 0.6rem; }
+  details.mnav > summary::-webkit-details-marker { display:none; }
+  details.mnav[open] > summary { background:var(--code-bg); }
+  details.mnav > .mnav-panel { position:absolute; top:calc(100% + 0.45rem); left:0;
+    min-width:13rem; max-height:75vh; overflow-y:auto; padding:0.6rem 1rem 0.8rem;
+    background:var(--surface); border:1px solid var(--line); border-radius:8px;
+    box-shadow:0 8px 24px var(--scrim-2); z-index:60; }
+  details.mnav .sidegroup { margin-top:0.55rem; }
+  details.mnav .sidegroup:first-child { margin-top:0; }
+
+  .nglabel { font-family:var(--font-mono); font-size:0.62rem;
+    letter-spacing:0.1em; text-transform:uppercase; color:var(--ink-soft); }
+
+  /* ---------- Budget meter ---------- */
+  .meter { font-family:var(--font-mono); font-size:0.75rem;
+    color:var(--ink-soft); white-space:nowrap; }
+  .meter .bar { width:100%; height:6px; background:var(--code-bg); border-radius:3px;
+    overflow:hidden; margin-top:3px; }
+  .meter .fill { height:100%; background:var(--accent); }
+  .meter .fill.hot { background:var(--stale); }
+  header.top .meter { margin-left:auto; text-align:right; }
+  header.top .meter .bar { width:90px; margin-left:auto; }
+  /* In the narrow sidebar the meter line wraps instead of running into
+     the right border ("8k tokens this window · unmetered" is long). */
+  aside.side .meter { white-space:normal; }
+
+  /* Shared progress modal: wmProgress(title, sub) — long synchronous
+     actions (ask-the-wiki, exports…) show a spinner and elapsed time
+     until the navigation completes. */
+  #wm-progress, #llm-dlg, #flag-dlg { background:var(--surface); color:var(--ink);
+    border:1px solid var(--line); border-radius:10px; padding:1rem 1.4rem;
+    min-width:18rem; }
+  #wm-progress::backdrop, #llm-dlg::backdrop, #flag-dlg::backdrop {
+    background:var(--backdrop, rgba(0,0,0,0.45)); }
+  .dlg-close { float:right; background:none; border:none; cursor:pointer;
+    color:var(--ink-soft); font-size:1rem; }
+  /* Shared entity picker: grouped, filterable, scrollable. */
+  .epick { border:1px solid var(--line); border-radius:8px;
+    padding:0.6rem 0.8rem; background:var(--surface); }
+  .epick-list { overflow-y:auto; }
+  .epick-item { display:flex; gap:0.45rem; align-items:baseline;
+    padding:0.12rem 0.35rem; border-radius:4px; font-size:0.92rem;
+    cursor:pointer; }
+  .epick-item:hover { background:var(--code-bg); }
+  .epick-ghead { margin:0.55rem 0 0.15rem; }
+  .epick-group:first-child .epick-ghead { margin-top:0; }
+  /* Wide mode: each group keeps a full-width heading and flows its own
+     names across the page, so a long cast needs little or no scrolling.
+     (Columns over the whole list instead would let one huge group set the
+     height for everyone.) */
+  .epick-cols .epick-gitems { columns:14rem auto; column-gap:1.6rem; }
+  .epick-cols .epick-item { break-inside:avoid; }
+  .epick-cols .epick-group { margin-bottom:0.7rem; }
+  /* Single-target mode: exactly one radio is live, so mark the chosen row —
+     with one pick among hundreds the dot alone is easy to lose. */
+  .epick-one .epick-item:has(input:checked) { background:var(--code-bg);
+    outline:1px solid var(--accent); }
+
+  /* Stat tiles — one definition for every page that shows them. */
+  .tiles { display:grid; grid-template-columns:repeat(auto-fit, minmax(8.5rem, 1fr));
+    gap:0.6rem; margin:0.75rem 0 1rem; }
+  .tile { background:var(--surface); border:1px solid var(--line); border-radius:8px;
+    padding:0.6rem 0.8rem; text-decoration:none; display:block; color:inherit; }
+  a.tile:hover { border-color:var(--accent); }
+  .tile.hot { border-color:var(--stale); }
+  .tile .n { font-family:var(--font-display); font-size:1.5rem; font-weight:700;
+    color:var(--ink); line-height:1.1; }
+  .tile .t { font-family:var(--font-mono); font-size:0.68rem; letter-spacing:0.08em;
+    text-transform:uppercase; color:var(--ink-soft); }
+  a.tile .t::after { content:" →"; color:var(--accent-ink); }
+  .spark { display:block; color:var(--accent); }
+  /* Pages that need the width (pickers, boards) opt out of the reading
+     column with <main class="main-wide">. */
+  .main-wide { max-width:92rem; }
+  /* A page-level control header: pinned below the mobile top bar, spanning
+     the content width, and staying put for the whole page (its containing
+     block is <main>, not a panel). */
+  .page-head { position:sticky; top:var(--header-h, 0px); z-index:25;
+    background:var(--side-bg); border:1px solid var(--line);
+    border-top:3px solid var(--accent); border-radius:10px;
+    padding:0.6rem 0.9rem; margin:0 0 1.1rem;
+    box-shadow:0 3px 12px var(--scrim-1); }
+  .page-head .ph-sep { flex:1 0 0; min-width:0; }
+
+  /* Shared Author Tools zone (entity + group pages): visually NOT the wiki —
+     its own background, a thick accent-topped panel with a centered banner,
+     pill tabs switched by toolTab(). */
+  #tools { margin-top:3rem; background:var(--side-bg);
+    border:1px solid var(--line); border-top:4px solid var(--accent);
+    border-radius:12px; padding:0 1.4rem 1.4rem; }
+  #tools .tools-head { margin:0 -1.4rem 1rem; padding:0.9rem 1rem;
+    background:var(--code-bg); border-bottom:1px solid var(--line);
+    border-radius:8px 8px 0 0; text-align:center; }
+  #tools .tools-head h2 { margin:0; font-size:1.25rem;
+    letter-spacing:0.16em; text-transform:uppercase; }
+  .tool-tab { cursor:pointer; user-select:none; font:inherit; font-size:0.88rem;
+    background:var(--surface); border:1px solid var(--line); color:var(--ink-soft);
+    border-radius:999px; padding:0.22rem 0.85rem; line-height:1.4; }
+  .tool-tab:hover { border-color:var(--accent); color:var(--ink); }
+  .tool-tab.active { border-color:var(--accent); color:var(--accent-ink);
+    background:var(--code-bg); font-weight:600; }
+  .tool-pane { margin-top:0.75rem; }
+  .tool-pane > h3:first-child { margin-top:0.25rem; }
+  /* Generation panes: the action on the left, what it weighs on the right
+     (side-bg reads deeper than the tools panel in every theme). */
+  .gen-split { display:grid; grid-template-columns:1fr 1fr; gap:0;
+    align-items:stretch; border:1px solid var(--line); border-radius:8px;
+    overflow:hidden; margin:0.5rem 0 0.9rem; }
+  .gen-split > * { padding:0.75rem 1rem; min-width:0; }
+  .gen-weights { background:var(--side-bg); border-left:1px solid var(--line); }
+  .gen-weights table { width:100%; font-size:0.85rem; }
+  .gen-weights th, .gen-weights td { text-align:center; padding:0.2rem 0.35rem; }
+  .gen-weights tr.picked { background:var(--code-bg); }
+  .gen-weights tr.picked td { font-weight:600; }
+  .gen-head { text-align:center; font-size:0.78rem; letter-spacing:0.08em;
+    text-transform:uppercase; color:var(--ink-soft); margin:0 0 0.5rem; }
+  @media (max-width: 52rem) {
+    .gen-split { grid-template-columns:1fr; }
+    .gen-weights { border-left:none; border-top:1px solid var(--line); }
+  }
+
+  /* The sidebar LLM chip: quiet like the quick-find hint, not a button. */
+  .llm-btn { display:inline-flex; align-items:center; gap:0.35rem;
+    background:var(--surface); border:1px solid var(--line); border-radius:999px;
+    color:var(--ink-soft); font:inherit; font-size:0.78rem;
+    padding:0.18rem 0.7rem; cursor:pointer; line-height:1.4; }
+  .llm-btn .bolt { color:var(--accent-ink); }
+  .llm-btn:hover { border-color:var(--accent); color:var(--ink); }
+  /* Nothing can actually run — the local server is down, or no models are
+     configured. The chip pulses between its resting look and the theme's
+     button colour, so every theme flashes in its own bright. */
+  .llm-btn.alarm { font-weight:600;
+    animation:llmflash 1.15s ease-in-out infinite; }
+  .llm-btn.alarm .bolt, .llm-btn.alarm:hover { color:inherit; }
+  .llm-btn .llm-warn { margin-left:0.1rem; }
+  @keyframes llmflash {
+    0%, 100% { background:var(--surface); border-color:var(--line);
+               color:var(--ink-soft); }
+    50% { background:var(--accent); border-color:var(--accent);
+          color:var(--on-accent); }
+  }
+  /* No animation: hold the bright end, so the alarm still reads. */
+  @media (prefers-reduced-motion: reduce) {
+    .llm-btn.alarm { animation:none; background:var(--accent);
+      border-color:var(--accent); color:var(--on-accent); }
+  }
+  #llm-alarm { border:1px solid var(--accent); border-radius:8px;
+    background:var(--code-bg); padding:0.5rem 0.7rem; margin:0.3rem 0 0.7rem; }
+  /* Backend switcher: page-level actions live in the header, each backend
+     sits in its own bounded card, and the active/Switch controls share one
+     box so the rows line up. */
+  .llm-head { align-items:center; gap:0.5rem; margin-bottom:0.2rem; }
+  .llm-act { display:inline-flex; align-items:center; justify-content:center;
+    min-width:2.1rem; height:2rem; padding:0 0.6rem; font:inherit;
+    font-size:0.85rem; line-height:1; background:transparent;
+    border:1px solid var(--line); border-radius:6px; color:var(--accent-ink);
+    text-decoration:none; cursor:pointer; }
+  .llm-act:hover { border-color:var(--accent); }
+  .llm-card { border:1px solid var(--line); border-radius:8px;
+    padding:0.6rem 0.75rem; margin:0.6rem 0; }
+  .llm-card.is-active { border-color:var(--accent); background:var(--side-bg); }
+  .llm-state { display:inline-flex; align-items:center; justify-content:center;
+    min-width:5.5rem; padding:0.3rem 0.7rem; font:inherit; font-size:0.82rem;
+    line-height:1.2; border:1px solid var(--line); border-radius:6px;
+    background:transparent; color:var(--ink); cursor:pointer; }
+  .llm-state:hover { border-color:var(--accent); }
+  .llm-state.on { border-color:var(--accent); background:var(--code-bg);
+    color:var(--accent-ink); font-weight:600; cursor:default; }
+  .llm-tasks { margin:0.45rem 0 0; font-family:var(--font-mono);
+    font-size:0.76rem; color:var(--ink-soft); }
+  /* Speed controls stack at the right edge: which model, what it measured,
+     and the button that re-measures it. */
+  .llm-ctl { margin-left:auto; display:flex; flex-direction:column;
+    align-items:flex-end; gap:0.3rem; }
+  .llm-measured { font-family:var(--font-mono); font-size:0.76rem;
+    color:var(--accent-ink); border:1px solid var(--line); border-radius:999px;
+    padding:0.1rem 0.55rem; white-space:nowrap; }
+  .llm-measured.none { color:var(--ink-soft); font-style:italic; }
+  #wm-progress .spin { display:inline-block; animation:wmspin 1.1s linear infinite; }
+  @keyframes wmspin { to { transform:rotate(360deg); } }
+
+  .stale-num { font-family:var(--font-mono); color:var(--stale); font-weight:500; }
+  body.reader-mode .edit-ui { display:none !important; }
+  .kind-pill { cursor:pointer; user-select:none; }
+  .kind-pill.active { border-color:var(--accent); color:var(--accent-ink); }
+  .auth-badge { cursor:pointer; background:transparent; font-size:0.66rem;
+    padding:0.05em 0.5em; }
+  .auth-badge.auth-ai { color:var(--ink-soft); border-color:var(--line); }
+  .auth-badge.auth-semi { color:var(--stale); border-color:var(--stale); }
+  .auth-badge.auth-authorial { color:var(--accent-ink); border-color:var(--accent); }
+  .fact-save { transition: all 0.15s ease; }
+  .fact-save.dirty { background:var(--accent); color:var(--on-accent); border:none;
+    font-size:1.05rem; font-weight:700; padding:0.55rem 1.3rem; }
+  .fact-save.saved { background:transparent; color:var(--accent-ink);
+    border:1px solid var(--accent); }
+  .fact-save.failed { background:var(--danger); color:var(--on-accent); }
+  .asof-banner { background:var(--surface); border:1px solid var(--stale);
+    border-radius:6px; padding:0.5rem 1rem; margin:0 0 1rem; font-size:0.9rem;
+    display:flex; gap:0.75rem; align-items:center; flex-wrap:wrap; }
+  .asof-banner .pill { border-color:var(--stale); color:var(--stale); }
+  .flash-msg { background:var(--surface); border:1px solid var(--accent);
+    border-radius:6px; padding:0.5rem 1rem; margin:0 0 1rem; font-size:0.9rem;
+    display:flex; gap:0.75rem; align-items:center; }
+  .flash-msg button { margin-left:auto; }
+  #preview-card { position:absolute; z-index:50; width:19rem; background:var(--surface);
+    border:1px solid var(--line); border-radius:8px; box-shadow:0 6px 24px var(--scrim-2);
+    padding:0.7rem 0.9rem; font-size:0.85rem; display:none; }
+  #preview-card img { float:right; width:4.2rem; height:4.2rem; object-fit:cover;
+    border-radius:6px; margin:0 0 0.4rem 0.6rem; }
+  #preview-card .pc-name { font-family:var(--font-display); font-weight:700;
+    font-size:1rem; }
+  #preview-card .pc-meta { color:var(--ink-soft); font-family:var(--font-mono);
+    font-size:0.72rem; margin-top:0.3rem; }
+  /* In-page table of contents: sticky right rail on wide screens, inline card
+     on narrow ones. Pages opt in with <div class="layout-toc"> around content
+     + <nav class="toc-rail">. */
+  .layout-toc { display:grid; grid-template-columns:minmax(0,1fr); gap:0 2rem; }
+  .toc-rail { display:none; }
+  @media (min-width: 1180px) {
+    .layout-toc { grid-template-columns:minmax(0,1fr) 11.5rem; }
+    .toc-rail { display:block; position:sticky; top:calc(var(--header-h) + 1rem);
+      align-self:start; max-height:calc(100vh - var(--header-h) - 2rem);
+      overflow-y:auto; font-size:0.85rem; padding-left:0.9rem;
+      border-left:1px solid var(--line); }
+  }
+  .toc-rail .nglabel { display:block; margin-bottom:0.3rem; }
+  .toc-rail a { display:block; padding:0.12rem 0; text-decoration:none;
+    color:var(--ink-soft); }
+  .toc-rail a:hover { color:var(--accent-ink); }
+  .toc-rail a.current { color:var(--ink); font-weight:600; }
+  .toc-inline { margin:0.75rem 0; font-size:0.9rem; }
+  .toc-inline a { margin-right:0.9rem; white-space:nowrap; display:inline-block; }
+  /* Shared chart scaffolding: surface panel, x-axis ticks, vertical gridlines. */
+  .chart-panel { position:relative; background:var(--surface); border:1px solid var(--line);
+    border-radius:6px; padding:0.5rem 0.75rem 0.75rem; margin:0.75rem 0 1.5rem; }
+  .chart-plot { position:relative; }
+  .chart-grid { position:absolute; top:0; bottom:0; border-left:1px solid var(--line);
+    opacity:0.55; pointer-events:none; }
+  .chart-ticks { position:relative; height:1.1rem; font-family:var(--font-mono);
+    font-size:0.62rem; color:var(--ink-soft); }
+  .chart-ticks span { position:absolute; top:0; transform:translateX(2px); white-space:nowrap; }
+  @media (max-width: 640px) { .chart-ticks span:nth-child(even) { display:none; } }
+  /* Chapter pacing strip (timeline page). */
+  .pace-label { font-family:var(--font-mono); font-size:0.62rem;
+    letter-spacing:0.1em; text-transform:uppercase; color:var(--ink-soft);
+    margin:0.45rem 0 0.1rem; position:relative; }
+  .pace-svg { width:100%; height:26px; display:block; }
+  .pace-svg a:hover rect { opacity:1; fill:var(--accent-ink); }
+  /* Cast lifelines (barcode rows): shared by the lifelines page and group pages. */
+  .life-head { display:flex; }
+  .life-head .chart-ticks { flex:1; }
+  .life-row { display:flex; align-items:center; height:17px; }
+  .life-row:hover { background:var(--code-bg); }
+  .life-name { width:10rem; flex:none; font-size:0.82rem; white-space:nowrap;
+    overflow:hidden; text-overflow:ellipsis; text-decoration:none; padding-right:0.5rem; }
+  .life-name small { color:var(--ink-soft); font-family:var(--font-mono);
+    font-size:0.65rem; }
+  .life-svg { flex:1; height:13px; display:block; }
+  .life-spacer { width:10rem; flex:none; }
+  .life-overlay { position:absolute; top:0; bottom:0; left:10rem; right:0;
+    pointer-events:none; }
+  @media (max-width: 640px) {
+    .life-name, .life-spacer { width:6.5rem; }
+    .life-overlay { left:6.5rem; }
+  }
+  .letter-bar { display:flex; gap:0.15rem; flex-wrap:wrap; font-family:var(--font-mono);
+    font-size:0.8rem; }
+  .letter-bar a { padding:0.1rem 0.4rem; border-radius:4px; text-decoration:none;
+    cursor:pointer; }
+  .letter-bar a.active { background:var(--accent); color:var(--on-accent); }
+  /* Quick switcher (Ctrl+K). */
+  dialog#qs { background:var(--surface); color:var(--ink); border:1px solid var(--line);
+    border-radius:10px; padding:0; width:min(34rem, 92vw); top:10vh; margin:0 auto;
+    box-shadow:0 16px 48px var(--scrim-3); }
+  dialog#qs::backdrop { background:var(--backdrop); }
+  #qs input { width:100%; border:none; border-bottom:1px solid var(--line);
+    border-radius:10px 10px 0 0; padding:0.75rem 1rem; font-size:1.05rem;
+    background:transparent; outline:none; }
+  #qs ul { list-style:none; margin:0; padding:0.3rem 0; max-height:50vh; overflow-y:auto; }
+  #qs li { padding:0.35rem 1rem; cursor:pointer; display:flex; gap:0.6rem;
+    align-items:baseline; }
+  #qs li.sel, #qs li:hover { background:var(--code-bg); }
+  #qs li .pill { margin-left:auto; }
+  #qs .qs-empty { padding:0.6rem 1rem; color:var(--ink-soft); }
+</style>
+</head>
+{% set has_world = world is defined and world %}
+{% set wp = ('/world/' ~ world.id) if has_world else '' %}
+<body class="{{ 'reader-mode mode-reader' if reader_mode else 'mode-author' }}">
+{% macro nl(href, label, exact=false) -%}
+  <a href="{{ href }}" class="{{ 'active' if current_path == href
+       or (not exact and current_path.startswith(href ~ '/')) }}"
+     {%- if current_path == href %} aria-current="page"{% endif %}>{{ label }}</a>
+{%- endmacro %}
+{% macro navitems(g, tier) -%}
+  {% for it in g["items"] if it.tier == tier %}
+  {% set href = (wp ~ it.path) if g.world else it.path %}
+  {% set badge = nav_badges.get(it.path) if (g.world and nav_badges is defined) else none %}
+  <a href="{{ href }}" class="{{ 'active' if current_path == href
+       or (not it.get('exact', false) and current_path.startswith(href ~ '/')) }}"
+     {%- if current_path == href %} aria-current="page"{% endif %}>{{ it.label }}
+    {%- if badge %} <span class="pill warn" style="font-size:0.6rem; padding:0 0.4em"
+      title="Sources touched on disk since the last scan">{{ badge }}</span>{% endif %}</a>
+  {%- endfor %}
+{%- endmacro %}
+{% macro navgroup(g) -%}
+  {#- One sidebar group from the nav registry (web.py NAV_GROUPS): primary
+      links always visible, the rest behind a "more" expander that opens
+      itself when it contains the current page. -#}
+  {% if (not g.world) or has_world %}
+  <div class="sidegroup">
+    <span class="nglabel">{{ g.label }}</span>
+    {{ navitems(g, 'primary') }}
+    {% set more = g["items"] | selectattr('tier', 'equalto', 'more') | list %}
+    {% if more %}
+    {% set ns = namespace(open=false) %}
+    {% for it in more %}
+      {% set href = (wp ~ it.path) if g.world else it.path %}
+      {% if current_path == href or (not it.get('exact', false) and current_path.startswith(href ~ '/')) %}{% set ns.open = true %}{% endif %}
+    {% endfor %}
+    {#- Not a <details>: the toggle sits AFTER the links in the DOM, so when
+        open it naturally reads "less" at the bottom of the revealed list —
+        browsers always render a summary first, whatever the CSS. -#}
+    <div class="navmore{{ ' open' if ns.open }}">
+      <div class="navmore-links">{{ navitems(g, 'more') }}</div>
+      <button type="button" class="navmore-btn"
+              onclick="this.parentElement.classList.toggle('open')"></button>
+    </div>
+    {% endif %}
+  </div>
+  {% endif %}
+{%- endmacro %}
+{% macro worldicons() -%}
+  {%- for g in nav_groups if g.world %}{% for it in g["items"] if it.tier == 'icon' %}
+  <a class="world-ico{{ ' active' if current_path.startswith(wp ~ it.path) }}"
+     href="{{ wp ~ it.path }}" title="{{ it.label }} — {{ it.help }}">{{ it.icon }}</a>
+  {%- endfor %}{% endfor %}
+{%- endmacro %}
+{% macro authorgroups() -%}
+  {% for g in nav_groups if g.world %}{{ navgroup(g) }}{% endfor %}
+  {% if worlds is defined and worlds | length > 1 %}
+  <div class="sidegroup">
+    <span class="nglabel">Worlds</span>
+    {% for w in worlds %}
+    <a href="/world/{{ w.id }}" class="{{ 'active' if has_world and w.id == world.id }}">{{ w.name }}</a>
+    {% endfor %}
+  </div>
+  {% endif %}
+  {% for g in nav_groups if not g.world %}{{ navgroup(g) }}{% endfor %}
+{%- endmacro %}
+{% macro readerlinks() -%}
+  {#- Reader view keeps the sidebar; its contents shrink to what a reader
+      of a generic wiki wants — the Read pages, flat, plus world switching. -#}
+  {% if has_world %}
+  <div class="sidegroup">
+    <span class="nglabel">Read</span>
+    {% for g in nav_groups if g.world %}{% for it in g["items"] if it.reader %}
+    {{ nl(wp ~ it.path, it.label) }}
+    {%- endfor %}{% endfor %}
+  </div>
+  {% endif %}
+  {% if worlds is defined and worlds | length > 1 %}
+  <div class="sidegroup">
+    <span class="nglabel">Worlds</span>
+    {% for w in worlds %}
+    <a href="/world/{{ w.id }}/wiki" class="{{ 'active' if has_world and w.id == world.id }}">{{ w.name }}</a>
+    {% endfor %}
+  </div>
+  {% endif %}
+{%- endmacro %}
+{% macro auth_badge(kind, item_id, value) -%}
+  {#- Authority badge: click cycles LLM → Guarded → Authorial. Hidden in
+      reader mode like every editing control. -#}
+  <button type="button" class="pill auth-badge edit-ui auth-{{ value }}"
+    data-kind="{{ kind }}" data-id="{{ item_id }}"
+    title="{% if value == 'ai' %}LLM-authored — scans may update or supersede it freely. Click to guard it.{% elif value == 'semi' %}Guarded — LLM changes wait for your approval in the Queue. Click to lock it.{% else %}Authorial — locked ground truth; the LLM never touches it. Click to release it.{% endif %}"
+  >{% if value == 'ai' %}✦ LLM{% elif value == 'semi' %}◐ Guarded{% else %}✎ Authorial{% endif %}</button>
+{%- endmacro %}
+{% macro flag_card(world, f) -%}
+  {#- A compact card: every ruling lives behind the ✎ pen, which opens the
+      shared #flag-dlg (health.html) with THIS flag's option set — the hidden
+      <template> below carries it, server-rendered, so no JSON ever sits in
+      an attribute. Resolving stays async — a flag list you are working down
+      must not jump back to the top. -#}
+  {% set spellings = f.detail | drift_spellings %}
+  {% set sp_ents = f.sp_entities if f.sp_entities is defined else [] %}
+  <li class="card flag-card" data-flag="{{ f.id }}"
+      style="padding:0.6rem 0.9rem; margin:0.4rem 0">
+    <div class="row" style="align-items:flex-start">
+      <span class="pill {{ 'warn' if f.status == 'suppressed_by_note' else 'bad' }}">
+        {{ f.kind }}{{ ' · covered by note' if f.status == 'suppressed_by_note' }}</span>
+      <button type="button" class="quiet flag-pen" title="Rule on this flag"
+              style="margin-left:auto">✎</button>
+    </div>
+    <div style="margin-top:0.35rem; font-size:0.92rem">{{ f.detail }}
+      {% if f.entity_name %}(<a href="/world/{{ world.id }}/entity/{{ f.entity_id }}">{{ f.entity_name }}</a>){% endif %}</div>
+    <p class="muted flag-note" style="margin:0.35rem 0 0; font-size:0.82rem"></p>
+    <template class="flag-menu">
+      <p class="muted" style="margin:0 0 0.2rem; font-size:0.88rem">{{ f.detail }}</p>
+      {% if spellings | length > 1 %}
+      <div class="fm-group">
+        <span class="fm-label">Canonical spelling — keep one as the name, the rest
+          turn red as misspellings</span>
+        <div class="row" style="gap:0.4rem; flex-wrap:wrap">
+          {% for sp in spellings %}
+          <button type="button" data-act="canonical" data-canonical="{{ sp }}">{{ sp }}</button>
+          {% endfor %}
+        </div>
+      </div>
+      <div class="fm-group">
+        <span class="fm-label">Deliberate variants — every spelling is legitimate</span>
+        <button type="button" data-act="make_aliases">Make aliases (no red mark)</button>
+      </div>
+      {% if sp_ents | length > 1 %}
+      <div class="fm-group">
+        <span class="fm-label">These spellings are separate entities — merge them</span>
+        <div class="row" style="gap:0.4rem; flex-wrap:wrap">
+          {% for sp in sp_ents %}
+          <button type="button" data-act="merge" data-canonical="{{ sp }}"
+                  data-confirm="Merge the other spellings' entities into {{ sp }}? This cannot be undone.">Keep {{ sp }}</button>
+          {% endfor %}
+        </div>
+      </div>
+      {% endif %}
+      <div class="fm-group">
+        <button type="button" class="quiet" data-act="ignore"
+                data-confirm="Never flag this spelling cluster again? Only a new drifted spelling would resurface it.">Ignore this cluster forever</button>
+      </div>
+      <script type="application/json" class="fm-variants">{{ spellings | tojson }}</script>
+      {% endif %}
+      <div class="fm-group row" style="gap:0.6rem">
+        {% if f.status == 'suppressed_by_note' %}
+        <button type="button" class="quiet" data-act="reopen">Reopen</button>
+        {% endif %}
+        <button type="button" class="quiet" data-act="dismiss">Dismiss</button>
+        {% if f.entity_name %}
+        <a href="/world/{{ world.id }}/entity/{{ f.entity_id }}"
+           style="font-size:0.88rem">Open {{ f.entity_name }} →</a>
+        {% endif %}
+      </div>
+    </template>
+  </li>
+{%- endmacro %}
+{% macro stat_tiles(items) -%}
+  {#- The app's one stat-tile row. items: [{n, label, href?, title?, hot?}].
+      Dashboard and Stats both build from this so a change to the tile can't
+      land on one page only. -#}
+  <div class="tiles">
+    {% for t in items %}
+    {% if t.href %}
+    <a class="tile{{ ' hot' if t.hot }}" href="{{ t.href }}"
+       {% if t.title %}title="{{ t.title }}"{% endif %}>
+      <span class="n">{{ t.n }}</span><br><span class="t">{{ t.label }}</span></a>
+    {% else %}
+    <div class="tile{{ ' hot' if t.hot }}" {% if t.title %}title="{{ t.title }}"{% endif %}>
+      <span class="n">{{ t.n }}</span><br><span class="t">{{ t.label }}</span></div>
+    {% endif %}
+    {% endfor %}
+  </div>
+{%- endmacro %}
+{% macro sparkline(values, width=140, height=28, label='') -%}
+  {#- Bars, not a line: daily counts are spiky and a line implies a
+      continuum between days that isn't there. Scaled to the window's own
+      peak, so the shape reads even when the numbers are small. -#}
+  {% set peak = (values | max) if values and (values | max) > 0 else 1 %}
+  {% set step = width / (values | length if values else 1) %}
+  <svg class="spark" viewBox="0 0 {{ width }} {{ height }}" width="{{ width }}"
+       height="{{ height }}" role="img" aria-label="{{ label }}" preserveAspectRatio="none">
+    {% for v in values %}
+    {% set h = (height - 2) * v / peak %}
+    <rect x="{{ (loop.index0 * step) | round(2) }}" width="{{ (step * 0.72) | round(2) }}"
+          y="{{ (height - h) | round(2) }}" height="{{ h | round(2) if h > 0.6 else 0.6 }}"
+          fill="currentColor" opacity="{{ 0.85 if v else 0.18 }}"></rect>
+    {% endfor %}
+  </svg>
+{%- endmacro %}
+{% macro brand_mark(size='1.15em') -%}
+  {#- The mark, inlined so currentColor picks up whatever ink the active
+      theme (and reader mode) is using — an <img> could not. -#}
+  <svg class="brand-mark" viewBox="0 0 64 64" fill="none" aria-hidden="true"
+       style="width:{{ size }}; height:{{ size }}">
+    <path d="M14 12 V52" stroke="currentColor" stroke-width="5" stroke-linecap="round"/>
+    <path d="M14 24 H32" stroke="currentColor" stroke-width="5" stroke-linecap="round"/>
+    <path d="M14 40 H28" stroke="currentColor" stroke-width="5" stroke-linecap="round"/>
+    <circle cx="38" cy="24" r="6" fill="currentColor"/>
+    <g opacity="0.4">
+      <path d="M28 40 H40" stroke="currentColor" stroke-width="5" stroke-linecap="round"/>
+      <circle cx="46" cy="40" r="6" fill="currentColor"/>
+    </g>
+  </svg>
+{%- endmacro %}
+{% macro tools_zone(tabs, tabkey='wm-tool-tab') -%}
+  {#- The Author Tools zone: hard-break panel, banner, pill tabs. EVERY page
+      with author tools (entities, groups, …) builds its panes inside this so
+      the frame can only ever look and behave one way:
+        {% call tools_zone([('identity','Identity'), …], 'wm-group-tab') %}
+          <div class="tool-pane" id="pane-identity">…</div>
+        {% endcall %}
+      Panes are switched by toolTab(); the tabkey remembers the last tab per
+      page kind. -#}
+  <div class="edit-ui" id="tools" data-tabkey="{{ tabkey }}">
+    <div class="tools-head"><h2>✎ Author Tools</h2></div>
+    <div class="row" role="tablist" style="gap:0.4rem; flex-wrap:wrap; margin-top:0.4rem">
+      {% for key, label in tabs %}
+      <button type="button" class="tool-tab" data-tab="{{ key }}"
+              onclick="toolTab('{{ key }}')">{{ label }}</button>
+      {% endfor %}
+    </div>
+    {{ caller() }}
+  </div>
+{%- endmacro %}
+{% macro gen_weights(est) -%}
+  {#- What one generation would weigh on every configured backend: cost in
+      each backend's own unit, ETA from its measured speed, over-cap flag.
+      Shared by every Generation tab, and the row for the selected model
+      highlights (see genPick). -#}
+  <div class="gen-weights">
+    <p class="gen-head">What it weighs{% if est %} ·
+      {{ "{:,}".format(est.raw_tokens) }} tokens{% endif %}</p>
+    {% if est and est.per_model %}
+    {{ cost_table(est, compact=true) }}
+    {% else %}
+    <p class="muted" style="text-align:center; font-size:0.85rem">No backend configured.</p>
+    {% endif %}
+  </div>
+{%- endmacro %}
+{% macro worldbuilding_note(world_id, redirect, placeholder) -%}
+  {#- The scannable kind of note: appended to a category file and read by the
+      next scan like manuscript text. Same form wherever it appears. -#}
+  <form method="post" action="/world/{{ world_id }}/notes/capture" class="row">
+    <input type="hidden" name="redirect" value="{{ redirect }}">
+    <input type="text" name="category" value="General" size="14"
+           title="Which notes file this lands in (new names create one)">
+    <textarea name="body" rows="2" required style="flex:1; min-width:16rem"
+      placeholder="{{ placeholder }}"></textarea>
+    <button class="quiet">File note</button>
+  </form>
+{%- endmacro %}
+{% macro epick_controls(presets=[], single=false) -%}
+  {#- The picker's controls, shared by the built-in bar and detached page
+      headers so both stay identical. In single mode the multi-selection
+      affordances (presets, "N selected", clear) have nothing to act on. -#}
+  <input type="search" class="epick-q" placeholder="Filter entities…"
+         oninput="epickFilter(this)" style="flex:1; min-width:9rem">
+  {% if not single %}
+  {% for p in presets %}
+  <button type="button" class="quiet" style="font-size:0.78rem"
+          onclick='epickPreset(this, {{ p.ids | tojson }})'>{{ p.label }}</button>
+  {% endfor %}
+  <span class="muted epick-count mono" style="font-size:0.8rem"></span>
+  <button type="button" class="quiet" style="font-size:0.78rem"
+          onclick="epickClear(this)">clear</button>
+  {% endif %}
+{%- endmacro %}
+{% macro entity_picker_bar(picker_id, presets=[], single=false) -%}
+  {#- The picker's controls lifted OUT of the panel, so a page can pin them
+      in its own header (they find their list through data-epick-for).
+      A {% call %} block adds page-specific controls beside them. -#}
+  <div class="row epick-bar" data-epick-for="{{ picker_id }}"
+       style="gap:0.5rem 0.7rem; flex-wrap:wrap">
+    {{ epick_controls(presets, single) }}
+    {% if caller %}{{ caller() }}{% endif %}
+  </div>
+{%- endmacro %}
+{% macro entity_picker(field_name, groups, selected=[], height='16rem', presets=[],
+                       columns=false, id='', form_id='', bar=true, single=false) -%}
+  {#- The shared entity picker: grouped by category, always filterable —
+      replaces every long flat list of entities. `groups` comes from
+      web.entity_groups(); presets are [{label, ids}] quick-selections.
+      height='none' drops the inner scrollbar (the page scrolls instead),
+      columns=true flows the groups across the full width, and bar=false
+      + id + form_id lets the controls live in a page header while the
+      checkboxes still post to a form they no longer sit inside.
+      single=true swaps the checkboxes for radios — one target, same
+      grouping and filter — for merge-into and other pick-exactly-one
+      fields that were flat <select>s. -#}
+  <div class="epick{{ ' epick-cols' if columns }}{{ ' epick-one' if single }}"
+       {% if id %} id="{{ id }}"{% endif %}>
+    {% if bar %}
+    <div class="row epick-bar" style="gap:0.5rem; margin-bottom:0.45rem; flex-wrap:wrap">
+      {{ epick_controls(presets, single) }}
+    </div>
+    {% endif %}
+    <div class="epick-list"{% if height != 'none' %} style="max-height:{{ height }}"{% endif %}>
+      {% for g in groups %}
+      <div class="epick-group">
+        <div class="row epick-ghead" style="gap:0.5rem">
+          <span class="nglabel">{{ g.label }} · {{ g.entities | length }}</span>
+          {% if not single %}
+          <button type="button" class="quiet" style="font-size:0.72rem"
+                  title="Select every visible entity in this group (again to clear)"
+                  onclick="epickGroup(this)">all</button>
+          {% endif %}
+        </div>
+        <div class="epick-gitems">
+          {% for e in g.entities %}
+          <label class="epick-item" data-name="{{ e.name | lower }}">
+            <input type="{{ 'radio' if single else 'checkbox' }}"
+                   name="{{ field_name }}" value="{{ e.id }}"
+                   {% if form_id %}form="{{ form_id }}" {% endif %}
+                   {{ 'checked' if e.id in selected }} onchange="epickCount(this)">
+            <span>{{ e.name }}</span>
+            {% if e.hint %}<span class="muted" style="font-size:0.76rem">{{ e.hint }}</span>{% endif %}
+          </label>
+          {% endfor %}
+        </div>
+      </div>
+      {% endfor %}
+      {% if not groups %}<p class="muted" style="margin:0.3rem">No entities yet.</p>{% endif %}
+    </div>
+  </div>
+{%- endmacro %}
+{% macro model_select(name, selected, form_id='') -%}
+  {#- One model dropdown, grouped by provider. `selected` is a
+      'provider:model' selector (model_options.scan_default etc.).
+      form_id lets the control sit outside the form it posts to, for pages
+      whose launcher bar is separate from the list it acts on. -#}
+  <select name="{{ name }}"{% if form_id %} form="{{ form_id }}"{% endif %}>
+    {% for g in model_options.groups %}
+    <optgroup label="{{ g.label }}">
+      {% for m in g.models %}
+      <option value="{{ m.value }}" title="{{ m.full }}" {{ 'selected' if m.value == selected }}>{{ m.name }}</option>
+      {% endfor %}
+    </optgroup>
+    {% endfor %}
+    {% if not model_options.groups %}<option value="">no models configured — see Settings</option>{% endif %}
+  </select>
+{%- endmacro %}
+{% macro cost_table(est, compact=false) -%}
+  {#- Item (s1): the per-model estimate table, once. Three copies (scan,
+      refine, gen_weights) had already drifted — the compact one dropped the
+      Backend column and only badged over-cap. compact=true keeps that shape;
+      the full shape carries backend + an explicit yes. -#}
+  <div class="overflow"><table>
+    <tr>{% if not compact %}<th>Backend</th>{% endif %}<th>Model</th>
+      <th>{{ 'Cost' if compact else 'Estimated cost' }}</th>
+      <th>{{ 'Time' if compact else 'Estimated time' }}</th>
+      <th>{% if not compact %}Fits budget?{% endif %}</th></tr>
+    {% for sel, m in est.per_model.items() %}
+    <tr data-sel="{{ sel }}">
+      {% if not compact %}<td class="muted">{{ m.provider_label }}</td>
+      <td class="mono">{{ m.label }}</td>
+      {% else %}<td class="mono" title="{{ m.provider_label }}">{{ m.label }}</td>{% endif %}
+      <td class="mono">{{ m.display }}</td>
+      <td class="mono">{% if m.time_display %}{{ m.time_display }}{% else %}<span class="muted"
+        title="Run a ⏱ speed test on this model (LLM popup or Settings) to fill this in">—</span>{% endif %}</td>
+      <td>{% if not m.fits %}<span class="pill bad">over cap</span>
+        {% elif not compact %}<span class="pill ok">yes</span>{% endif %}</td>
+    </tr>
+    {% endfor %}
+  </table></div>
+{%- endmacro %}
+{% macro knum(n) -%}
+  {%- if n >= 1000000 %}{{ "{:.1f}M".format(n / 1000000) }}
+  {%- elif n >= 1000 %}{{ "{:.0f}k".format(n / 1000) }}
+  {%- else %}{{ n }}{% endif %}
+{%- endmacro %}
+{% macro meter_widget() -%}
+  {% if budget.mode == 'weighted_window' %}
+  {% set pct = (100 * budget.spent_weighted / budget.cap_weighted) if budget.cap_weighted else 0 %}
+  <div class="meter" title="Weighted tokens this {{ budget.window_hours|int }}-hour window ({{ budget.provider }})">
+    {{ knum(budget.spent_weighted) }} / {{ knum(budget.cap_weighted) }} weighted
+    {%- if budget.resets_at %} · resets {{ fmt_time(budget.resets_at)[-5:] }}{% endif %}
+    <div class="bar"><div class="fill {{ 'hot' if pct > 80 else '' }}"
+         style="width:{{ [pct, 100] | min }}%"></div></div>
+  </div>
+  {% elif budget.mode == 'dollars' %}
+  {% set pct = (100 * budget.spent_dollars / budget.cap_dollars) if budget.cap_dollars else 0 %}
+  <div class="meter" title="Estimated API spend this {{ budget.window_hours|int }}-hour window ({{ budget.provider }}){% if budget.unpriced_models %} · unpriced: {{ budget.unpriced_models|join(', ') }}{% endif %}">
+    ${{ "%.2f"|format(budget.spent_dollars) }}{% if budget.cap_dollars %} / ${{ "%.2f"|format(budget.cap_dollars) }}{% endif %} est.
+    {%- if budget.resets_at %} · resets {{ fmt_time(budget.resets_at)[-5:] }}{% endif %}
+    {% if budget.cap_dollars %}<div class="bar"><div class="fill {{ 'hot' if pct > 80 else '' }}"
+         style="width:{{ [pct, 100] | min }}%"></div></div>{% endif %}
+  </div>
+  {% else %}
+  <div class="meter" title="Local/unmetered backend ({{ budget.provider }}): token counts only, no cap">
+    {{ knum(budget.spent_tokens) }} tokens this window · unmetered
+  </div>
+  {% endif %}
+{%- endmacro %}
+
+{% if reader_mode %}
+<aside class="side">
+  <a class="brand" href="/">{{ brand_mark() }}<span>Wikimatica</span></a>
+  {% if has_world %}
+  <a class="worldname" href="{{ wp }}/wiki">{{ world.name }}</a>
+  <button type="button" class="qs-hint" onclick="qsOpen()">⌕ Quick find<kbd>Ctrl K</kbd></button>
+  {% endif %}
+  {{ readerlinks() }}
+  <div class="side-bottom">
+    <a href="/toggle_reader?back={{ current_path }}" class="pill ok"
+       title="Exit the read-only wiki view">✎ exit reader view</a>
+  </div>
+</aside>
+<header class="top">
+  <details class="mnav">
+    <summary>☰ Menu</summary>
+    <div class="mnav-panel">
+      {{ readerlinks() }}
+      <div style="margin-top:0.7rem">
+        <a href="/toggle_reader?back={{ current_path }}" class="pill ok">✎ exit reader view</a>
+      </div>
+    </div>
+  </details>
+  <a class="brand" href="/">{{ brand_mark() }}<span>Wikimatica</span></a>
+  {% if has_world %}
+  <a class="worldname" href="{{ wp }}/wiki">{{ world.name }}</a>
+  <a href="#" onclick="qsOpen(); return false" title="Quick find (Ctrl+K)"
+     style="font-size:1.1rem">⌕</a>
+  {% endif %}
+</header>
+{% else %}
+<aside class="side">
+  <div class="row" style="justify-content:space-between; align-items:baseline; gap:0.4rem">
+    <a class="brand" href="/">{{ brand_mark() }}<span>Wikimatica</span></a>
+    <button type="button" class="llm-btn" onclick="document.getElementById('llm-dlg').showModal()"
+      title="Current LLM backend — switch between configured ones"><span class="bolt">⚡</span>LLM</button>
+  </div>
+  {% if has_world %}
+  <div class="world-row">
+    <a class="worldname" href="{{ wp }}" title="World dashboard">{{ world.name }}</a>
+    {{ worldicons() }}
+  </div>
+  <button type="button" class="qs-hint" onclick="qsOpen()">⌕ Quick find<kbd>Ctrl K</kbd></button>
+  {% endif %}
+  {{ authorgroups() }}
+  <div class="side-bottom">
+    <a href="/toggle_reader?back={{ current_path }}" class="pill"
+       title="Pure wiki view: hides every editing control and authoring page">📖 reader view</a>
+    <div style="margin-top:0.7rem">{{ meter_widget() }}</div>
+  </div>
+</aside>
+<header class="top">
+  <details class="mnav">
+    <summary>☰ Menu</summary>
+    <div class="mnav-panel">
+      {% if has_world %}<div class="world-row" style="margin-bottom:0.2rem">
+        <span class="nglabel" style="flex:1">{{ world.name }}</span>
+        {{ worldicons() }}
+      </div>{% endif %}
+      {{ authorgroups() }}
+      <div class="row" style="margin-top:0.7rem">
+        <a href="/toggle_reader?back={{ current_path }}" class="pill">📖 reader view</a>
+        <button type="button" class="llm-btn"
+          onclick="document.getElementById('llm-dlg').showModal()"><span class="bolt">⚡</span>LLM</button>
+      </div>
+    </div>
+  </details>
+  <a class="brand" href="/">{{ brand_mark() }}<span>Wikimatica</span></a>
+  {% if has_world %}
+  <a class="worldname" href="{{ wp }}">{{ world.name }}</a>
+  <a href="#" onclick="qsOpen(); return false" title="Quick find (Ctrl+K)"
+     style="font-size:1.1rem">⌕</a>
+  {% endif %}
+  {{ meter_widget() }}
+</header>
+{% endif %}
+<main class="{% block main_class %}{% endblock %}">
+{% if flash %}
+<div class="flash-msg">
+  <span>✓ {{ flash }}</span>
+  <button class="quiet" onclick="this.parentElement.remove()">Dismiss</button>
+</div>
+{% endif %}
+{% if asof is defined and asof %}
+<div class="asof-banner">
+  <span class="pill">SPOILER-SAFE</span>
+  <span>Viewing this wiki as of <strong>{{ asof.label }}</strong> — later facts,
+    entities, and threads are hidden.</span>
+  <form method="post" action="/world/{{ world.id }}/asof" class="inline"
+        style="margin-left:auto">
+    <input type="hidden" name="chapter_id" value="">
+    <input type="hidden" name="back" value="{{ current_path }}">
+    <button class="quiet">Show everything</button>
+  </form>
+</div>
+{% endif %}
+{% if flash %}
+<div class="card" style="border-color:var(--accent); display:flex; gap:0.6rem; align-items:baseline">
+  <span>✓</span><span>{{ flash }}</span>
+  <a href="{{ current_path }}" class="muted" style="margin-left:auto; text-decoration:none"
+     title="Dismiss">✕</a>
+</div>
+{% endif %}
+{% block content %}{% endblock %}
+</main>
+<div id="preview-card"></div>
+<dialog id="llm-dlg">
+  <div class="row llm-head">
+    <h3 style="margin:0">LLM backend</h3>
+    <span class="row" style="margin-left:auto; gap:0.35rem">
+      <a class="llm-act" href="/settings#backends"
+         title="Full backend settings — models, keys, budgets, routing">⚙</a>
+      <a class="llm-act" href="/setup?step=2"
+         title="Setup wizard: pick a backend and verify it">Setup</a>
+      <button type="button" class="llm-act" title="Close"
+              onclick="document.getElementById('llm-dlg').close()">✕</button>
+    </span>
+  </div>
+  <div id="llm-alarm" class="row" hidden style="gap:0.6rem"></div>
+  {% for g in model_options.groups %}
+  <div class="llm-card{{ ' is-active' if g.active }}">
+  <div class="row llm-row" style="gap:0.5rem">
+    {% if g.active %}<span class="llm-state on">active</span>
+    {% else %}
+    <form method="post" action="/settings/switch_backend" class="inline">
+      <input type="hidden" name="ai_provider" value="{{ g.provider }}">
+      <input type="hidden" name="back" value="{{ current_path }}">
+      <button class="llm-state">Switch</button>
+    </form>
+    {% endif %}
+    <strong>{{ g.label }}</strong>
+    <span class="muted" style="font-size:0.82rem">{{ g.models | length }} model{{ 's' if g.models | length != 1 }}</span>
+    {#- Always present so a speed test can refresh it in place. -#}
+    <span class="pill llm-article" {{ 'hidden' if not g.est_display }}
+      title="Estimated time to write one typical article at this backend's measured speed"
+      >{{ g.est_display }}{{ '/article' if g.est_display }}</span>
+    <span class="llm-ctl">
+      {% if g.models | length > 1 %}
+      <select class="llm-speed-model" style="font-size:0.78rem; max-width:10rem"
+              title="Which model the speed test times" onchange="llmMeasured(this)">
+        {% for m in g.models %}
+        <option value="{{ m.full }}" title="{{ m.full }}" data-tps="{{ m.tps or '' }}"
+                {{ 'selected' if m.full == g.prose_model }}>{{ m.name }}</option>
+        {% endfor %}
+      </select>
+      {% endif %}
+      {#- This model's measured speed, right where you'd re-measure it. -#}
+      <span class="llm-measured{{ ' none' if not g.measured_tps }}"
+            title="Measured generation speed — every ETA in the app is built on it">
+        {{ (g.measured_tps ~ ' tok/s') if g.measured_tps else 'never timed' }}</span>
+      <button type="button" class="quiet" style="font-size:0.78rem"
+        onclick="llmSpeed(this, '{{ g.provider }}')"
+        title="Time one short generation on the chosen model — the measured tokens/sec makes run ETAs accurate">⏱ speed</button>
+      <span class="muted llm-speed-note" style="font-size:0.78rem"></span>
+    </span>
+  </div>
+  {% if g.active %}
+  <p class="llm-tasks">scan {{ nick(model_options.scan_default) }} ·
+    prose {{ nick(model_options.prose_default) }} ·
+    utility {{ nick(model_options.utility_default) }}</p>
+  {% endif %}
+  </div>
+  {% else %}
+  <p class="muted">No backend configured yet — run the setup wizard.</p>
+  {% endfor %}
+</dialog>
+<dialog id="wm-progress">
+  <div class="row"><span class="spin">⟳</span> <strong id="wmp-title"></strong></div>
+  <p class="muted" id="wmp-sub" style="margin:0.4rem 0 0.2rem"></p>
+  <p class="mono muted" id="wmp-elapsed" style="margin:0"></p>
+</dialog>
+{% if has_world %}
+<dialog id="run-modal"
+        style="background:var(--surface); color:var(--ink); border:1px solid var(--line);
+               border-radius:8px; padding:1.25rem 1.5rem; width:min(34rem, 92vw)">
+  <h3 id="rm-title" style="margin:0 0 0.25rem"></h3>
+  <p class="muted mono" id="rm-timer" style="margin:0"></p>
+  <div style="height:6px; background:var(--code-bg); border-radius:3px; margin:0.75rem 0; overflow:hidden">
+    <div id="rm-bar" style="height:100%; width:0%; background:var(--accent); transition:width 1s linear"></div>
+  </div>
+  <ul id="rm-steps" class="mono" style="list-style:none; padding:0; margin:0; font-size:0.82rem;
+      max-height:16rem; overflow-y:auto"></ul>
+  {# Destination is set per launcher on submit: reload for a run that changes
+     the page you are on, a link for one whose output lives elsewhere. #}
+  <p id="rm-done" style="display:none"><button type="button">Show the result</button></p>
+  <p id="rm-err" style="display:none; color:var(--danger)"></p>
+  <p class="row"><button class="quiet"
+      onclick="document.getElementById('run-modal').close(); rmStop()">Close (keeps running)</button>
+    <a id="rm-link" class="muted" style="margin-left:auto; font-size:0.85rem"
+       href="{{ wp }}/runs">Run details →</a></p>
+</dialog>
+{% endif %}
+<script>
+// --- Shared entity picker ---
+// Controls usually sit inside their .epick panel; a page header declares
+// data-epick-for="<panel id>" instead and reaches its list through that.
+function _epick(el) {
+  const host = el.closest('[data-epick-for]');
+  return host ? document.getElementById(host.dataset.epickFor) : el.closest('.epick');
+}
+function _epickBar(root) {
+  return root && root.id
+    ? document.querySelector('[data-epick-for="' + root.id + '"]') : null;
+}
+function epickFilter(inp) {
+  const q = inp.value.trim().toLowerCase();
+  const root = _epick(inp);
+  root.querySelectorAll('.epick-item').forEach(it => {
+    it.style.display = !q || it.dataset.name.includes(q) ? '' : 'none';
+  });
+  root.querySelectorAll('.epick-group').forEach(g => {
+    const any = [...g.querySelectorAll('.epick-item')].some(i => i.style.display !== 'none');
+    g.style.display = any ? '' : 'none';
+  });
+}
+function epickCount(el) {
+  const root = _epick(el);
+  if (!root) return;
+  const n = root.querySelectorAll('.epick-item input:checked').length;
+  const txt = n ? n + ' selected' : '';
+  const bar = _epickBar(root);
+  root.querySelectorAll('.epick-count').forEach(c => c.textContent = txt);
+  if (bar) bar.querySelectorAll('.epick-count').forEach(c => c.textContent = txt);
+}
+function epickGroup(btn) {
+  const boxes = [...btn.closest('.epick-group').querySelectorAll('.epick-item')]
+    .filter(i => i.style.display !== 'none').map(l => l.querySelector('input'));
+  const on = boxes.some(b => !b.checked);
+  boxes.forEach(b => b.checked = on);
+  epickCount(btn);
+}
+function epickPreset(btn, ids) {
+  const set = new Set(ids.map(String));
+  _epick(btn).querySelectorAll('.epick-item input').forEach(b => b.checked = set.has(b.value));
+  epickCount(btn);
+}
+function epickClear(btn) {
+  _epick(btn).querySelectorAll('.epick-item input').forEach(b => b.checked = false);
+  epickCount(btn);
+}
+document.addEventListener('DOMContentLoaded', () =>
+  document.querySelectorAll('.epick-count').forEach(c => epickCount(c)));
+
+// The LLM chip flashes when no backend can actually run — most often a
+// local server that isn't up, which is easy to miss until a run fails.
+// One cheap cached liveness call; it never generates or loads a model.
+function llmAlarm(s) {
+  document.querySelectorAll('.llm-btn').forEach(b => {
+    b.classList.toggle('alarm', !s.ok);
+    const mark = b.querySelector('.llm-warn');
+    if (!s.ok && !mark) {
+      const w = document.createElement('span');
+      w.className = 'llm-warn';
+      w.textContent = '⚠';
+      b.appendChild(w);
+    } else if (s.ok && mark) mark.remove();
+    b.title = s.ok ? 'Current LLM backend — switch between configured ones'
+                   : s.reason + ' (click for options)';
+  });
+  const box = document.getElementById('llm-alarm');
+  if (!box) return;
+  box.hidden = !!s.ok;
+  box.textContent = '';
+  if (s.ok) return;
+  const p = document.createElement('span');
+  p.textContent = '⚠ ' + s.reason;
+  box.appendChild(p);
+  if (s.start) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.style.marginLeft = 'auto';
+    btn.textContent = 'Start ' + s.start.label;
+    btn.onclick = () => llmStart(btn, s.start.kind);
+    box.appendChild(btn);
+  }
+}
+async function llmStart(btn, kind) {
+  const was = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = 'starting… (up to 25s)';
+  try {
+    const r = await fetch('/api/launch_local',
+      { method: 'POST', body: new URLSearchParams({ kind: kind }) });
+    const d = await r.json();
+    if (d.ok) {
+      llmAlarm(await (await fetch('/api/llm_state?fresh=1')).json());
+      return;
+    }
+    btn.textContent = d.detail || 'could not start it';
+  } catch (e) { btn.textContent = 'could not start it'; }
+  btn.disabled = false;
+  setTimeout(() => { btn.textContent = was; }, 3500);
+}
+document.addEventListener('DOMContentLoaded', async () => {
+  if (!document.querySelector('.llm-btn')) return;
+  try { llmAlarm(await (await fetch('/api/llm_state')).json()); } catch (e) { /* leave it quiet */ }
+});
+
+// The measured chip follows the picker: each option carries its own
+// recorded speed, so switching models shows that model's figure.
+function llmMeasured(sel, tps) {
+  const chip = sel.closest('.llm-ctl').querySelector('.llm-measured');
+  if (!chip) return;
+  const v = tps !== undefined ? tps
+    : (sel.selectedOptions[0] || {}).dataset?.tps;
+  chip.textContent = v ? v + ' tok/s' : 'never timed';
+  chip.classList.toggle('none', !v);
+}
+async function llmSpeed(btn, pid) {
+  const note = btn.parentElement.querySelector('.llm-speed-note');
+  const sel = btn.parentElement.querySelector('.llm-speed-model');
+  btn.disabled = true;
+  note.textContent = 'timing…';
+  try {
+    const r = await fetch('/settings/test_speed', {
+      method: 'POST', body: new URLSearchParams(
+        { provider_id: pid, model: sel ? sel.value : '' }) });
+    const d = await r.json();
+    note.textContent = d.ok ? d.detail : (d.detail || 'failed');
+    // The row's ~N/article pill was rendered before this measurement; refresh
+    // it in place so the figure can't sit stale until the next page load.
+    if (d.ok) {
+      // The fresh figure replaces the chip AND the option it was measured
+      // for, so switching away and back still shows it.
+      const chip = btn.closest('.llm-ctl').querySelector('.llm-measured');
+      if (chip) {
+        chip.textContent = d.tps + ' tok/s';
+        chip.classList.remove('none');
+      }
+      if (sel && sel.selectedOptions[0]) sel.selectedOptions[0].dataset.tps = d.tps;
+    }
+    if (d.ok && d.is_prose) {
+      // .llm-row, not .row: the button sits inside a nested controls row.
+      const pill = btn.closest('.llm-row').querySelector('.llm-article');
+      if (pill) {
+        pill.textContent = d.article_display + '/article';
+        pill.hidden = false;
+      }
+    }
+  } catch (e) { note.textContent = 'failed: ' + e; }
+  btn.disabled = false;
+}
+
+let _wmpTimer = null;
+{{ fbar.filter_bar_js() }}
+// The ⋯ edge-action drawer, once. Three pages had hand-rolled versions and
+// only the newest one flipped the glyph and boxed its row, so the behaviour an
+// author saw depended on which page they were standing in. A host marks itself
+// with data-menu-host; the button names its drawer with data-menu.
+function wmMenu(btn) {
+  const host = btn.closest('[data-menu-host]');
+  const d = host && host.querySelector(btn.dataset.menu || '.wm-drawer');
+  if (!d) return;
+  d.hidden = !d.hidden;
+  host.classList.toggle('open', !d.hidden);
+  btn.textContent = d.hidden ? '⋯' : '▴';
+  if (btn.dataset.menuTitle) {
+    btn.title = d.hidden ? btn.dataset.menuTitle : 'Collapse';
+  }
+}
+function wmProgress(title, sub) {
+  const d = document.getElementById('wm-progress');
+  document.getElementById('wmp-title').textContent = title;
+  document.getElementById('wmp-sub').textContent = sub || '';
+  document.getElementById('wmp-elapsed').textContent = '';
+  const t0 = Date.now();
+  clearInterval(_wmpTimer);
+  _wmpTimer = setInterval(() => {
+    document.getElementById('wmp-elapsed').textContent =
+      Math.round((Date.now() - t0) / 1000) + 's elapsed';
+  }, 1000);
+  d.showModal();
+}
+
+// Author Tools tabs (entity + group pages): one pane at a time (a pane with
+// data-join="<key>" shows alongside pane-<key>), last tab remembered per
+// browser under the zone's data-tabkey. Runs after the content block, so
+// #tools already exists here — no separate init needed on each page.
+function toolTab(key) {
+  const zone = document.getElementById('tools');
+  if (!zone) return;
+  zone.querySelectorAll('.tool-pane').forEach(p => {
+    const show = (p.id === 'pane-' + key || p.dataset.join === key);
+    p.style.display = show ? '' : 'none';
+    // Hidden textareas measure scrollHeight 0; fit them once visible.
+    if (show && typeof fitTextarea === 'function')
+      p.querySelectorAll('.fact-edit-form textarea').forEach(fitTextarea);
+  });
+  zone.querySelectorAll('.tool-tab').forEach(b =>
+    b.classList.toggle('active', b.dataset.tab === key));
+  try { localStorage.setItem(zone.dataset.tabkey || 'wm-tool-tab', key); } catch (e) {}
+}
+// Generation panes: keep the weights table pointed at the chosen model.
+function genPick() {
+  const sel = document.querySelector('#gen-form select[name=model]');
+  if (!sel) return;
+  document.querySelectorAll('.gen-weights tr[data-sel]').forEach(tr =>
+    tr.classList.toggle('picked', tr.dataset.sel === sel.value));
+}
+document.addEventListener('change', ev => {
+  if (ev.target.closest('#gen-form') && ev.target.name === 'model') genPick();
+});
+(() => {
+  const zone = document.getElementById('tools');
+  if (!zone) return;
+  genPick();
+  const first = zone.querySelector('.tool-tab');
+  let saved = '';
+  try { saved = localStorage.getItem(zone.dataset.tabkey || 'wm-tool-tab') || ''; } catch (e) {}
+  if (!saved || !document.getElementById('pane-' + saved)) saved = first ? first.dataset.tab : '';
+  if (saved) toolTab(saved);
+})();
+</script>
+{% if has_world %}
+<dialog id="qs">
+  <input type="text" id="qs-input" placeholder="Jump to an article or page…"
+         autocomplete="off">
+  <ul id="qs-list"></ul>
+</dialog>
+{% endif %}
+<script>
+// Sticky-header height: in-page sticky bars and anchor jumps offset by the
+// visible top header (mobile author bar / reader masthead); 0 with the sidebar.
+(() => {
+  const hd = document.querySelector('header.top');
+  const set = () => document.documentElement.style.setProperty('--header-h',
+    (hd && hd.offsetParent !== null ? hd.offsetHeight : 0) + 'px');
+  set();
+  addEventListener('resize', set);
+})();
+// The mobile nav menu closes when clicking anywhere else.
+document.addEventListener('click', ev => {
+  document.querySelectorAll('details.mnav[open]').forEach(d => {
+    if (!d.contains(ev.target)) d.open = false;
+  });
+});
+{% if has_world %}
+// ---- The universal run-launch modal ----
+// Any form tagged data-run-modal posts async, receives {run_id, est_seconds},
+// and shows live progress in #run-modal. Generate runs narrate steps;
+// scan/refine-style runs report done/total/current — both shapes render.
+let _rmPoll = null, _rmTick = null;
+function rmStop() { clearInterval(_rmPoll); clearInterval(_rmTick); }
+document.addEventListener('submit', async ev => {
+  const form = ev.target.closest('form[data-run-modal]');
+  if (!form || ev.defaultPrevented) return;   // a cancelled confirm stays cancelled
+  ev.preventDefault();
+  const btn = form.querySelector('button:not(.quiet), input[type=submit]');
+  if (btn) btn.disabled = true;
+  let data = null, ok = false;
+  try {
+    const r = await fetch(form.action, { method: 'POST', body: new FormData(form),
+      headers: { 'Accept': 'application/json' } });
+    data = await r.json();
+    ok = r.ok;
+  } catch (e) { data = { error: 'Network error: ' + e }; }
+  if (btn) btn.disabled = false;
+  rmStop();
+  // A launcher inside another dialog (Batch operations) yields to the modal.
+  const host = form.closest('dialog');
+  if (host && host.open) host.close();
+  const modal = document.getElementById('run-modal');
+  const errEl = document.getElementById('rm-err');
+  const steps = document.getElementById('rm-steps');
+  const bar = document.getElementById('rm-bar');
+  document.getElementById('rm-title').textContent = form.dataset.runModal || 'Working…';
+  document.getElementById('rm-timer').textContent = '';
+  document.getElementById('rm-done').style.display = 'none';
+  // Where "done" leads: the launcher says so when its output lives on
+  // another page (a sweep files proposals in the Queue), else reload.
+  // "run" resolves to this run's own page, where every row links to what
+  // it wrote; anything else is a literal URL; absent means reload.
+  let doneTo = form.dataset.runDone || '';
+  const doneBtn = document.querySelector('#rm-done button');
+  doneBtn.textContent = doneTo ? (form.dataset.runDoneLabel || 'See the results')
+                               : 'Show the result';
+  steps.innerHTML = '';
+  errEl.style.display = 'none';
+  bar.style.width = '0%';
+  if (!ok || !data || !data.run_id) {
+    errEl.textContent = (data && data.error) || 'Blocked';
+    errEl.style.display = '';
+    modal.showModal();
+    return;
+  }
+  document.getElementById('rm-link').href = '{{ wp }}/runs/' + data.run_id;
+  if (doneTo === 'run') doneTo = '{{ wp }}/runs/' + data.run_id;
+  doneBtn.onclick = () => { if (doneTo) location.href = doneTo; else location.reload(); };
+  const est = data.est_seconds || 0, t0 = Date.now();
+  let progressFrac = null;   // real done/total once the run reports one
+  modal.showModal();
+  _rmTick = setInterval(() => {
+    const s = Math.floor((Date.now() - t0) / 1000);
+    document.getElementById('rm-timer').textContent =
+      s + 's elapsed' + (est ? ' · roughly ' + est + 's expected' : '');
+    if (progressFrac !== null) bar.style.width = Math.round(100 * progressFrac) + '%';
+    else if (est) bar.style.width = Math.min(96, 100 * s / est) + '%';
+  }, 1000);
+  let shown = 0;
+  _rmPoll = setInterval(async () => {
+    let st;
+    try {
+      st = await (await fetch('{{ wp }}/runs/' + data.run_id + '/status.json')).json();
+    } catch (e) { return; }   // transient poll failure: try again next tick
+    const d = st.detail || {};
+    if (Array.isArray(d.steps) && d.steps.length) {
+      for (; shown < d.steps.length; shown++) {
+        const li = document.createElement('li');
+        li.textContent = d.steps[shown].t + 's  ' + d.steps[shown].msg;
+        steps.appendChild(li);
+        steps.scrollTop = steps.scrollHeight;
+      }
+    } else if (d.total) {
+      progressFrac = Math.min(1, ((d.done || 0) + (d.failed || 0)) / d.total);
+      const atBottom = steps.scrollTop + steps.clientHeight >= steps.scrollHeight - 8;
+      steps.innerHTML = '';
+      const head = document.createElement('li');
+      head.textContent = (d.done || 0) + ' of ' + d.total + ' done'
+        + (d.failed ? ' · ' + d.failed + ' failed' : '')
+        + (d.stage ? ' · ' + d.stage : '');
+      steps.appendChild(head);
+      // The run's own verbose log: per-chapter results with fact attribution,
+      // failures in place as they happen, and the ownership-stage lines.
+      (d.log || []).forEach(line => {
+        const li = document.createElement('li');
+        li.textContent = line.t + 's  ' + line.msg;
+        if (line.err) li.style.color = 'var(--stale)';
+        steps.appendChild(li);
+      });
+      (d.current || []).forEach(label => {
+        const li = document.createElement('li');
+        li.textContent = '⟳ ' + label;
+        steps.appendChild(li);
+      });
+      if (atBottom) steps.scrollTop = steps.scrollHeight;
+    }
+    if (st.status !== 'running') {
+      rmStop();
+      bar.style.width = '100%';
+      if (st.status === 'done') {
+        document.getElementById('rm-done').style.display = '';
+        // Partial failures must not hide behind a clean Done.
+        if (d.failed) {
+          errEl.textContent = 'Done, but ' + d.failed + ' item'
+            + (d.failed === 1 ? '' : 's') + ' failed — the log above has each error.';
+          errEl.style.display = '';
+        }
+      } else {
+        const errs = d.errors || [];
+        errEl.textContent = 'Run ' + st.status
+          + (errs.length ? ': ' + errs[errs.length - 1] : '');
+        errEl.style.display = '';
+      }
+    }
+  }, 1500);
+});
+// Authority badges cycle LLM → Guarded → Authorial on click, saved async.
+document.addEventListener('click', async ev => {
+  const b = ev.target.closest('.auth-badge');
+  if (!b || b.dataset.busy) return;
+  b.dataset.busy = '1';
+  try {
+    const r = await fetch('{{ wp }}/authority', {
+      method: 'POST', headers: { accept: 'application/json' },
+      body: new URLSearchParams({ kind: b.dataset.kind, item_id: b.dataset.id, value: '' }),
+    });
+    const data = await r.json();
+    if (data.ok) {
+      b.textContent = data.icon + ' ' + data.label;
+      b.title = data.title;
+      b.className = 'pill auth-badge edit-ui auth-' + data.authority;
+    }
+  } catch (e) { /* leave the badge as it was */ }
+  delete b.dataset.busy;
+});
+{% endif %}
+</script>
+{% if has_world %}
+<script>
+// ---------- Quick switcher (Ctrl+K) ----------
+const qs = document.getElementById('qs');
+const qsInput = document.getElementById('qs-input');
+const qsList = document.getElementById('qs-list');
+let qsItems = null, qsSel = 0;
+// Generated from the nav registry (web.py NAV_GROUPS) — the sidebar and
+// this list can never drift apart again.
+const QS_PAGES = [
+  {% if has_world %}
+  {% for g in nav_groups if g.world %}{% for it in g["items"] %}
+  {% if not reader_mode or it.reader %}{name:{{ it.get('qs', it.label) | tojson }}, url:'{{ wp ~ it.path }}', kind:'page'},{% endif %}
+  {% endfor %}{% endfor %}
+  {% endif %}
+  {% if not reader_mode %}
+  {% for g in nav_groups if not g.world %}{% for it in g["items"] %}
+  {name:{{ it.get('qs', it.label) | tojson }}, url:'{{ it.path }}', kind:'page'},
+  {% endfor %}{% endfor %}
+  {% endif %}
+];
+async function qsOpen() {
+  qs.showModal();
+  qsInput.value = '';
+  if (!qsItems) {
+    try {
+      const r = await fetch('{{ wp }}/switcher.json');
+      const data = await r.json();
+      qsItems = data.items.concat(QS_PAGES);
+    } catch (e) { qsItems = QS_PAGES.slice(); }
+  }
+  qsRender('');
+  qsInput.focus();
+}
+function qsRender(q) {
+  q = q.trim().toLowerCase();
+  const scored = [];
+  for (const it of qsItems) {
+    const hay = (it.name + ' ' + (it.extra || '')).toLowerCase();
+    if (q && !hay.includes(q)) continue;
+    // Rank: name-prefix, then name-substring, then alias/extra hit.
+    const nm = it.name.toLowerCase();
+    const rank = !q ? 3 : nm.startsWith(q) ? 0 : nm.includes(q) ? 1 : 2;
+    scored.push([rank, it]);
+    if (scored.length > 400) break;
+  }
+  scored.sort((a, b) => a[0] - b[0] || a[1].name.localeCompare(b[1].name));
+  const top = scored.slice(0, 12).map(s => s[1]);
+  qsSel = 0;
+  qsList.innerHTML = '';
+  if (!top.length) {
+    qsList.innerHTML = '<li class="qs-empty">No matches — try the Search page for full text.</li>';
+    return;
+  }
+  top.forEach((it, i) => {
+    const li = document.createElement('li');
+    li.className = i === 0 ? 'sel' : '';
+    const nm = document.createElement('span');
+    nm.textContent = it.name;
+    li.appendChild(nm);
+    const pill = document.createElement('span');
+    pill.className = 'pill';
+    pill.textContent = it.kind;
+    li.appendChild(pill);
+    li.onclick = () => { window.location = it.url; };
+    li.onmousemove = () => { qsSelSet(i); };
+    li.dataset.url = it.url;
+    qsList.appendChild(li);
+  });
+}
+function qsSelSet(i) {
+  qsSel = i;
+  qsList.querySelectorAll('li').forEach((li, j) =>
+    li.classList.toggle('sel', j === i));
+}
+qsInput && qsInput.addEventListener('input', () => qsRender(qsInput.value));
+qsInput && qsInput.addEventListener('keydown', ev => {
+  const items = qsList.querySelectorAll('li[data-url]');
+  if (ev.key === 'ArrowDown') { ev.preventDefault(); qsSelSet(Math.min(qsSel + 1, items.length - 1)); items[qsSel] && items[qsSel].scrollIntoView({block:'nearest'}); }
+  else if (ev.key === 'ArrowUp') { ev.preventDefault(); qsSelSet(Math.max(qsSel - 1, 0)); items[qsSel] && items[qsSel].scrollIntoView({block:'nearest'}); }
+  else if (ev.key === 'Enter') { ev.preventDefault(); const li = items[qsSel]; if (li) window.location = li.dataset.url; }
+});
+document.addEventListener('keydown', ev => {
+  if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 'k') {
+    ev.preventDefault();
+    if (qs.open) qs.close(); else qsOpen();
+  }
+});
+qs && qs.addEventListener('click', ev => { if (ev.target === qs) qs.close(); });
+</script>
+<script>
+// Entity-link previews: hover on pointer devices, long-press-free tap access on
+// touch (first tap previews, second tap follows the link).
+(() => {
+  const card = document.getElementById('preview-card');
+  const cache = {};
+  let timer = null, current = null;
+  const RE = new RegExp('^/world/{{ world.id }}/entity/(\\d+)$');
+  const coarse = matchMedia('(pointer: coarse)').matches;
+
+  function show(link, data) {
+    card.innerHTML = '';
+    if (data.portrait) {
+      const img = document.createElement('img');
+      img.src = data.portrait;
+      card.appendChild(img);
+    }
+    const name = document.createElement('div');
+    name.className = 'pc-name';
+    name.textContent = data.name;
+    card.appendChild(name);
+    if (data.summary) {
+      const s = document.createElement('div');
+      s.textContent = data.summary;
+      card.appendChild(s);
+    }
+    const meta = document.createElement('div');
+    meta.className = 'pc-meta';
+    meta.textContent = data.type + (data.narrative_status ? ' · ' + data.narrative_status : '')
+      + ' · ' + data.mentions.toLocaleString() + ' mentions in ' + data.chapters + ' ch'
+      + ' · ' + data.page_kind;
+    card.appendChild(meta);
+    if (coarse) {
+      const go = document.createElement('div');
+      go.style.marginTop = '0.4rem';
+      const a = document.createElement('a');
+      a.href = link.getAttribute('href');
+      a.textContent = 'Open article →';
+      go.appendChild(a);
+      card.appendChild(go);
+    }
+    const r = link.getBoundingClientRect();
+    card.style.display = 'block';
+    const below = r.bottom + window.scrollY + 6;
+    const left = Math.min(r.left + window.scrollX, window.scrollX + document.documentElement.clientWidth - 320);
+    card.style.top = below + 'px';
+    card.style.left = Math.max(8, left) + 'px';
+  }
+
+  async function fetchPreview(eid) {
+    if (!(eid in cache)) {
+      try {
+        const resp = await fetch('/world/{{ world.id }}/entity/' + eid + '/preview.json');
+        cache[eid] = resp.ok ? await resp.json() : null;
+      } catch (e) { cache[eid] = null; }
+    }
+    return cache[eid];
+  }
+
+  document.addEventListener('mouseover', ev => {
+    if (coarse) return;
+    const link = ev.target.closest('a');
+    if (!link || card.contains(ev.target)) return;
+    const m = (link.getAttribute('href') || '').match(RE);
+    if (!m) return;
+    if (location.pathname === link.getAttribute('href')) return;
+    current = link;
+    clearTimeout(timer);
+    timer = setTimeout(async () => {
+      const data = await fetchPreview(m[1]);
+      if (data && current === link && link.matches(':hover')) show(link, data);
+    }, 220);
+  });
+  document.addEventListener('mouseout', ev => {
+    if (coarse) return;
+    const link = ev.target.closest('a');
+    if (link && link === current) {
+      clearTimeout(timer);
+      current = null;
+      card.style.display = 'none';
+    }
+  });
+  if (coarse) {
+    // Touch: first tap on an entity link shows the card instead of navigating;
+    // tapping the link again (or "Open article →") follows it.
+    document.addEventListener('click', async ev => {
+      const link = ev.target.closest('a');
+      if (card.contains(ev.target)) return;
+      if (!link) { card.style.display = 'none'; current = null; return; }
+      const m = (link.getAttribute('href') || '').match(RE);
+      if (!m || location.pathname === link.getAttribute('href')) { card.style.display = 'none'; current = null; return; }
+      if (current === link) { current = null; return; }  // second tap: navigate
+      ev.preventDefault();
+      current = link;
+      const data = await fetchPreview(m[1]);
+      if (data && current === link) show(link, data);
+    });
+  }
+})();
+</script>
+{% endif %}
+</body>
+</html>

@@ -1,0 +1,233 @@
+{% extends "base.html" %}
+{% block title %}Setup · Wikimatica{% endblock %}
+{% block content %}
+<h1>Welcome to Wikimatica</h1>
+<div class="row" style="gap:0.4rem; margin-bottom:1rem">
+  {% for n, label in [(1,'Welcome'), (2,'LLM backend'), (3,'Check'), (4,'First world')] %}
+  <a href="/setup?step={{ n }}" class="pill {{ 'ok' if step == n else '' }}"
+     style="text-decoration:none">{{ n }} · {{ label }}</a>
+  {% endfor %}
+</div>
+
+{% if step == 1 %}
+<div class="card">
+  <h2 style="margin-top:0">The wiki that writes itself from your writing</h2>
+  <p>Wikimatica reads your manuscripts and worldbuilding notes, and an LLM backend of
+    your choice extracts the <strong>characters, places, facts, relationships, plot
+    threads, and events</strong> into a personal wiki — with staleness tracking
+    (what you haven't mentioned in ages), a timeline, a relationship graph, and a
+    spoiler-safe reading mode.</p>
+  <p><strong>Everything is local.</strong> Your writing, the database, and the wiki
+    live in this folder. The only thing that ever leaves your machine is the text
+    sent to whichever LLM backend you pick next — and with a local backend, not even
+    that. Nothing is sent anywhere until you confirm a scan, and every prompt is
+    logged verbatim under Call logs.</p>
+  <p><strong>You approve everything.</strong> New entities the LLM finds wait in a
+    queue for your approval; your own edits are never overwritten.</p>
+  <a href="/setup?step=2"><button>Choose an LLM backend →</button></a>
+  <form method="post" action="/setup/finish" class="inline" style="margin-left:0.6rem">
+    <input type="hidden" name="action" value="skip">
+    <button class="quiet">Skip setup for now</button>
+  </form>
+</div>
+
+{% elif step == 2 %}
+<p class="muted">Pick the backend that reads your writing. You can add more later —
+every configured backend's models show up in the model dropdowns, and Settings has
+the full options.</p>
+{% for c in cards %}
+{% if c.id == 'openai_compat' %}
+<div class="card" style="border-color:var(--accent)">
+  <div class="row">
+    <h3 style="margin:0">{{ c.name }}</h3>
+    <span class="pill {{ 'ok' if c.id == active else '' }}">{{ c.tag }}</span>
+    {% if c.id == active %}<span class="pill ok">currently selected</span>{% endif %}
+  </div>
+  <p style="margin:0.4rem 0">{{ c.blurb }}</p>
+  <div class="row" style="margin:0.6rem 0">
+    <button type="button" id="btn-auto" onclick="localMode('auto')">⚡ Automatic</button>
+    <button type="button" id="btn-manual" class="quiet" onclick="localMode('manual')">Manual</button>
+  </div>
+  <div id="auto-panel">
+    <div id="local-detect"><span class="muted">⌕ looking for local servers…</span></div>
+  </div>
+  <div id="manual-panel" style="display:none">
+    <p class="muted" style="margin:0.2rem 0">{{ c.needs }}</p>
+    {# Detected-server forms live in #auto-panel OUTSIDE this form — browsers
+       drop nested form tags and the submit silently breaks. #}
+    <form method="post" action="/setup/backend">
+      <input type="hidden" name="provider" value="{{ c.id }}">
+      <p><label>Server URL <input type="text" name="base_url" class="mono" size="34"
+        placeholder="http://localhost:11434/v1"></label></p>
+      <p><label>API key <input type="password" name="api_key" size="34"
+        autocomplete="off" placeholder="optional for local servers"></label></p>
+      <p><label>Model <input type="text" name="model" class="mono" size="24"
+        placeholder="e.g. llama3.1:8b (auto-fetched if the server is up)"></label></p>
+      <button>Use {{ c.name }} →</button>
+    </form>
+  </div>
+</div>
+{% else %}
+<div class="card">
+  <form method="post" action="/setup/backend">
+    <input type="hidden" name="provider" value="{{ c.id }}">
+    <div class="row">
+      <h3 style="margin:0">{{ c.name }}</h3>
+      <span class="pill {{ 'ok' if c.id == active else '' }}">{{ c.tag }}</span>
+      {% if c.id == active %}<span class="pill ok">currently selected</span>{% endif %}
+    </div>
+    <p style="margin:0.4rem 0">{{ c.blurb }}</p>
+    <p class="muted" style="margin:0.4rem 0">{{ c.needs }}</p>
+    {% if 'api_key' in c.quick %}
+    <p><label>API key <input type="password" name="api_key" size="34"
+      autocomplete="off" placeholder="paste your key"></label></p>
+    {% endif %}
+    <button>Use {{ c.name }} →</button>
+  </form>
+</div>
+{% endif %}
+{% endfor %}
+<script>
+// Escape for BOTH text and attribute-value contexts — JSON.stringify output
+// is full of double quotes, which would otherwise terminate value="...".
+const esc = s => { const d = document.createElement('span'); d.textContent = s;
+  return d.innerHTML.replace(/"/g, '&quot;'); };
+
+function localMode(mode) {
+  document.getElementById('auto-panel').style.display = mode === 'auto' ? '' : 'none';
+  document.getElementById('manual-panel').style.display = mode === 'auto' ? 'none' : '';
+  document.getElementById('btn-auto').className = mode === 'auto' ? '' : 'quiet';
+  document.getElementById('btn-manual').className = mode === 'auto' ? 'quiet' : '';
+}
+
+function serverForm(s, i) {
+  // One detected server: pick a model, optionally pre-load it, one click to use.
+  return '<div class="card" style="margin:' + (i ? '0.6rem' : '0.2rem') + ' 0 0">' +
+    '<form method="post" action="/setup/use_local">' +
+    '<div class="row"><span class="pill ok">● running</span> <strong>' + esc(s.label) +
+    '</strong><span class="muted mono" style="font-size:0.8rem">' + esc(s.base_url) +
+    '</span></div>' +
+    '<input type="hidden" name="base_url" value="' + esc(s.base_url) + '">' +
+    '<input type="hidden" name="models_json" value="' + esc(JSON.stringify(s.models)) + '">' +
+    (s.models.length
+      ? '<div class="row" style="margin-top:0.5rem">' +
+        '<label>model <select name="model">' + s.models.map(m =>
+          '<option value="' + esc(m) + '">' + esc(m) + '</option>').join('') +
+        '</select></label>' +
+        '<label title="Loads the model now so your first scan starts instantly. Uses VRAM until it idles out.">' +
+        '<input type="checkbox" name="warm" value="1" checked> pre-load it now</label>' +
+        '<button>Use ' + esc(s.label) + ' →</button></div>'
+      : '<p style="margin:0.5rem 0 0"><span class="pill warn">no models yet</span> ' +
+        '<span class="muted">pull one first (e.g. <span class="mono">ollama pull llama3.1:8b</span>), ' +
+        'then <a href="#" onclick="localRefresh(); return false">re-check</a></span></p>') +
+    '</form></div>';
+}
+
+function installedRow(app) {
+  return '<div class="row" style="margin-top:0.5rem">' +
+    '<span class="pill">installed, not running</span> <strong>' + esc(app.label) +
+    '</strong><button type="button" onclick="launchLocal(this, \'' + esc(app.kind) +
+    '\')">Start ' + esc(app.label) + '</button>' +
+    '<span class="muted launch-note"></span></div>';
+}
+
+async function localRefresh() {
+  const box = document.getElementById('local-detect');
+  try {
+    const r = await fetch('/api/local_servers.json');
+    const data = await r.json();
+    let html = '';
+    (data.servers || []).forEach((s, i) => { html += serverForm(s, i); });
+    (data.installed || []).forEach(app => { html += installedRow(app); });
+    if (!html) {
+      html = '<p class="muted" style="margin:0.2rem 0">Nothing found: no local server is ' +
+        'running and none looks installed. Install <a href="https://ollama.com" target="_blank" rel="noopener">Ollama</a> ' +
+        'or <a href="https://lmstudio.ai" target="_blank" rel="noopener">LM Studio</a>, pull a model, and ' +
+        '<a href="#" onclick="localRefresh(); return false">re-check</a> — or use Manual for a ' +
+        'remote/OpenRouter endpoint.</p>';
+    }
+    box.innerHTML = html;
+  } catch (e) {
+    console.error('local server detection failed', e);
+    box.innerHTML = '<span class="muted">Detection failed: ' + esc(String(e)) + '</span>';
+  }
+}
+
+async function launchLocal(btn, kind) {
+  const note = btn.parentElement.querySelector('.launch-note');
+  btn.disabled = true;
+  note.textContent = 'starting… (up to ~25s)';
+  try {
+    const r = await fetch('/api/launch_local', {
+      method: 'POST', body: new URLSearchParams({ kind }) });
+    const data = await r.json();
+    if (data.ok) { note.textContent = 'running'; await localRefresh(); return; }
+    note.textContent = data.detail || 'failed to start';
+  } catch (e) { note.textContent = 'failed: ' + e; }
+  btn.disabled = false;
+}
+// Init resiliently: now, at DOMContentLoaded, and once more if the
+// placeholder somehow survived (covers prerender-activation races).
+localRefresh();
+document.addEventListener('DOMContentLoaded', localRefresh);
+setTimeout(() => {
+  const box = document.getElementById('local-detect');
+  if (box && box.textContent.includes('looking for local servers')) localRefresh();
+}, 1500);
+</script>
+
+{% elif step == 3 %}
+{% if warming %}
+<div class="card" style="border-color:var(--accent)">
+  <strong>⚡ {{ warming }}</strong> is loading into memory in the background —
+  your first scan will start instantly once it's up. (It unloads on its own
+  after idling.)
+</div>
+{% endif %}
+<div class="card">
+  <h2 style="margin-top:0">Checking: {{ labels.get(active, active) }}
+    {% if health.ok %}<span class="pill ok">all checks pass</span>
+    {% else %}<span class="pill bad">needs attention</span>{% endif %}</h2>
+  <div id="health-panel">
+    {% for c in health.checks %}
+    <p style="margin:0.3rem 0">{{ '✓' if c.ok else '✗' }}
+      <strong>{{ c.check.replace('_',' ') }}</strong> — {{ c.detail }}
+      {% if c.fix %}<br><span class="muted" style="margin-left:1.2rem">→ {{ c.fix }}</span>{% endif %}</p>
+    {% endfor %}
+  </div>
+  <div class="row" style="margin-top:0.7rem">
+    <a href="/setup?step=3"><button type="button" class="quiet">Re-check</button></a>
+    <a href="/settings#backends"><button type="button" class="quiet">Open full backend settings</button></a>
+    <a href="/setup?step=2"><button type="button" class="quiet">← Pick a different backend</button></a>
+  </div>
+</div>
+<div class="row">
+  <a href="/setup?step=4"><button>{{ 'Continue →' if health.ok else 'Continue anyway →' }}</button></a>
+  {% if not health.ok %}<span class="muted">You can fix this later in Settings — scans
+    will error clearly until it works.</span>{% endif %}
+</div>
+
+{% elif step == 4 %}
+<div class="card">
+  <h2 style="margin-top:0">🐇 Try the demo first <span class="pill ok">recommended</span></h2>
+  <p>Five chapters of <em>Alice's Adventures in Wonderland</em> (public domain) as a
+    ready-made world. You'll land on the <strong>scan preview</strong> — it shows
+    exactly what would be sent to your backend and what it costs, and nothing is
+    sent until you press <em>Run scan</em>. After the scan: approve the entities it
+    found in the Queue, then explore the wiki it built.</p>
+  <form method="post" action="/setup/finish">
+    <input type="hidden" name="action" value="demo">
+    <button>Set up the demo world →</button>
+  </form>
+</div>
+<div class="card">
+  <h2 style="margin-top:0">Or start with your own writing</h2>
+  <p class="muted">Create a world, then upload manuscripts (.docx / .md / .txt),
+    paste text, or jot worldbuilding notes — all from the Library page.</p>
+  <form method="post" action="/setup/finish">
+    <input type="hidden" name="action" value="library">
+    <button class="quiet">Go to the Library →</button>
+  </form>
+</div>
+{% endif %}
+{% endblock %}

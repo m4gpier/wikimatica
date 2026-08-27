@@ -1,0 +1,62 @@
+{# Shared chart macros. Import with: {% from "_charts.html" import lifeline_chart %} #}
+
+{% macro pacing_strip(world, pacing, ticks, ch_labels, chapter_ids, n) %}
+<div class="chart-panel">
+  <div class="chart-ticks">
+    {% for t in ticks %}<span style="left:{{ t.pct }}%">{{ t.label }}</span>{% endfor %}
+  </div>
+  <div class="chart-plot">
+    <div style="position:absolute; top:0; bottom:0; left:0; right:0; pointer-events:none">
+      {% for t in ticks %}<div class="chart-grid" style="left:{{ t.pct }}%"></div>{% endfor %}
+    </div>
+    {% for m in pacing %}
+    <div class="pace-label">{{ m.label }} <small>· peak {{ m.max }}</small></div>
+    <svg class="pace-svg" viewBox="0 0 {{ n }} 12" preserveAspectRatio="none">
+      {% for v in m.series %}
+      {% if v %}
+      <a href="/world/{{ world.id }}/chapter/{{ chapter_ids[loop.index0] }}">
+        <rect x="{{ loop.index0 }}" y="{{ 12 - 12 * v / m.max }}" width="0.85"
+              height="{{ 12 * v / m.max }}" fill="var(--accent)" opacity="0.85">
+          <title>{{ ch_labels[loop.index0] }} — {{ v }} {{ m.label }}</title>
+        </rect>
+      </a>
+      {% endif %}
+      {% endfor %}
+    </svg>
+    {% endfor %}
+  </div>
+</div>
+{% endmacro %}
+
+{% macro lifeline_chart(world, data) %}
+<div class="chart-panel">
+  <div class="life-head">
+    <div class="life-spacer"></div>
+    <div class="chart-ticks">
+      {% for t in data.ticks %}<span style="left:{{ t.pct }}%">{{ t.label }}</span>{% endfor %}
+    </div>
+  </div>
+  <div class="chart-plot">
+    <div class="life-overlay">
+      {% for t in data.ticks %}<div class="chart-grid" style="left:{{ t.pct }}%"></div>{% endfor %}
+    </div>
+    {% for r in data.rows %}
+    <div class="life-row" data-type="{{ r.type }}" data-name="{{ r.name | lower }}"
+         data-search="{{ r.name | lower }}" data-mentions="{{ r.total }}">
+      <a class="life-name" href="/world/{{ world.id }}/entity/{{ r.id }}"
+         title="{{ r.name }} — {{ "{:,}".format(r.total) }} mentions in {{ r.chapters_n }} chapters">
+        {{ r.name }} <small>{{ r.total }}</small></a>
+      <svg class="life-svg" viewBox="0 0 {{ data.n }} 1" preserveAspectRatio="none">
+        {% for p, c in r.cells %}
+        <rect x="{{ p }}" y="0" width="0.92" height="1" fill="var(--accent)"
+              data-n="{{ c }}"
+              opacity="{{ '%.2f' | format(0.18 + 0.82 * (c / data.gmax) ** 0.5) }}">
+          <title>{{ r.name }} · {{ data.ch_labels[p] }} — {{ c }} mention{{ 's' if c != 1 }}</title>
+        </rect>
+        {% endfor %}
+      </svg>
+    </div>
+    {% endfor %}
+  </div>
+</div>
+{% endmacro %}

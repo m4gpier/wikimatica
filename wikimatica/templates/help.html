@@ -1,0 +1,105 @@
+{% extends "base.html" %}
+{% block title %}Help · Wikimatica{% endblock %}
+{% block content %}
+<h1>Help</h1>
+<p>Wikimatica reads your manuscripts and builds a personal, spoiler-aware wiki
+from them. You stay in charge: nothing is sent to an LLM until you confirm a
+scan, and nothing the LLM finds enters the wiki until you approve it.</p>
+
+<div class="card" id="loop">
+  <h2 style="margin-top:0">The loop</h2>
+  <ol style="margin:0.25rem 0 0.25rem 1.2rem; line-height:1.7">
+    <li><strong>Add writing.</strong> Drop manuscript files (.docx / .txt / .md)
+      into a world's folder, upload them from the Library, or paste text
+      straight in. Worldbuilding notes count too.</li>
+    <li><strong>Scan.</strong> The Scan page shows exactly which chapters
+      changed, what would be sent, and what it costs. Only changed paragraphs
+      are re-read on a rescan, so revision passes stay cheap.</li>
+    <li><strong>Approve.</strong> New entities, aliases, and merge suggestions
+      wait in the Queue. Approve what's real; reject what isn't — rejections
+      are remembered and never come back.</li>
+    <li><strong>Read.</strong> Browse the wiki, follow the timeline, check who
+      hasn't appeared in a while. Generate full prose articles for the cast
+      that matters.</li>
+    <li><strong>Repeat.</strong> Keep writing; the wiki keeps up.</li>
+  </ol>
+</div>
+
+<h2 id="pages">Every page, in one line</h2>
+{% for g in nav_groups %}
+<div class="card">
+  <h3 style="margin-top:0">{{ g.label }}</h3>
+  {% for it in g["items"] %}
+  <p style="margin:0.35rem 0">
+    {% if not g.world %}<a href="{{ it.path }}"><strong>{{ it.label }}</strong></a>
+    {% elif has_world %}<a href="{{ wp ~ it.path }}"><strong>{{ it.label }}</strong></a>
+    {% else %}<strong>{{ it.label }}</strong>{% endif %}
+    — {{ it.help }}</p>
+  {% endfor %}
+</div>
+{% endfor %}
+
+<h2 id="concepts">Concepts</h2>
+
+<div class="card" id="authority">
+  <h3 style="margin-top:0">Who owns a fact: LLM · Guarded · Authorial</h3>
+  <p>Every fact, relationship, thread, and event carries an authority badge.
+    <span class="pill auth-badge auth-ai">✦ LLM</span> information came from a
+    scan and later scans may update or supersede it.
+    <span class="pill auth-badge auth-semi">◐ Guarded</span> information is
+    protected: when the LLM wants to change it, the change waits in the Queue
+    for your approval. <span class="pill auth-badge auth-authorial">✎ Authorial</span>
+    information is locked ground truth the LLM never touches. Click any badge
+    to cycle it. Your own edits default to Authorial (changeable in Settings).</p>
+</div>
+
+<div class="card" id="editing">
+  <h3 style="margin-top:0">Editing</h3>
+  <p>Everything is editable in place: facts, relationships, summaries, aliases,
+    and article text. Hover an article section for its ✎ pencil to rewrite just
+    that section. The split workspace (on an entity's Author tools) breaks one
+    entity into several and moves the right facts to each. Manual edits are
+    never overwritten by generation.</p>
+</div>
+
+<div class="card" id="spoilers">
+  <h3 style="margin-top:0">Spoiler safety</h3>
+  <p>Reader view hides every authoring control and shows the wiki as a wiki.
+    The Audience page goes further: pick a chapter and see only what someone
+    who has read that far would know — the static export honors the same cap.</p>
+</div>
+
+<div class="card" id="notes-help">
+  <h3 style="margin-top:0">Notes: steering vs. worldbuilding</h3>
+  <p>Authorial notes (intent, misdirection, planned, retcon) ride along with
+    every LLM call about their entity and steer extraction — they are never
+    scanned as text. Worldbuilding notes are the opposite: quick-captured or
+    dropped as files, they scan like any manuscript, so lore that lives outside
+    your chapters still ends up in the wiki.</p>
+</div>
+
+<div class="card" id="backends">
+  <h3 style="margin-top:0">LLM backends &amp; budget</h3>
+  <p>Any backend works: the Claude Code CLI on a subscription, a local server
+    (Ollama, LM Studio…), an OpenAI-compatible cloud endpoint, or the Anthropic
+    / Gemini APIs. Each keeps its own model list and budget style — a weighted
+    window for the CLI, estimated dollars for APIs, plain counts for local.
+    Different tasks can route to different backends (bulk scans local, prose
+    premium). Every call is logged verbatim under Call logs.</p>
+</div>
+
+<div class="card" id="themes-help">
+  <h3 style="margin-top:0">Themes</h3>
+  <p>Appearance holds the theme system: bundled looks, full color-and-font
+    editing, import/export as .json, and automatic light/dark for themes that
+    define both. Static exports carry the active theme with them.</p>
+</div>
+
+<div class="card" id="data">
+  <h3 style="margin-top:0">Your data</h3>
+  <p>Everything lives in the app folder: the database, your manuscripts, call
+    logs, portraits, themes. The only thing that ever leaves your machine is
+    the text sent to whichever LLM backend you configured — with a local
+    backend, not even that. The database is backed up on every start.</p>
+</div>
+{% endblock %}

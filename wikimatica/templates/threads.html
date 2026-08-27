@@ -1,0 +1,120 @@
+{% extends "base.html" %}
+{% block title %}Threads · {{ world.name }}{% endblock %}
+{% block content %}
+<div class="row">
+  <h1 style="margin:0">Plot threads · {{ world.name }}</h1>
+  {% for label, key, items in sections %}
+  <a href="#threads-{{ key }}" class="pill {{ 'warn' if key == 'open' else ('ok' if key == 'paid_off' else '') }}">{{ items | length }} {{ label | lower }}</a>
+  {% endfor %}
+</div>
+<p class="muted">Select threads, then apply an action. "Paid off" = resolved in the text.
+"Abandon" = never paying this off (dropped idea, extraction noise). Delete removes entirely.
+Sorted by the chapter each thread was planted in; ✎ edits its chapters.</p>
+
+{% if timeline %}
+<details open style="margin-bottom:1rem">
+  <summary class="muted" style="cursor:pointer">Timeline · planted → paid off, by chapter</summary>
+  <div class="card" style="padding:1rem 1.25rem">
+    <div style="position:relative; height:1.2rem; border-bottom:1px solid var(--line); margin-bottom:0.4rem">
+      {% for a in axis %}
+      <span class="mono muted" style="position:absolute; left:{{ a.left }}%; font-size:0.7rem">{{ a.label }}</span>
+      {% endfor %}
+    </div>
+    {% for t in timeline %}
+    <div style="position:relative; height:1.7rem"
+         title="{{ t.desc }} — planted Ch {{ t.planted_ord }}{% if t.resolved_ord %}, paid off Ch {{ t.resolved_ord }}{% elif t.status == 'open' %}, still open{% else %}, {{ t.status }}{% endif %}">
+      <div style="position:absolute; left:{{ t.left }}%; width:{{ t.width }}%; height:1.4rem; top:0.15rem;
+           border-radius:4px; overflow:hidden; display:flex; align-items:center; justify-content:center;
+           background: {{ 'var(--accent)' if t.status == 'paid_off'
+                          else ('var(--line)' if t.status == 'abandoned' else 'var(--stale)') }};
+           {{ 'opacity:0.9; border-right:4px dashed var(--stale);' if t.status == 'open' else '' }}">
+        <span style="font-size:0.72rem; line-height:1.4rem; padding:0 0.4rem;
+              white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
+              color: {{ 'var(--ink-soft)' if t.status == 'abandoned' else 'var(--on-accent)' }}">
+          {{ t.desc[:80] }}</span>
+      </div>
+    </div>
+    {% endfor %}
+    <div class="row" style="margin-top:0.75rem; font-size:0.8rem">
+      <span><span style="display:inline-block;width:0.9rem;height:0.5rem;background:var(--stale);border-radius:2px"></span> open</span>
+      <span><span style="display:inline-block;width:0.9rem;height:0.5rem;background:var(--accent);border-radius:2px"></span> paid off</span>
+      <span><span style="display:inline-block;width:0.9rem;height:0.5rem;background:var(--line);border-radius:2px"></span> abandoned</span>
+      <span class="muted">open bars run to the latest chapter (dashed edge)</span>
+    </div>
+  </div>
+</details>
+{% endif %}
+
+<form method="post" action="/world/{{ world.id }}/threads">
+<div class="row" style="position:sticky; top:var(--header-h, 0px); background:var(--paper); padding:0.5rem 0; z-index:5">
+  <label><input type="checkbox" onchange="document.querySelectorAll('.t-check').forEach(c => c.checked = this.checked)"> select all</label>
+  <button name="action" value="paid_off">Mark paid off</button>
+  <button name="action" value="abandon" class="quiet">Abandon</button>
+  <button name="action" value="reopen" class="quiet">Reopen</button>
+  <button name="action" value="delete" class="danger"
+          onclick="return confirm('Delete the selected threads entirely?')">Delete</button>
+</div>
+
+{% for label, key, items in sections %}
+<h2 id="threads-{{ key }}" style="margin-bottom:0.25rem">{{ label }}
+  <span class="pill {{ 'warn' if key == 'open' else ('ok' if key == 'paid_off' else '') }}">{{ items | length }}</span>
+  <label class="muted" style="font-size:0.8rem; font-weight:normal; margin-left:0.5rem">
+    <input type="checkbox" onchange="this.closest('h2').nextElementSibling.querySelectorAll('.t-check').forEach(c => c.checked = this.checked)">
+    select section</label>
+</h2>
+<div class="overflow"><table>
+  <tr><th></th><th>Thread</th><th>Story</th><th>Chapters</th></tr>
+  {% for t in items %}
+  <tr>
+    <td><input type="checkbox" class="t-check" name="thread_ids" value="{{ t.id }}"></td>
+    <td>{{ t.description_html | safe }}<br>{{ auth_badge('thread', t.id, t.authority) }}</td>
+    <td><span class="pill">{{ t.story_name }}</span></td>
+    <td class="mono" style="white-space:nowrap">{% if t.planted_ord %}Ch {{ t.planted_ord }}{% else %}?{% endif %}
+        {% if t.resolved_ord %} → Ch {{ t.resolved_ord }}{% endif %}
+        <button type="button" class="quiet" style="padding:0 0.3rem; border:none"
+                title="Edit planted / paid-off chapters"
+                onclick='openThreadModal({{ t.id }}, {{ t.description[:70] | tojson }}, {{ t.planted_chapter or "null" }}, {{ t.resolved_chapter or "null" }})'>✎</button></td>
+  </tr>
+  {% else %}
+  <tr><td colspan="4" class="muted">None.</td></tr>
+  {% endfor %}
+</table></div>
+{% endfor %}
+</form>
+
+<dialog id="thread-modal"
+        style="background:var(--surface); color:var(--ink); border:1px solid var(--line);
+               border-radius:8px; padding:1.25rem 1.5rem; min-width:24rem; max-width:90vw">
+  <h3 style="margin:0 0 0.25rem">Edit thread chapters</h3>
+  <p class="muted" id="tm-desc" style="margin-top:0"></p>
+  <form method="post" id="tm-form">
+    <p><label>Planted in
+      <select name="planted_chapter" id="tm-planted">
+        <option value="">— unknown —</option>
+        {% for c in chapter_options %}<option value="{{ c.id }}">{{ c.label }}</option>{% endfor %}
+      </select></label></p>
+    <p><label>Paid off in
+      <select name="resolved_chapter" id="tm-resolved">
+        <option value="">— not paid off (open) —</option>
+        {% for c in chapter_options %}<option value="{{ c.id }}">{{ c.label }}</option>{% endfor %}
+      </select></label></p>
+    <p class="muted" style="font-size:0.85rem">Picking a paid-off chapter marks the thread
+    paid off; clearing it reopens the thread.</p>
+    <div class="row">
+      <button>Save</button>
+      <button type="button" class="quiet"
+              onclick="document.getElementById('thread-modal').close()">Cancel</button>
+    </div>
+  </form>
+</dialog>
+
+<script>
+function openThreadModal(tid, desc, planted, resolved) {
+  document.getElementById('tm-desc').textContent = desc;
+  document.getElementById('tm-form').action = '/world/{{ world.id }}/threads/' + tid + '/edit';
+  document.getElementById('tm-planted').value = planted === null ? '' : String(planted);
+  document.getElementById('tm-resolved').value = resolved === null ? '' : String(resolved);
+  document.getElementById('thread-modal').showModal();
+}
+</script>
+{% endblock %}

@@ -1,0 +1,2012 @@
+{% extends "base.html" %}
+{% from "_filterbar.html" import filter_bar %}
+{% from "_charts.html" import pacing_strip, lifeline_chart %}
+{% block title %}Timeline · {{ world.name }}{% endblock %}
+{% set type_labels = type_labels_srv %}
+{% block content %}
+<div class="row" style="align-items:flex-start">
+  <h1 style="margin-bottom:0.15rem">Timeline</h1>
+  <button type="button" class="quiet edit-ui" id="tl-arrange" style="margin-left:auto"
+          onclick="tlArrange()"
+          title="Drag the sections into the order you want; it is remembered on this machine.">⇅ Rearrange</button>
+</div>
+<p class="muted" style="margin:0.2rem 0 0.6rem">Everything that happens, in reading
+order and on the in-world clock. Names link to articles; chapter headers open the
+chapter page.</p>
+<p class="toc-inline" id="tl-toc"></p>
+<p class="muted" id="tl-arrange-hint" style="margin:0 0 0.6rem; font-size:0.85rem">
+  Drag the cards into the order you want, then press Done. The order is
+  remembered on this machine.</p>
+
+<style>
+  /* Sections are draggable in edit mode; the order lives in localStorage, so
+     it is a per-machine preference and reader mode never sees any of it. */
+  .tl-sec.dragging { opacity:0.45; }
+  .tl-sec.dropzone { outline:2px dashed var(--accent); outline-offset:3px; }
+  /* Arranging collapses every section to a title card: with the charts out
+     of the way the whole running order fits on one screen, which is the
+     only way dragging one section past five others is bearable. */
+  body.tl-arranging .tl-sec > * { display:none; }
+  body.tl-arranging .tl-sec { cursor:grab; display:flex; align-items:center;
+    min-height:2.6rem; padding:0.5rem 0.9rem; margin:0 0 0.45rem;
+    border:1px solid var(--line); border-radius:8px; background:var(--side-bg); }
+  body.tl-arranging .tl-sec:hover { border-color:var(--accent); }
+  body.tl-arranging .tl-sec::before { content:"⇅  " attr(data-label);
+    font-family:var(--font-mono); font-size:0.8rem; letter-spacing:0.04em;
+    color:var(--ink); }
+  body.tl-arranging .tl-sec.dragging { border-style:dashed; }
+  #tl-arrange-hint { display:none; }
+  body.tl-arranging #tl-arrange-hint { display:block; }
+  /* The jump links duplicate the cards while arranging. */
+  body.tl-arranging #tl-toc { display:none; }
+  /* The chronological timeline is ONE instrument, not a chart with loose
+     controls scattered above and below it: a header saying what you are
+     looking at and what is filtered out, the chart, and a footer holding the
+     clock that produced it — all inside a single border. The two bars stay
+     closed (the chart is the point), but each is a full-width labelled bar
+     that reads out its own state, because "gaps skipped" and "18 chapters
+     unclocked" are things an author must see WITHOUT opening anything. */
+  .tl-frame { border:1px solid var(--line); border-radius:10px;
+    background:var(--surface); margin:0.55rem 0 1.5rem; }
+  .tl-head { background:var(--side-bg); border-bottom:1px solid var(--line);
+    border-radius:9px 9px 0 0; padding:0.7rem 1rem 0.75rem; }
+  .tl-head h2 { font-size:1.3rem; }
+  .tl-legend { display:flex; flex-wrap:wrap; align-items:center;
+    gap:0.3rem 1.1rem; font-size:0.82rem; margin-top:0.5rem; }
+  /* Filters ride in the header: they say what the chart is currently NOT
+     showing, so they belong with its identity, and they stay open. */
+  .tl-filters { background:var(--side-bg); border-bottom:1px solid var(--line);
+    padding:0.1rem 1rem 0.3rem; }
+  /* Open all the time, so the rows sit tighter here than they did as a
+     standalone panel — the chart must stay the tallest thing in the frame. */
+  .tl-filters .tlf-row { padding:0.42rem 0; }
+  .tl-filters .tlf-label { line-height:1.6; }
+  /* The two bars share ONE colour that belongs to neither the header nor the
+     chart: an accent tint says "this opens" before you read a word of it.
+     code-bg is the fallback where color-mix is unavailable — in the light
+     themes it sits a shade off side-bg, which is the least this can be. */
+  .tl-bar { border-top:1px solid var(--line); background:var(--code-bg); }
+  .tl-bar:last-child { border-radius:0 0 9px 9px; }
+  @supports (background: color-mix(in srgb, red 10%, white)) {
+    .tl-bar { background:color-mix(in srgb, var(--accent) 9%, var(--surface)); }
+    .tl-bar > summary:hover {
+      background:color-mix(in srgb, var(--accent) 17%, var(--surface)); }
+  }
+  .tl-bar > summary { display:flex; align-items:baseline; flex-wrap:wrap;
+    gap:0.25rem 0.6rem; cursor:pointer; list-style:none; padding:0.6rem 1rem; }
+  .tl-bar > summary::-webkit-details-marker { display:none; }
+  .tl-bar > summary:hover { background:var(--side-bg); }
+  .tl-bar > summary:hover .bar-name { color:var(--accent-ink); }
+  .tl-bar .bar-caret { flex:none; width:1.2rem; font-size:1.05rem; line-height:1;
+    color:var(--accent-ink); transition:transform 0.15s ease; }
+  .tl-bar[open] .bar-caret { transform:rotate(90deg); }
+  .tl-bar .bar-name { flex:none; font-family:"IBM Plex Mono",monospace;
+    font-size:0.7rem; letter-spacing:0.13em; text-transform:uppercase;
+    color:var(--ink); }
+  .tl-bar .bar-state { flex:1; min-width:8rem; font-size:0.82rem;
+    color:var(--ink-soft); overflow:hidden; text-overflow:ellipsis;
+    white-space:nowrap; }
+  .tl-bar .bar-hint { flex:none; margin-left:auto; font-size:0.75rem;
+    color:var(--ink-soft); opacity:0.75; }
+  .tl-bar[open] .bar-hint { visibility:hidden; }
+  .tl-bar .bar-body { border-top:1px solid var(--line); background:var(--surface);
+    padding:0.2rem 1rem 1rem; }
+  .tl-bar .bar-body h3:first-child { margin-top:0.8rem; }
+  .tl-frame .chart-panel { border:none; border-radius:0; margin:0;
+    padding:0.85rem 1rem 0.9rem; }
+  .tl-frame > p, #stm-rows-wrap > p { padding:0 1rem; margin:0 0 0.9rem; }
+  .st-edit-row { display:flex; align-items:center; gap:0.5rem; padding:0.15rem 0; }
+  .st-edit-row input[type=number] { width:6rem; }
+  .st-pin { font-size:0.7rem; }
+</style>
+
+{% if not rows %}
+<p class="muted">No events recorded yet. Events accumulate during scans.</p>
+{% endif %}
+
+{% if arcs %}
+<section class="tl-sec" data-sec="arcs" data-label="Thread arcs">
+<style>
+  .arc-story { font-family:"IBM Plex Mono",monospace; font-size:0.62rem;
+    letter-spacing:0.1em; text-transform:uppercase; color:var(--ink-soft);
+    margin:0.5rem 0 0.15rem; position:relative; }
+  .arc-row { position:relative; height:15px; }
+  .arc-bar { position:absolute; top:3px; height:9px; border-radius:4px;
+    min-width:5px; display:block; }
+  .arc-bar.paid_off { background:var(--accent); }
+  .arc-bar.open { background:linear-gradient(90deg, var(--stale) 60%, transparent);
+    border-radius:4px 0 0 4px; }
+  .arc-bar.abandoned { background:var(--ink-soft); opacity:0.45; }
+  .arc-bar:hover { outline:2px solid var(--paper); box-shadow:0 0 0 3px var(--accent-ink); }
+  /* A page's own actions are buttons, not parenthetical asides: (manage) was
+     a 0.8rem afterthought beside the heading, and threads are where an author
+     actually works. Mirrors the app's primary button. */
+  .tl-action { display:inline-block; background:var(--accent); color:var(--on-accent);
+    border-radius:4px; padding:0.4rem 0.9rem; text-decoration:none;
+    font-size:0.92rem; font-weight:600; line-height:1.2; white-space:nowrap; }
+  .tl-action:hover { text-decoration:none; filter:brightness(1.08); }
+  /* The hovered thread gets a card, not a stray line of muted text: status,
+     the sentence itself, and where it was planted and paid off. */
+  .arc-info { border:1px solid var(--line); border-left:3px solid var(--accent);
+    border-radius:6px; background:var(--side-bg); padding:0.55rem 0.8rem;
+    margin:0.7rem 0 0; min-height:4.2rem; }
+  .arc-info .arc-idle { margin:0; color:var(--ink-soft); font-size:0.88rem; }
+  .arc-info .arc-head { display:flex; align-items:center; gap:0.5rem;
+    flex-wrap:wrap; margin-bottom:0.3rem; }
+  .arc-info .arc-desc { margin:0; font-family:Spectral,Georgia,serif;
+    font-size:1rem; line-height:1.45; }
+  .arc-info .arc-meta { margin:0.3rem 0 0; font-family:"IBM Plex Mono",monospace;
+    font-size:0.7rem; letter-spacing:0.04em; color:var(--ink-soft); }
+</style>
+<h2 style="border:none; padding-top:0" id="arcs">Thread arcs</h2>
+<div class="row" style="gap:0.5rem 0.75rem; font-size:0.85rem; margin:0.4rem 0 0;
+     align-items:center">
+  <span class="pill ok">paid off · {{ arc_counts.paid_off }}</span>
+  <span class="pill warn">open · {{ arc_counts.open }}</span>
+  {% if arc_counts.abandoned %}<span class="pill">abandoned · {{ arc_counts.abandoned }}</span>{% endif %}
+  <a class="tl-action" href="/world/{{ world.id }}/threads">Manage threads →</a>
+  <span class="muted">one bar per plot thread, planted → paid off</span>
+</div>
+<div class="chart-panel">
+  <div class="chart-ticks">
+    {% for t in ticks %}<span style="left:{{ t.pct }}%">{{ t.label }}</span>{% endfor %}
+  </div>
+  <div class="chart-plot">
+    {% for t in ticks %}<div class="chart-grid" style="left:{{ t.pct }}%"></div>{% endfor %}
+    {% for g in arcs %}
+    {% if arcs | length > 1 %}<div class="arc-story">{{ g.story }}</div>{% endif %}
+    {% for t in g.threads %}
+    <div class="arc-row">
+      <a class="arc-bar {{ t.status }}"
+         href="/world/{{ world.id }}/chapter/{{ t.chapter_id }}"
+         style="left:{{ 100 * t.p / n_chapters }}%; width:{{ 100 * (((t.r - t.p + 1) if t.r is not none else (n_chapters - t.p)) / n_chapters) }}%"
+         data-desc="{{ t.desc }}" data-status="{{ t.status }}"
+         data-plant="{{ t.p_label }}" data-payoff="{{ t.r_label or '' }}"
+         {% if arcs | length > 1 %}data-story="{{ g.story }}"{% endif %}></a>
+    </div>
+    {% endfor %}
+    {% endfor %}
+  </div>
+  <div class="arc-info" id="arc-info">
+    <p class="arc-idle">Point at a bar — or tap it — to read the thread here.
+      Clicking opens the chapter it was planted in.</p>
+    <div class="arc-body" hidden>
+      <div class="arc-head">
+        <span class="pill arc-status"></span>
+        <span class="muted arc-story" style="margin:0; letter-spacing:0.08em"></span>
+      </div>
+      <p class="arc-desc"></p>
+      <p class="arc-meta"></p>
+    </div>
+  </div>
+</div>
+<script>
+// Thread-arc details in a persistent line, not a tooltip. Touch: first tap
+// reads the thread, second tap follows the link.
+(() => {
+  const info = document.getElementById('arc-info');
+  const idle = info.querySelector('.arc-idle');
+  const body = info.querySelector('.arc-body');
+  const STATUS = {paid_off: ['paid off', 'ok'], open: ['still open', 'warn'],
+                  abandoned: ['abandoned', '']};
+  const coarse = matchMedia('(pointer: coarse)').matches;
+  let lastTapped = null;
+  function show(bar, tail) {
+    const [label, cls] = STATUS[bar.dataset.status] || [bar.dataset.status, ''];
+    const st = info.querySelector('.arc-status');
+    st.className = 'pill arc-status ' + cls;
+    st.textContent = label;
+    info.querySelector('.arc-story').textContent = bar.dataset.story || '';
+    info.querySelector('.arc-desc').textContent = bar.dataset.desc;
+    const meta = ['planted ' + bar.dataset.plant];
+    if (bar.dataset.payoff) meta.push('paid off ' + bar.dataset.payoff);
+    if (tail) meta.push(tail);
+    info.querySelector('.arc-meta').textContent = meta.join('  ·  ');
+    idle.hidden = true;
+    body.hidden = false;
+  }
+  document.querySelectorAll('.arc-bar').forEach(bar => {
+    bar.addEventListener('mouseover', () => show(bar, ''));
+    bar.addEventListener('focus', () => show(bar, ''));
+    if (coarse) bar.addEventListener('click', ev => {
+      if (lastTapped !== bar) {
+        ev.preventDefault();
+        lastTapped = bar;
+        show(bar, 'tap again to open the chapter');
+      }
+    });
+  });
+})();
+</script>
+</section>
+{% endif %}
+
+{% if n_chapters %}
+<section class="tl-sec" data-sec="pacing" data-label="Chapter pacing">
+<h2 style="border:none; padding-top:0" id="pacing">Chapter pacing</h2>
+<p class="muted" style="margin:0.25rem 0 0">How busy each chapter is — spikes are
+action or lore dumps, flats are breathers. Click a bar to open the chapter.</p>
+{{ pacing_strip(world, pacing, ticks, ch_labels, chapter_ids, n_chapters) }}
+</section>
+{% endif %}
+
+{# Not gated on n_chapters: a world with no reading order at all (notes only)
+   still has a chronological timeline, built from days its events declare. #}
+{% if n_chapters or st_flat %}
+{% if rows or st_flat or st_rows %}
+<style>
+  /* Event categories: fixed hue order, identity always doubled by the legend
+     and the hover card's text, never color alone. */
+  .evc-combat { --evc:var(--evc-combat); } .evc-travel { --evc:var(--evc-travel); }
+  .evc-politics { --evc:var(--evc-politics); } .evc-romance { --evc:var(--evc-romance); }
+  .evc-discovery { --evc:var(--evc-discovery); } .evc-plans { --evc:var(--evc-plans); }
+  .evc-other { --evc:var(--evc-other); }
+  .evc-dot { display:inline-block; width:9px; height:9px; border-radius:50%;
+    background:var(--evc); vertical-align:-1px; margin-right:3px; }
+  .stf-cat { cursor:pointer; user-select:none; background:transparent;
+    border-color:transparent; padding:0.22em 0.6em;
+    font-family:"Source Sans 3",system-ui,sans-serif; font-size:0.85rem;
+    letter-spacing:0; color:var(--ink); transition:all 0.12s ease; }
+  .stf-cat small { color:var(--ink-soft); font-variant-numeric:tabular-nums; }
+  .stf-cat:hover { border-color:var(--evc); }
+  .stf-cat.off { opacity:0.45; text-decoration:line-through; }
+  .stf-cat.off .evc-dot { background:var(--ink-soft); }
+  .tl-chip { background:var(--code-bg); border-color:transparent;
+    color:var(--ink); padding:0.22em 0.7em;
+    font-family:"Source Sans 3",system-ui,sans-serif; font-size:0.85rem;
+    letter-spacing:0; }
+  .tl-chip a { text-decoration:none; font-weight:700; margin-left:0.35rem;
+    cursor:pointer; color:var(--ink-soft); }
+  .tl-chip a:hover { color:var(--danger); }
+  #tl-entpick { margin:0; }
+  .tl-sug { position:absolute; top:100%; left:0; z-index:30; min-width:16rem;
+    max-height:16rem; overflow-y:auto; background:var(--surface);
+    border:1px solid var(--line); border-radius:8px;
+    box-shadow:0 6px 24px var(--scrim-2); padding:0.3rem; }
+  .tl-sug .nglabel { display:block; margin:0.3rem 0.4rem 0.1rem; }
+  .tl-sug button { display:block; width:100%; text-align:left;
+    background:transparent; color:var(--ink); border:none; border-radius:5px;
+    padding:0.22rem 0.5rem; font-size:0.9rem; cursor:pointer; }
+  .tl-sug button:hover, .tl-sug button.hot { background:var(--code-bg);
+    color:var(--accent-ink); }
+  .tl-firsts { margin:0.2rem 0; display:flex; flex-wrap:wrap; gap:0.3rem;
+    align-items:center; }
+  .tlf-row { display:flex; gap:0.6rem; align-items:baseline;
+    padding:0.6rem 0; }
+  .tlf-row + .tlf-row { border-top:1px solid var(--line); }
+  .tlf-label { flex:none; width:7rem; font-family:"IBM Plex Mono",monospace;
+    font-size:0.62rem; letter-spacing:0.1em; text-transform:uppercase;
+    color:var(--ink-soft); line-height:1.8; }
+  .tlf-body { flex:1; min-width:0; display:flex; flex-wrap:wrap;
+    gap:0.35rem 0.5rem; align-items:center; }
+  @media (max-width:640px) {
+    .tlf-row { flex-wrap:wrap; }
+    .tlf-label { width:100%; }
+  }
+</style>
+{% endif %}
+
+<section class="tl-sec" data-sec="storytime" data-label="Chronological Timeline">
+<style>
+  .stm-row { display:flex; align-items:center; height:14px; }
+  .stm-row:hover { background:var(--code-bg); }
+  .stm-label { width:10rem; flex:none; font-size:0.72rem; white-space:nowrap;
+    overflow:hidden; text-overflow:ellipsis; text-decoration:none;
+    font-family:"IBM Plex Mono",monospace; padding-right:0.5rem; }
+  .stm-track { flex:1; position:relative; height:100%; }
+  .stm-tick { position:absolute; top:2px; bottom:2px; width:3px; border-radius:2px;
+    background:var(--accent); transform:translateX(-1px); }
+  .stm-dot { position:absolute; top:50%; width:9px; height:9px; border-radius:50%;
+    transform:translate(-4px,-4px); background:var(--stale);
+    box-shadow:0 0 0 2px var(--surface); }
+  .stm-dot.marker { background:var(--paper); border:2px solid var(--accent);
+    width:9px; height:9px; }
+  .stm-dot:hover, .stm-tick:hover {
+    box-shadow:0 0 0 2px var(--surface), 0 0 0 4px var(--accent-ink); }
+  .stm-base { position:absolute; top:0; bottom:0;
+    border-left:2px dashed var(--accent-ink); opacity:0.55; }
+  @media (max-width:640px) { .stm-label { width:6.5rem; } }
+</style>
+{% set st_pinned = st_edit | selectattr('pinned') | list | length %}
+<div class="tl-frame">
+<div class="tl-head">
+  <div class="row" style="gap:0.6rem; align-items:baseline">
+    <h2 style="border:none; padding-top:0; margin:0" id="storytime">Chronological Timeline</h2>
+    <label class="muted" style="margin-left:auto; font-size:0.85rem">view
+      <select id="stm-view" onchange="stView()">
+        <option value="flat" selected>flat timeline</option>
+        <option value="stacked">stacked by type</option>
+        <option value="rows">by chapter</option>
+      </select></label>
+  </div>
+  <p class="muted" style="margin:0.2rem 0 0; font-size:0.85rem">Every dated event on
+    the in-world clock. The filters shape this chart <em>and</em> the
+    chapter-by-chapter list at the foot of the page.</p>
+  <div class="tl-legend">
+    <span class="muted"><span style="color:var(--accent); font-weight:700">▍</span> chapter present</span>
+    <span class="muted"><span style="color:var(--stale)">●</span> flashback</span>
+    <span class="muted"><span style="color:var(--ink-soft)">◌</span> season / date marker</span>
+    <span class="muted" id="stf-debut-legend" style="display:none">
+      <span style="color:var(--stale)">✦</span> first appearance</span>
+    {% if st_present_label %}
+    <span class="muted">day 0 = {{ st_present_label }}</span>
+    {% endif %}
+  </div>
+</div>
+{% if rows or st_flat or st_rows %}
+<div class="tl-filters">
+  <div class="tlf-row">
+    <span class="tlf-label" title="Click a category to hide it">Categories</span>
+    <div class="tlf-body">
+      {% for c in st_cats %}
+      <span class="pill stf-cat evc-{{ c.key }}" data-cat="{{ c.key }}"
+            onclick="tlToggleCat(this)" title="Click to hide/show this category">
+        <span class="evc-dot"></span>{{ c.label }} <small>{{ c.n }}</small></span>
+      {% endfor %}
+      <a href="#" id="tl-cat-reset" style="display:none; font-size:0.85rem"
+         onclick="tlCatReset(); return false">show all</a>
+    </div>
+  </div>
+  <div class="tlf-row">
+    <label class="tlf-label" for="tl-entpick"
+           title="Only show events these names appear in">Appears in</label>
+    <div class="tlf-body">
+      {# The shared bar in manual mode: it only dispatches; the grouped
+         suggestion panel below is this page's listener. Decided with the
+         (w1) contract — the bare datalist gave no grouping and no feedback. #}
+      <span style="position:relative">
+        {{ filter_bar('#tl-entsug', placeholder='type a name…', manual=true,
+                      id='tl-entpick') }}
+        <div id="tl-entsug" class="tl-sug" hidden></div>
+      </span>
+      <span id="tl-chips" class="row" style="gap:0.3rem"></span>
+      <span id="tl-mode-wrap" class="row" style="gap:0.4rem; display:none"
+            title="any: an item counts if any picked name is in it; all: only where they appear together">
+        <label class="muted"><input type="radio" name="tl-mode" value="any" checked
+               onchange="tlApply()"> any</label>
+        <label class="muted"><input type="radio" name="tl-mode" value="all"
+               onchange="tlApply()"> all together</label>
+      </span>
+    </div>
+  </div>
+</div>
+<script>
+// Shared filter state — read by the flat story-time chart (stfRender) and by
+// tlApply, which drives the chapter-by-chapter list at the bottom.
+const STF_HIDDEN = new Set();
+const STF_CAT_LABELS = {combat: 'Combat & death', travel: 'Travel & arrival',
+  politics: 'Politics & power', romance: 'Romance & family',
+  discovery: 'Discovery & lore', plans: 'Plans & schemes', other: 'Other'};
+const STF_CAT_COLORS = new Proxy({}, {get: (_t, c) =>
+  getComputedStyle(document.documentElement)
+    .getPropertyValue('--evc-' + String(c)).trim() || '#7D8A91'});
+const TL_SEL = new Map();   // entity id -> name
+const TL_ENTS = {{ ent_options | tojson }};
+
+function tlMode() {
+  return document.querySelector('input[name="tl-mode"]:checked').value;
+}
+function tlEntMatch(eids) {
+  if (!TL_SEL.size) return true;
+  if (tlMode() === 'all') return [...TL_SEL.keys()].every(id => eids.includes(id));
+  return eids.some(id => TL_SEL.has(id));
+}
+function tlToggleCat(el) {
+  const c = el.dataset.cat;
+  if (STF_HIDDEN.has(c)) STF_HIDDEN.delete(c); else STF_HIDDEN.add(c);
+  el.classList.toggle('off', STF_HIDDEN.has(c));
+  document.getElementById('tl-cat-reset').style.display = STF_HIDDEN.size ? '' : 'none';
+  tlApply();
+}
+function tlCatReset() {
+  STF_HIDDEN.clear();
+  document.querySelectorAll('.stf-cat').forEach(p => p.classList.remove('off'));
+  document.getElementById('tl-cat-reset').style.display = 'none';
+  tlApply();
+}
+// Grouped suggestions under the shared bar: the wmfilter event carries the
+// query, this renders matches grouped by type, a click (or Enter for the
+// first) adds the chip. TL_ENTS is already on the page.
+function tlPick(id, name) {
+  if (TL_SEL.has(id)) return;
+  TL_SEL.set(id, name);
+  const bar = document.getElementById('tl-entpick');
+  bar.querySelector('input').value = '';
+  document.getElementById('tl-entsug').hidden = true;
+  tlRenderChips();
+  tlApply();
+}
+document.getElementById('tl-entsug').addEventListener('wmfilter', ev => {
+  const q = ev.detail.q;
+  const box = document.getElementById('tl-entsug');
+  if (!q) { box.hidden = true; return; }
+  const hits = TL_ENTS.filter(e => !TL_SEL.has(e.id)
+    && e.name.toLowerCase().includes(q))
+    .sort((a, b) => a.type.localeCompare(b.type)
+      || a.name.localeCompare(b.name)).slice(0, 14);
+  if (!hits.length) { box.hidden = true; return; }
+  box.replaceChildren();
+  let lastType = null;
+  hits.forEach((e, i) => {
+    if (e.type !== lastType) {
+      lastType = e.type;
+      const h = document.createElement('span');
+      h.className = 'nglabel';
+      h.textContent = e.type;
+      box.appendChild(h);
+    }
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.textContent = e.name;
+    if (i === 0) b.classList.add('hot');
+    b.onclick = () => tlPick(e.id, e.name);
+    box.appendChild(b);
+  });
+  box.hidden = false;
+});
+document.addEventListener('keydown', ev => {
+  if (ev.key !== 'Enter') return;
+  const bar = ev.target.closest('#tl-entpick');
+  if (!bar) return;
+  ev.preventDefault();
+  const first = document.querySelector('#tl-entsug button.hot');
+  if (first) first.click();
+});
+document.addEventListener('click', ev => {
+  if (!ev.target.closest('#tl-entpick') && !ev.target.closest('#tl-entsug'))
+    document.getElementById('tl-entsug').hidden = true;
+});
+function tlRenderChips() {
+  const w = document.getElementById('tl-chips');
+  w.innerHTML = '';
+  TL_SEL.forEach((name, id) => {
+    const s = document.createElement('span');
+    s.className = 'pill tl-chip';
+    s.textContent = name;
+    const x = document.createElement('a');
+    x.textContent = '×';
+    x.title = 'remove';
+    x.onclick = () => { TL_SEL.delete(id); tlRenderChips(); tlApply(); };
+    s.appendChild(x);
+    w.appendChild(s);
+  });
+  document.getElementById('tl-mode-wrap').style.display =
+    TL_SEL.size > 1 ? '' : 'none';
+}
+function tlApply() {
+  // First appearances are ALWAYS listed in the chapter list (filtered by type
+  // and by picked names); the Debuts switch only controls the ✦ markers on
+  // the chronological timeline chart.
+  // The debut controls live in the chart's control bar, which a world with
+  // nothing clocked never renders — the chapter list below still filters.
+  const ftypeEl = document.getElementById('tlf-ftype');
+  const ftype = ftypeEl ? ftypeEl.value : 'character';
+  const entActive = TL_SEL.size > 0;
+  const parse = s => (s || '').split(' ').filter(Boolean).map(Number);
+  document.querySelectorAll('.tl-chapter').forEach(ch => {
+    let any = false;
+    ch.querySelectorAll('.tl-ev').forEach(li => {
+      const ok = !STF_HIDDEN.has(li.dataset.cat)
+                 && tlEntMatch(parse(li.dataset.eids));
+      li.style.display = ok ? '' : 'none';
+      any = any || ok;
+    });
+    ch.querySelectorAll('.tl-th').forEach(d => {
+      const ok = !entActive || tlEntMatch(parse(d.dataset.eids));
+      d.style.display = ok ? '' : 'none';
+      any = any || ok;
+    });
+    const fw = ch.querySelector('.tl-firsts');
+    if (fw) {
+      let fAny = false;
+      fw.querySelectorAll('[data-type]').forEach(p => {
+        const ok = (ftype === 'all' || p.dataset.type === ftype)
+                   && (!entActive || TL_SEL.has(+p.dataset.eid));
+        p.style.display = ok ? '' : 'none';
+        fAny = fAny || ok;
+      });
+      fw.style.display = fAny ? '' : 'none';
+      any = any || fAny;
+    }
+    const ul = ch.querySelector('ul');
+    if (ul) ul.style.display =
+      [...ul.children].some(li => li.style.display !== 'none') ? '' : 'none';
+    ch.style.display = any ? '' : 'none';
+  });
+  if (typeof stfRender === 'function'
+      && document.getElementById('stm-view')
+      && document.getElementById('stm-view').value !== 'rows') stfRender();
+  if (typeof stfBarState === 'function') stfBarState();
+}
+addEventListener('DOMContentLoaded', tlApply);
+</script>
+{% endif %}
+{% if st_flat or st_rows %}
+{# Closed, but never silent: the state line says what the axis is doing, so
+   an author can see at a glance that gaps are skipped or a range is zoomed. #}
+<details class="tl-bar" id="stf-knobs">
+<summary>
+  <span class="bar-caret">▸</span>
+  <span class="bar-name">Chart controls</span>
+  <span class="bar-state" id="stf-state"></span>
+  <span class="bar-hint">axis · range · overlaps</span>
+</summary>
+<div class="bar-body">
+<div class="row" style="gap:0.75rem; font-size:0.85rem; margin-top:0.35rem">
+  <span id="stf-controls" class="row" style="gap:0.35rem">
+    <label class="muted" title="Story time: the ruler is in-world days. Equal chapters: every chapter is the same width and shading shows how much time passes inside it">axis
+      <select id="stf-axis" onchange="stfAxisChanged()">
+        <option value="time">story time</option>
+        <option value="chapters">equal chapters</option>
+      </select></label>
+    <span id="stf-range-wrap" class="row" style="gap:0.35rem">
+      <label class="muted">day</label>
+      <input type="number" id="stf-from" step="any" style="width:5rem"
+             title="First day shown" onchange="stfRender()">
+      <label class="muted">–</label>
+      <input type="number" id="stf-to" step="any" style="width:5rem"
+             title="Last day shown" onchange="stfRender()">
+      <button class="quiet" onclick="stfFit()"
+              title="Fit the story's forward span (deep flashbacks off-screen left)">fit story</button>
+      <button class="quiet" onclick="stfAll()" title="Everything, deep flashbacks included">all</button>
+      <label class="muted" title="Compress long stretches with no events into a marked axis break">
+        <input type="checkbox" id="stf-gaps" checked onchange="stfRender()"> skip gaps</label>
+    </span>
+    <label class="muted" title="Date overlap: nearby days whose circles would overlap at their true positions combine into one circle; its count and hover card cover the whole span">
+      <input type="checkbox" id="stf-merge" checked onchange="stfRender()"> merge overlaps</label>
+  </span>
+  <span id="tl-debut-controls" class="row" style="gap:0.4rem"
+        title="First appearances are always listed per chapter below; this marks them on the chart too">
+    <label class="muted"><input type="checkbox" id="tlf-firsts" onchange="tlApply()">
+      mark debuts (✦)</label>
+    <select id="tlf-ftype" onchange="tlApply()"
+            title="Which debut types to mark — applies to the ✦ markers and the chapter list">
+      <option value="character" selected>characters</option>
+      <option value="location">locations</option>
+      <option value="faction">factions</option>
+      <option value="concept">concepts</option>
+      <option value="item">items</option>
+      <option value="all">all types</option>
+    </select>
+  </span>
+  <span id="stm-rows-controls" class="row" style="gap:0.75rem; display:none">
+  <label class="muted" style="font-size:0.85rem">axis
+    <select id="stm-scale" onchange="stmLayout(); stfBarState()">
+      <option value="linear">linear</option>
+      <option value="sqrt">compressed</option>
+    </select></label>
+  <label class="muted" style="font-size:0.85rem">show
+    <select id="stm-focus" onchange="stmLayout(); stfBarState()">
+      <option value="all">all time</option>
+      <option value="forward">forward only</option>
+    </select></label>
+  </span>
+</div>
+</div>
+</details>
+{% endif %}
+{% if st_flat or st_rows %}
+<style>
+  .stf-plot { position:relative; }
+  .stf-axis { position:absolute; left:0; right:0; height:2px; background:var(--line); }
+  .stf-chtick { position:absolute; width:2px; height:10px; background:var(--ink-soft);
+    opacity:0.7; transform:translate(-1px,-4px); }
+  .stf-chlabel { position:absolute; transform:translate(-50%, 8px);
+    font-family:"IBM Plex Mono",monospace; font-size:0.6rem; color:var(--ink-soft); }
+  .stf-dot { position:absolute; border-radius:50%;
+    transform:translate(-50%,-50%);
+    box-shadow:0 0 0 1.5px var(--surface); z-index:2;
+    display:flex; align-items:center; justify-content:center;
+    text-decoration:none; }
+  .stf-count { font-family:"IBM Plex Mono",monospace; font-size:0.58rem;
+    font-weight:700; line-height:1; color:var(--on-accent); text-shadow:0 1px 2px var(--scrim-3);
+    pointer-events:none; }
+  .stf-dot.flash { outline:1.5px dashed var(--ink-soft); outline-offset:2px; }
+  .stf-dot:hover { box-shadow:0 0 0 1.5px var(--surface), 0 0 0 3.5px var(--accent-ink);
+    z-index:5; }
+  .stf-grid { position:absolute; top:18px; bottom:0; border-left:1px solid var(--line);
+    opacity:0.45; pointer-events:none; }
+  .stf-daylabel { position:absolute; top:0; transform:translateX(-50%);
+    font-family:"IBM Plex Mono",monospace; font-size:0.62rem; color:var(--ink-soft);
+    white-space:nowrap; }
+  .stf-break { position:absolute; transform:translate(-50%,-58%);
+    background:var(--surface); color:var(--ink-soft); padding:0 3px;
+    font-weight:700; font-size:0.8rem; letter-spacing:-1px; z-index:3;
+    pointer-events:none; }
+  .stf-debut { position:absolute; transform:translate(-50%,-135%);
+    font-size:0.72rem; color:var(--stale); z-index:4; text-decoration:none;
+    line-height:1; }
+  .stf-debut:hover { color:var(--accent-ink); font-size:0.9rem; }
+  .stk-lane-label { position:absolute; left:4px; transform:translateY(-50%);
+    z-index:4; font-size:0.68rem; color:var(--ink-soft);
+    background:var(--surface); padding:0 5px; border-radius:3px;
+    opacity:0.92; pointer-events:none; white-space:nowrap; }
+  .stf-brush { position:absolute; top:0; bottom:0; background:var(--accent);
+    opacity:0.16; pointer-events:none; z-index:8; }
+  #stf-plot { cursor:crosshair; }
+  #stf-card { position:absolute; z-index:20; width:20rem; max-width:85%;
+    background:var(--surface); border:1px solid var(--line); border-radius:8px;
+    box-shadow:0 6px 24px var(--scrim-2); padding:0.6rem 0.8rem; font-size:0.85rem;
+    display:none; pointer-events:none; }
+  #stf-card .c-head { font-family:Spectral,Georgia,serif; font-weight:700; }
+  #stf-card .c-meta { color:var(--ink-soft); font-family:"IBM Plex Mono",monospace;
+    font-size:0.7rem; margin-top:0.3rem; }
+</style>
+<div class="chart-panel" id="stf-panel">
+  <div class="stf-plot" id="stf-plot"></div>
+  <div id="stf-card"></div>
+  <p class="muted" id="stf-caption-flat" style="font-size:0.8rem; margin:0.5rem 0 0">One bar,
+  in-world time left to right. Each circle is a <strong>day</strong> — slice colors show
+  what kinds of events happened, and a digit marks days with more than one.
+  Days above the line are the story's present; dashed ones below are flashbacks.
+  Crowded days stack upward into lanes — four above the line, two below — rather
+  than sliding out of position, so a circle sits over the day it belongs to.
+  Hover a day for its events, click to open the chapter, drag a stretch of the
+  bar to zoom.</p>
+  <p class="muted" id="stf-caption-stacked" style="font-size:0.8rem; margin:0.5rem 0 0; display:none">
+  Same axis, split into one lane per event type. Each circle is a <strong>day's</strong>
+  events of that type — a digit counts multiples, a dashed ring means flashback.
+  Hover a day for its events, click to open the chapter, drag a stretch to zoom;
+  hide whole lanes with the category filters above.</p>
+  <p class="muted" id="stf-axis-note" style="font-size:0.8rem; margin:0.25rem 0 0; display:none">
+  Equal-chapters axis: every chapter is the same width, in reading order, and the
+  amber shading shows the density of time — darker cells are bigger in-world
+  timeskips, unshaded cells pass no time at all. The label above a cell says where
+  that chapter sits on the clock, plus the time that elapses inside it when the
+  cell is wide enough; hover it for the raw day.</p>
+</div>
+<div id="stm-rows-wrap" style="display:none">
+{% if st_rows %}
+<div class="chart-panel">
+  <div class="life-head">
+    <div class="life-spacer"></div>
+    <div class="chart-ticks" id="stm-ticks"></div>
+  </div>
+  <div class="chart-plot" id="stm-plot">
+    <div class="life-overlay" id="stm-grid"></div>
+    {% for r in st_rows %}
+    <div class="stm-row">
+      <a class="stm-label" href="/world/{{ world.id }}/chapter/{{ r.chapter_id }}"
+         title="{{ r.label }}">{{ r.label }}</a>
+      <div class="stm-track">
+        {% if r.chday is not none %}
+        <a class="stm-tick" data-day="{{ r.chday }}"
+           href="/world/{{ world.id }}/chapter/{{ r.chapter_id }}"
+           title="{{ r.label }} — present at day {{ r.chday | round(0) | int }}"></a>
+        {% endif %}
+        {% for e in r.events %}
+        <a class="stm-dot {{ e.kind }}" data-day="{{ e.day }}"
+           href="/world/{{ world.id }}/chapter/{{ r.chapter_id }}"
+           title="{{ e.date or '' }}{{ ' — ' if e.date }}{{ e.desc }} (day {{ e.day | round(0) | int }}, {{ r.label }})"></a>
+        {% endfor %}
+      </div>
+    </div>
+    {% endfor %}
+  </div>
+</div>
+<p class="muted" style="font-size:0.85rem">Each row is a chapter (reading order,
+top to bottom); the x-axis is in-world time relative to the base. The clock ticks
+should march steadily right — flashback dots fall left of them.</p>
+{% endif %}
+</div>
+<script>
+// ---- Axis units: the database counts days, a reader does not. A story
+// spanning 38 years wants a ruler in years; three weeks of it wants weeks.
+// The unit is not guessed from the span directly — it is whatever unit fits
+// inside ONE tick step, so labels are always small whole numbers of
+// something. Days, months and years take a decimal when a value lands
+// between ticks; hours, weeks, decades and centuries never do.
+const TL_UNITS = [
+  {k: 'h',  d: 1 / 24, s: 'h',  dec: false, steps: [1, 2, 3, 6]},
+  {k: 'd',  d: 1,      s: 'd',  dec: true,  steps: [0.5, 1, 2, 3, 5]},
+  {k: 'w',  d: 7,      s: 'w',  dec: false, steps: [1, 2, 3]},
+  {k: 'mo', d: 30,     s: 'mo', dec: true,  steps: [1, 2, 3, 6]},
+  {k: 'y',  d: 365,    s: 'y',  dec: true,
+   steps: [1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000]},
+];
+// Years are the ceiling. A decade or a century band would only rename what
+// years already say — "40y" beats "4dec", "900y" beats "9c" — so a longer
+// story coarsens the ROUNDING instead: 1y steps, then 5y, 50y, 500y. The
+// label stays a count of years however far back the chart reaches.
+const TL_UNIT_WORDS = {h: 'hours', d: 'days', w: 'weeks', mo: 'months',
+  y: 'years'};
+const TL_LADDER = TL_UNITS.flatMap(u => u.steps.map(m => ({days: u.d * m, u})))
+                          .sort((a, b) => a.days - b.days);
+// The coarsest step is a wall: past it a longer span just gets more centuries.
+function tlStep(span, want) {
+  const raw = Math.abs(span) / Math.max(1, want);
+  return TL_LADDER.find(c => c.days >= raw) || TL_LADDER[TL_LADDER.length - 1];
+}
+// A lone duration ("1.6mo passes in this chapter") picks the biggest unit it
+// actually fills, and stops at years: "3.8y" beats "0dec".
+function tlUnitFor(v) {
+  const a = Math.abs(v);
+  let u = TL_UNITS[0];
+  for (const c of TL_UNITS) if (a >= c.d) u = c;
+  return u;
+}
+function tlFmt(days, u) {
+  const v = days / u.d;
+  const r = u.dec ? Math.round(v * 10) / 10 : Math.round(v);
+  return (r < 0 ? '−' : '') + Math.abs(r) + u.s;
+}
+// The unit the chart's ruler is currently speaking; set by stfRender.
+let STF_UNIT = TL_UNITS[1];
+function stmFmtDay(d) {
+  if (d === 0) return '0';
+  return tlFmt(d, tlUnitFor(d));
+}
+// The by-chapter view keeps its own ruler; the bar reports whichever is on.
+let STM_UNIT = TL_UNITS[1];
+function stmLayout() {
+  if (!document.getElementById('stm-plot')) return;
+  const scale = document.getElementById('stm-scale').value;
+  const focus = document.getElementById('stm-focus').value;
+  const els = [...document.querySelectorAll('#stm-plot [data-day]')];
+  let days = els.map(e => +e.dataset.day);
+  if (focus === 'forward') days = days.filter(d => d >= 0);
+  if (!days.length) days = [0, 1];
+  let min = Math.min(...days, 0), max = Math.max(...days, 1);
+  const span = max - min || 1;
+  min -= span * 0.02; max += span * 0.04;
+  const t = d => scale === 'sqrt' ? Math.sign(d) * Math.sqrt(Math.abs(d)) : d;
+  const tmin = t(min), tmax = t(max);
+  const X = d => 100 * (t(d) - tmin) / (tmax - tmin || 1);
+  els.forEach(e => {
+    const d = +e.dataset.day;
+    const off = focus === 'forward' && d < 0;
+    e.style.display = off ? 'none' : '';
+    if (!off) e.style.left = X(d) + '%';
+  });
+  const st = tlStep(max - min, 8);
+  STM_UNIT = st.u;
+  const cands = new Set([0]);
+  for (let d = Math.ceil(min / st.days) * st.days; d <= max; d += st.days)
+    cands.add(d);
+  const grid = document.getElementById('stm-grid');
+  const ticksEl = document.getElementById('stm-ticks');
+  grid.innerHTML = ''; ticksEl.innerHTML = '';
+  let lastX = -Infinity;
+  for (const d of [...cands].sort((a, b) => a - b)) {
+    if (d < min || d > max) continue;
+    const x = X(d);
+    const g = document.createElement('div');
+    g.className = d === 0 ? 'stm-base' : 'chart-grid';
+    g.style.left = x + '%';
+    grid.appendChild(g);
+    if (x - lastX < 6) continue;   // don't stack tick labels
+    lastX = x;
+    const s = document.createElement('span');
+    s.textContent = tlFmt(d, st.u);
+    s.title = 'day ' + Math.round(d);
+    s.style.left = x + '%';
+    ticksEl.appendChild(s);
+  }
+}
+stmLayout();
+
+// ---- Flat timeline: one horizontal bar, every event labelled. ----
+const ST_EV = {{ st_flat | tojson }};
+const ST_CH = {{ st_chticks | tojson }};
+const ST_WORLD = {{ world.id }};
+
+function stfAll() {
+  if (!ST_EV.length) return;
+  const days = ST_EV.map(e => e.day);
+  document.getElementById('stf-from').value = Math.floor(Math.min(...days) - 1);
+  document.getElementById('stf-to').value = Math.ceil(Math.max(...days) + 1);
+  stfRender();
+}
+function stfFit() {
+  // The story's forward span: chapter presents (plus day 0), so one deep
+  // flashback doesn't squash the whole bar. "all" widens to everything.
+  if (!ST_EV.length) return;
+  const days = ST_EV.map(e => e.day);
+  const ch = ST_CH.length ? ST_CH.map(c => c.day) : days;
+  document.getElementById('stf-from').value = Math.floor(Math.min(0, ...ch) - 1);
+  document.getElementById('stf-to').value = Math.ceil(Math.max(...days, ...ch) + 1);
+  stfRender();
+}
+let STF_SEGS = [{d0: 0, d1: 1, p0: 0, w: 100}];
+
+function stfScale(from, to, occupied, compress) {
+  // Piecewise axis: stretches of time with nothing in them shrink to a marked
+  // break, so a big timeskip doesn't squash the lived-in parts of the story.
+  const span = to - from;
+  const segs = [];
+  const days = [...new Set(occupied.filter(d => d >= from && d <= to))]
+    .sort((a, b) => a - b);
+  if (!compress || days.length < 2) {
+    segs.push({d0: from, d1: to});
+  } else {
+    const minGap = Math.max(45, span * 0.14);
+    let s = from;
+    for (let i = 1; i < days.length; i++) {
+      if (days[i] - days[i - 1] > minGap) {
+        segs.push({d0: s, d1: days[i - 1] + minGap * 0.06});
+        s = days[i] - minGap * 0.06;
+      }
+    }
+    segs.push({d0: s, d1: to});
+  }
+  const GAP = 2.5;
+  const usable = 100 - GAP * (segs.length - 1);
+  const total = segs.reduce((a, g) => a + (g.d1 - g.d0), 0) || 1;
+  let acc = 0;
+  segs.forEach(g => {
+    g.p0 = acc;
+    g.w = usable * (g.d1 - g.d0) / total;
+    acc += g.w + GAP;
+  });
+  return segs;
+}
+function stfX(d) {
+  const S = STF_SEGS;
+  if (d <= S[0].d0) return S[0].p0;
+  for (let i = 0; i < S.length; i++) {
+    const g = S[i];
+    if (d <= g.d1) return g.p0 + (d - g.d0) / (g.d1 - g.d0 || 1) * g.w;
+    const nx = S[i + 1];
+    if (nx && d < nx.d0)
+      return g.p0 + g.w + (d - g.d1) / (nx.d0 - g.d1) * (nx.p0 - g.p0 - g.w);
+  }
+  const l = S[S.length - 1];
+  return l.p0 + l.w;
+}
+function stfInvX(p) {
+  const S = STF_SEGS;
+  for (let i = 0; i < S.length; i++) {
+    const g = S[i];
+    if (p <= g.p0 + g.w)
+      return g.d0 + Math.max(0, p - g.p0) / (g.w || 1) * (g.d1 - g.d0);
+    const nx = S[i + 1];
+    if (nx && p < nx.p0)
+      return g.d1 + (p - g.p0 - g.w) / (nx.p0 - g.p0 - g.w || 1) * (nx.d0 - g.d1);
+  }
+  return S[S.length - 1].d1;
+}
+// Lanes: the flat view stacks upward before it slides sideways. A token keeps
+// its TRUE x and climbs only when the lane below is already occupied there, so
+// a quiet stretch is still one clean row against the axis and a busy one grows
+// a staircase. Four lanes ride above the line (the present), two below it
+// (flashbacks) — what fits nowhere lands in the emptiest lane and relaxes
+// sideways from there, which is the old behaviour, kept as the last resort.
+const STF_LANES_UP = 4, STF_LANES_DN = 2, STF_LANE_PITCH = 20;
+function stfAssignLanes(toks, nLanes) {
+  const edge = new Array(nLanes).fill(-Infinity);
+  [...toks].sort((a, b) => a.ax - b.ax).forEach(t => {
+    const half = t.size / 2 + 3;
+    let L = 0;
+    while (L < nLanes && t.ax - half < edge[L]) L++;
+    if (L === nLanes) {
+      L = 0;
+      for (let i = 1; i < nLanes; i++) if (edge[i] < edge[L]) L = i;
+    }
+    t.lane = L;
+    edge[L] = Math.max(edge[L], t.ax + half);
+  });
+}
+function stfLanesUsed(toks) {
+  return toks.length ? 1 + Math.max(...toks.map(t => t.lane)) : 0;
+}
+// Dodge layout: every token keeps an anchor at its true day on the axis, but
+// the circles relax apart until none overlap. Shared by the flat and stacked
+// views (per lane there).
+function stfDodge(toks, W, minX = 0) {
+  toks.sort((a, b) => a.ax - b.ax);
+  const lo = t => Math.max(t.size / 2 + 2, minX + t.size / 2),
+        hi = t => W - t.size / 2 - 2;
+  toks.forEach(t => { t.px = Math.min(Math.max(t.ax, lo(t)), hi(t)); });
+  for (let pass = 0; pass < 80; pass++) {
+    let moved = false;
+    for (let i = 1; i < toks.length; i++) {
+      const a = toks[i - 1], b = toks[i];
+      const need = (a.size + b.size) / 2 + 5;
+      if (b.px - a.px < need) {
+        const push = (need - (b.px - a.px)) / 2;
+        a.px -= push; b.px += push;
+        moved = true;
+      }
+    }
+    toks.forEach(t => { t.px = Math.min(Math.max(t.px, lo(t)), hi(t)); });
+    if (!moved) break;
+  }
+}
+
+// Date overlap: tokens whose circles would overlap at their true positions
+// combine into one. Distance is measured in pixels against the live axis, so
+// how many days a circle "takes up" always tracks the current zoom, panel
+// width, and gap compression. Merging moves a token to its count-weighted
+// mean day, which can create fresh overlaps — sweep until stable.
+function stfMerge(items, xOf, keyOf) {
+  const parts = new Map();
+  items.forEach(t => {
+    const k = keyOf(t);
+    if (!parts.has(k)) parts.set(k, []);
+    parts.get(k).push(t);
+  });
+  const out = [];
+  parts.forEach(part => {
+    let list = part;
+    for (let pass = 0; pass < 40; pass++) {
+      list.sort((a, b) => a.ax - b.ax);
+      let merged = false;
+      const kept = [];
+      for (const t of list) {
+        const p = kept[kept.length - 1];
+        if (p && t.ax - p.ax < (t.size + p.size) / 2) {
+          p.events = p.events.concat(t.events);
+          for (const c in t.cats) p.cats[c] = (p.cats[c] || 0) + t.cats[c];
+          p.day = (p.day * p.count + t.day * t.count) / (p.count + t.count);
+          p.count += t.count;
+          p.d0 = Math.min(p.d0, t.d0);
+          p.d1 = Math.max(p.d1, t.d1);
+          p.ax = xOf(p);
+          merged = true;
+        } else kept.push(t);
+      }
+      list = kept;
+      if (!merged) break;
+    }
+    out.push(...list);
+  });
+  return out;
+}
+
+function stfChMode() {
+  const s = document.getElementById('stf-axis');
+  return !!s && s.value === 'chapters';
+}
+function stfAxisChanged() {
+  const ch = stfChMode();
+  document.getElementById('stf-range-wrap').style.display = ch ? 'none' : '';
+  document.getElementById('stf-axis-note').style.display = ch ? '' : 'none';
+  stfRender();
+}
+// Equal-chapters axis: reading order, one fixed-width cell per clocked chapter.
+// An event's x is its day interpolated inside its chapter's time span.
+function stfCells() {
+  const chs = [...ST_CH].sort((a, b) => a.ord - b.ord);
+  const n = chs.length || 1;
+  const cellW = 100 / n;
+  const cells = {};
+  let maxDelta = 0;
+  chs.forEach((c, i) => {
+    const next = chs[i + 1];
+    const delta = next ? Math.max(0, next.day - c.day) : 0;
+    maxDelta = Math.max(maxDelta, delta);
+    cells[c.ord] = { ord: c.ord, day: c.day, i, delta,
+                     nextDay: next ? next.day : null };
+  });
+  const xEvent = (ord, day) => {
+    const c = cells[ord];
+    if (!c) return 50;
+    let frac = 0.5;
+    if (c.nextDay !== null && c.nextDay > c.day)
+      frac = Math.min(1, Math.max(0, (day - c.day) / (c.nextDay - c.day)));
+    else if (day < c.day) frac = 0;   // flashback inside a zero-span chapter
+    return cellW * (c.i + 0.08 + frac * 0.84);
+  };
+  const xCenter = ord => cells[ord] ? cellW * (cells[ord].i + 0.5) : 50;
+  return { chs, n, cells, cellW, maxDelta, xEvent, xCenter };
+}
+// Chapter-cell chrome shared by the flat and stacked views: cell boundaries,
+// time-density shading between yTop and the axis, elapsed-time labels up top,
+// Ch labels below.
+function stfDrawCells(plot, C, yTop, axisY) {
+  const pxPerCell = (plot.clientWidth || 800) * C.cellW / 100;
+  const step = Math.max(1, Math.ceil(38 / pxPerCell));
+  let lastPos = null;
+  C.chs.forEach((c, i) => {
+    const x = C.cellW * i;
+    const cell = C.cells[c.ord];
+    const g = document.createElement('div');
+    g.className = 'stf-grid';
+    g.style.left = x + '%';
+    plot.appendChild(g);
+    if (cell.delta && C.maxDelta) {
+      const sh = document.createElement('div');
+      sh.style.cssText = 'position:absolute;left:' + x + '%;width:' + C.cellW
+        + '%;top:' + yTop + 'px;height:' + (axisY - yTop) + 'px;'
+        + 'background:var(--stale);pointer-events:none;z-index:0;'
+        + 'opacity:' + (0.06 + 0.3 * Math.sqrt(cell.delta / C.maxDelta)).toFixed(3);
+      plot.appendChild(sh);
+    }
+    if (i % step !== 0) return;
+    // Top labels read in the chart's unit; elapsed time rides along when the
+    // cell is wide enough (the shading always carries it), and the raw day is
+    // one hover away.
+    const posTxt = tlFmt(c.day, STF_UNIT);
+    const l = document.createElement('span');
+    l.className = 'stf-daylabel';
+    if (posTxt === lastPos) return;      // no column of repeated "1.3y"
+    lastPos = posTxt;
+    l.textContent = (cell.delta && pxPerCell * step >= 95)
+      ? posTxt + ' · ' + stmFmtDay(cell.delta) : posTxt;
+    l.title = 'Ch ' + c.ord + ' present at day ' + Math.round(c.day)
+      + (cell.delta
+         ? ' · ' + stmFmtDay(cell.delta) + ' of story time passes across it'
+         : ' · no story time passes across it');
+    l.style.left = (x + C.cellW / 2) + '%';
+    l.style.transform = 'translateX(-50%)';
+    plot.appendChild(l);
+    const cl = document.createElement('span');
+    cl.className = 'stf-chlabel';
+    cl.style.left = (x + C.cellW / 2) + '%';
+    cl.style.top = axisY + 'px';
+    cl.textContent = 'Ch ' + c.ord;
+    plot.appendChild(cl);
+  });
+}
+
+function stfRender() {
+  const plot = document.getElementById('stf-plot');
+  const chMode = stfChMode();
+  const from = chMode ? -Infinity : parseFloat(document.getElementById('stf-from').value);
+  const to = chMode ? Infinity : parseFloat(document.getElementById('stf-to').value);
+  // One ruler for the whole chart, and it settles BEFORE anything draws or
+  // reports: the bar names the unit, and an empty range must not rename it.
+  const chAll = ST_CH.map(c => c.day);
+  const span = chMode
+    ? (chAll.length ? Math.max(...chAll) - Math.min(...chAll) : 1)
+    : (to - from);
+  if (isFinite(span) && span > 0) STF_UNIT = tlStep(span, 9).u;
+  stfBarState();
+  plot.innerHTML = '';
+  if (!chMode && (isNaN(from) || isNaN(to) || to <= from)) return;
+  const evs = ST_EV.filter(e => e.day >= from && e.day <= to)
+                   .sort((a, b) => a.day - b.day || a.ord - b.ord);
+  if (!evs.length) {
+    plot.style.height = '3rem';
+    plot.innerHTML = '<p class="muted" style="margin:0.75rem 0">No events in this range.</p>';
+    return;
+  }
+  const chIn = chMode ? [...ST_CH].sort((a, b) => a.ord - b.ord)
+                      : ST_CH.filter(c => c.day >= from && c.day <= to);
+  const C = chMode ? stfCells() : null;
+  if (!chMode) STF_SEGS = stfScale(from, to,
+    evs.map(e => e.day).concat(chIn.map(c => c.day)),
+    document.getElementById('stf-gaps').checked);
+  const X = stfX;
+  // One token per DAY: same-day events collapse into a pie whose slices show
+  // the category mix and whose size grows with the event count. Present days
+  // sit above the axis, flashback days below it.
+  const W = plot.clientWidth || 800;
+  const visible = evs.filter(e => !STF_HIDDEN.has(e.cat) && tlEntMatch(e.eids));
+  if (document.getElementById('stm-view').value === 'stacked') {
+    stkRender(plot, W, visible, chIn, C);
+    return;
+  }
+  const groups = new Map();
+  visible.forEach(e => {
+    // Equal-chapters mode keys by chapter too: the same story day can recur
+    // in different cells and must stay separate tokens.
+    const key = Math.round(e.day) + '|' + (chMode ? e.ord : '')
+      + (e.kind === 'flash' ? 'f' : 'p');
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(e);
+  });
+  // Uniform circles: a busy day shows its event count as a digit, not a
+  // bigger blob, so the eye compares positions instead of areas.
+  const DOT = 15;
+  let items = [...groups.values()].map(g => {
+    const cats = {};
+    g.forEach(e => { cats[e.cat] = (cats[e.cat] || 0) + 1; });
+    return {day: g[0].day, d0: g[0].day, d1: g[0].day, ord: g[0].ord,
+            flash: g[0].kind === 'flash',
+            events: g, count: g.length, cats, size: DOT,
+            chapter_id: g[0].chapter_id};
+  });
+  const xOf = it => (chMode ? C.xEvent(it.ord, it.day) : X(it.day)) * W / 100;
+  items.forEach(it => { it.ax = xOf(it); });
+  // Lanes come BEFORE anything that hides a day: two days whose circles would
+  // overlap are no longer a reason to merge them — one of them simply climbs.
+  stfAssignLanes(items.filter(it => !it.flash), STF_LANES_UP);
+  stfAssignLanes(items.filter(it => it.flash), STF_LANES_DN);
+  // Date overlap: what is STILL on top of something else after the climb, and
+  // only within its own lane. Sides never mix, and the chapter axis merges
+  // within a cell only.
+  if (document.getElementById('stf-merge').checked)
+    items = stfMerge(items, xOf,
+      t => (t.flash ? 'f' : 'p') + '|' + t.lane + '|' + (chMode ? t.ord : ''));
+  // Dodge layout, per lane: every token keeps an anchor at its true day on the
+  // axis, but circles that share a lane relax apart until none overlap, with a
+  // leader line from circle to anchor. In a lane with room this moves nothing,
+  // so x stays honest. All precomputed — everything stays clickable.
+  const up = items.filter(it => !it.flash), dn = items.filter(it => it.flash);
+  const upLanes = stfLanesUsed(up), dnLanes = stfLanesUsed(dn);
+  for (let L = 0; L < STF_LANES_UP; L++) stfDodge(up.filter(t => t.lane === L), W);
+  for (let L = 0; L < STF_LANES_DN; L++) stfDodge(dn.filter(t => t.lane === L), W);
+  // Height follows the lanes actually in use, so a sparse chart stays short.
+  const maxU = Math.max(12, ...up.map(t => t.size))
+             + Math.max(0, upLanes - 1) * STF_LANE_PITCH;
+  const maxD = (dn.length ? Math.max(...dn.map(t => t.size)) : 0)
+             + Math.max(0, dnLanes - 1) * STF_LANE_PITCH;
+  const top = 18, upGap = 14, dnGap = 26;
+  const axisY = top + maxU + upGap + 4;
+  const H = axisY + (maxD ? dnGap + maxD : 18) + 14;
+  plot.style.height = H + 'px';
+  const SVGNS = 'http://www.w3.org/2000/svg';
+  const lead = document.createElementNS(SVGNS, 'svg');
+  lead.setAttribute('viewBox', '0 0 ' + W + ' ' + H);
+  lead.setAttribute('preserveAspectRatio', 'none');
+  lead.style.cssText = 'position:absolute;left:0;top:0;width:100%;height:'
+                       + H + 'px;pointer-events:none;z-index:1';
+  plot.appendChild(lead);
+  if (chMode) {
+    stfDrawCells(plot, C, 16, axisY);
+  } else {
+  // Day ticks + gridlines, generated per segment so compressed views stay honest.
+  // Label thinning is width-aware: a label needs its real footprint, so narrow
+  // panes show fewer (never mashed) labels.
+  // Compact labels ("35y") need a fraction of the room "day 1825 · +5.0y" did.
+  const lblPct = 100 * 46 / W;
+  let lastDayLbl = -Infinity;
+  STF_SEGS.forEach(g => {
+    const target = Math.max(1, Math.round(g.w / 9));
+    // A segment sets its own density, but its step stays a whole number of
+    // the chart's unit — otherwise a compressed stretch labels 4w, 9w, 13w.
+    // Half a unit is allowed where the unit takes decimals (0.5d, 1d, 1.5d).
+    const st = tlStep(g.d1 - g.d0, target);
+    const mult = st.days / STF_UNIT.d;
+    const step = mult >= 1 ? Math.round(mult) * STF_UNIT.d
+      : (STF_UNIT.dec && mult >= 0.5 ? 0.5 * STF_UNIT.d : STF_UNIT.d);
+    for (let d = Math.ceil(g.d0 / step) * step; d <= g.d1; d += step) {
+      const x = X(d);
+      const gr = document.createElement('div');
+      gr.className = 'stf-grid';
+      gr.style.left = x + '%';
+      plot.appendChild(gr);
+      if (x - lastDayLbl < lblPct + 1 || x < lblPct / 2 || x > 99 - lblPct / 2) continue;
+      lastDayLbl = x;
+      const l = document.createElement('span');
+      l.className = 'stf-daylabel';
+      l.textContent = tlFmt(d, STF_UNIT);
+      l.title = 'day ' + Math.round(d);
+      l.style.left = x + '%';
+      plot.appendChild(l);
+    }
+  });
+  }
+  const axis = document.createElement('div');
+  axis.className = 'stf-axis';
+  axis.style.top = axisY + 'px';
+  plot.appendChild(axis);
+  if (!chMode) {
+  // Break markers where empty time is compressed out.
+  STF_SEGS.slice(0, -1).forEach((g, i) => {
+    const b = document.createElement('span');
+    b.className = 'stf-break';
+    b.textContent = '∕∕';
+    b.style.left = (g.p0 + g.w + (STF_SEGS[i + 1].p0 - g.p0 - g.w) / 2) + '%';
+    b.style.top = axisY + 'px';
+    b.title = stmFmtDay(STF_SEGS[i + 1].d0 - g.d1) + ' skipped — nothing '
+              + 'recorded between day ' + Math.round(g.d1)
+              + ' and day ' + Math.round(STF_SEGS[i + 1].d0);
+    plot.appendChild(b);
+  });
+  // Chapter ticks along the axis, labels thinned and kept clear of the edges.
+  let lastTick = -Infinity;
+  chIn.forEach(c => {
+    const x = X(c.day);
+    const t = document.createElement('div');
+    t.className = 'stf-chtick';
+    t.style.left = x + '%';
+    t.style.top = axisY + 'px';
+    t.title = 'Ch ' + c.ord + ' present · day ' + c.day;
+    plot.appendChild(t);
+    if (x - lastTick < 4 || x < 1.5 || x > 97.5) return;
+    lastTick = x;
+    const l = document.createElement('span');
+    l.className = 'stf-chlabel';
+    l.style.left = x + '%';
+    l.style.top = axisY + 'px';
+    l.textContent = 'Ch ' + c.ord;
+    plot.appendChild(l);
+  });
+  }
+  // ✦ first-appearance markers: each chapter's debuts, placed at the day that
+  // chapter's present sits on. Respects the Debuts type select and any picked
+  // names. Debut data is read from the chapter list markup below.
+  const debutsOn = document.getElementById('tlf-firsts')
+    && document.getElementById('tlf-firsts').checked;
+  const legendEl = document.getElementById('stf-debut-legend');
+  if (legendEl) legendEl.style.display = debutsOn ? '' : 'none';
+  if (debutsOn) {
+    const ftype = document.getElementById('tlf-ftype').value;
+    const entActive = TL_SEL.size > 0;
+    const debuts = {};
+    document.querySelectorAll('.tl-chapter[data-ord]').forEach(ch => {
+      const names = [...ch.querySelectorAll('.tl-firsts [data-eid]')]
+        .filter(p => (ftype === 'all' || p.dataset.type === ftype)
+                     && (!entActive || TL_SEL.has(+p.dataset.eid)))
+        .map(p => { const a = p.querySelector('a');
+                    return a ? a.textContent.trim() : ''; })
+        .filter(Boolean);
+      if (names.length)
+        debuts[+ch.dataset.ord] = {chid: +ch.dataset.chid, names};
+    });
+    chIn.forEach(c => {
+      const d = debuts[c.ord];
+      if (!d) return;
+      const el = document.createElement('a');
+      el.className = 'stf-debut';
+      el.textContent = '✦';
+      el.style.left = (C ? C.xCenter(c.ord) : X(c.day)) + '%';
+      el.style.top = axisY + 'px';
+      el.href = '/world/' + ST_WORLD + '/chapter/' + d.chid;
+      el.title = 'First appearance (Ch ' + c.ord + '): ' + d.names.join(', ');
+      plot.appendChild(el);
+    });
+  }
+  STF_ITEMS = items;
+  items.forEach((it, i) => {
+    const cy = it.flash
+      ? axisY + dnGap + it.size / 2 + it.lane * STF_LANE_PITCH
+      : axisY - upGap - it.size / 2 - it.lane * STF_LANE_PITCH;
+    // Leader line + anchor notch at the token's true day.
+    const ln = document.createElementNS(SVGNS, 'line');
+    ln.setAttribute('x1', it.px);
+    ln.setAttribute('y1', it.flash ? cy - it.size / 2 : cy + it.size / 2);
+    ln.setAttribute('x2', it.ax);
+    ln.setAttribute('y2', axisY);
+    ln.setAttribute('data-i', i);
+    ln.style.cssText = 'stroke:var(--ink-soft);stroke-width:1;opacity:0.45';
+    lead.appendChild(ln);
+    const anc = document.createElementNS(SVGNS, 'circle');
+    anc.setAttribute('cx', it.ax);
+    anc.setAttribute('cy', axisY);
+    anc.setAttribute('r', 2);
+    anc.style.fill = 'var(--ink-soft)';
+    lead.appendChild(anc);
+    // A merged token covers a stretch of days: mark that span on the axis.
+    // (No data-i — the hover highlighter must keep matching the leader line.)
+    if (Math.round(it.d1) > Math.round(it.d0)) {
+      const sp = document.createElementNS(SVGNS, 'line');
+      sp.setAttribute('x1', (chMode ? C.xEvent(it.ord, it.d0) : X(it.d0)) * W / 100);
+      sp.setAttribute('y1', axisY);
+      sp.setAttribute('x2', (chMode ? C.xEvent(it.ord, it.d1) : X(it.d1)) * W / 100);
+      sp.setAttribute('y2', axisY);
+      sp.style.cssText = 'stroke:var(--accent);stroke-width:4;opacity:0.45';
+      lead.appendChild(sp);
+    }
+    const dot = document.createElement('a');
+    dot.className = 'stf-dot' + (it.flash ? ' flash' : '');
+    dot.dataset.i = i;
+    // Category mix as a conic-gradient pie, in fixed category order.
+    const order = Object.keys(STF_CAT_LABELS).filter(c => it.cats[c]);
+    if (order.length === 1) {
+      dot.style.background = STF_CAT_COLORS[order[0]];
+    } else {
+      let acc = 0;
+      const stops = order.map(c => {
+        const a0 = acc;
+        acc += 360 * it.cats[c] / it.count;
+        return STF_CAT_COLORS[c] + ' ' + a0.toFixed(1) + 'deg '
+               + acc.toFixed(1) + 'deg';
+      });
+      dot.style.background = 'conic-gradient(' + stops.join(', ') + ')';
+    }
+    dot.style.width = dot.style.height = it.size + 'px';
+    dot.style.left = it.px + 'px';
+    dot.style.top = cy + 'px';
+    dot.href = '/world/' + ST_WORLD + '/chapter/' + it.chapter_id;
+    if (it.count > 1) {
+      const n = document.createElement('span');
+      n.className = 'stf-count';
+      n.textContent = it.count;
+      dot.appendChild(n);
+    }
+    plot.appendChild(dot);
+  });
+}
+// ---- Stacked view: the same axis, but one lane per event category. ----
+// C is the equal-chapters cell mapping, or null on the story-time axis.
+function stkRender(plot, W, visible, chIn, C) {
+  const X = stfX;
+  const cats = Object.keys(STF_CAT_LABELS).filter(c => visible.some(e => e.cat === c));
+  if (!cats.length) {
+    plot.style.height = '3rem';
+    plot.innerHTML = '<p class="muted" style="margin:0.75rem 0">Nothing to show — '
+      + 'every category is hidden or filtered out.</p>';
+    return;
+  }
+  const laneH = 28, top = 18;
+  const axisY = top + cats.length * laneH + 8;
+  const H = axisY + 26;
+  plot.style.height = H + 'px';
+  const SVGNS = 'http://www.w3.org/2000/svg';
+  const lead = document.createElementNS(SVGNS, 'svg');
+  lead.setAttribute('viewBox', '0 0 ' + W + ' ' + H);
+  lead.setAttribute('preserveAspectRatio', 'none');
+  lead.style.cssText = 'position:absolute;left:0;top:0;width:100%;height:'
+                       + H + 'px;pointer-events:none;z-index:1';
+  plot.appendChild(lead);
+  if (C) {
+    stfDrawCells(plot, C, top, axisY);
+  } else {
+  // Day gridlines + labels, per segment (same rules as the flat view).
+  // Compact labels ("35y") need a fraction of the room "day 1825 · +5.0y" did.
+  const lblPct = 100 * 46 / W;
+  let lastDayLbl = -Infinity;
+  STF_SEGS.forEach(g => {
+    const target = Math.max(1, Math.round(g.w / 9));
+    // A segment sets its own density, but its step stays a whole number of
+    // the chart's unit — otherwise a compressed stretch labels 4w, 9w, 13w.
+    // Half a unit is allowed where the unit takes decimals (0.5d, 1d, 1.5d).
+    const st = tlStep(g.d1 - g.d0, target);
+    const mult = st.days / STF_UNIT.d;
+    const step = mult >= 1 ? Math.round(mult) * STF_UNIT.d
+      : (STF_UNIT.dec && mult >= 0.5 ? 0.5 * STF_UNIT.d : STF_UNIT.d);
+    for (let d = Math.ceil(g.d0 / step) * step; d <= g.d1; d += step) {
+      const x = X(d);
+      const gr = document.createElement('div');
+      gr.className = 'stf-grid';
+      gr.style.left = x + '%';
+      plot.appendChild(gr);
+      if (x - lastDayLbl < lblPct + 1 || x < lblPct / 2 || x > 99 - lblPct / 2) continue;
+      lastDayLbl = x;
+      const l = document.createElement('span');
+      l.className = 'stf-daylabel';
+      l.textContent = tlFmt(d, STF_UNIT);
+      l.title = 'day ' + Math.round(d);
+      l.style.left = x + '%';
+      plot.appendChild(l);
+    }
+  });
+  }
+  // Lane stripes and labels.
+  cats.forEach((c, i) => {
+    const y0 = top + i * laneH;
+    if (i % 2 === 1) {
+      const s = document.createElement('div');
+      s.style.cssText = 'position:absolute;left:0;right:0;top:' + y0 + 'px;height:'
+        + laneH + 'px;background:var(--code-bg);opacity:0.45;pointer-events:none';
+      plot.appendChild(s);
+    }
+    const lb = document.createElement('span');
+    lb.className = 'stk-lane-label evc-' + c;
+    lb.innerHTML = '<span class="evc-dot"></span>' + STF_CAT_LABELS[c];
+    lb.style.top = (y0 + laneH / 2) + 'px';
+    plot.appendChild(lb);
+  });
+  // Axis, compression breaks, chapter ticks, debut markers.
+  const axis = document.createElement('div');
+  axis.className = 'stf-axis';
+  axis.style.top = axisY + 'px';
+  plot.appendChild(axis);
+  if (!C) {
+  STF_SEGS.slice(0, -1).forEach((g, i) => {
+    const b = document.createElement('span');
+    b.className = 'stf-break';
+    b.textContent = '∕∕';
+    b.style.left = (g.p0 + g.w + (STF_SEGS[i + 1].p0 - g.p0 - g.w) / 2) + '%';
+    b.style.top = axisY + 'px';
+    b.title = stmFmtDay(STF_SEGS[i + 1].d0 - g.d1) + ' skipped — nothing '
+              + 'recorded between day ' + Math.round(g.d1)
+              + ' and day ' + Math.round(STF_SEGS[i + 1].d0);
+    plot.appendChild(b);
+  });
+  let lastTick = -Infinity;
+  chIn.forEach(c => {
+    const x = X(c.day);
+    const t = document.createElement('div');
+    t.className = 'stf-chtick';
+    t.style.left = x + '%';
+    t.style.top = axisY + 'px';
+    t.title = 'Ch ' + c.ord + ' present · day ' + c.day;
+    plot.appendChild(t);
+    if (x - lastTick < 4 || x < 1.5 || x > 97.5) return;
+    lastTick = x;
+    const l = document.createElement('span');
+    l.className = 'stf-chlabel';
+    l.style.left = x + '%';
+    l.style.top = axisY + 'px';
+    l.textContent = 'Ch ' + c.ord;
+    plot.appendChild(l);
+  });
+  }
+  const debutsOn = document.getElementById('tlf-firsts')
+    && document.getElementById('tlf-firsts').checked;
+  const legendEl = document.getElementById('stf-debut-legend');
+  if (legendEl) legendEl.style.display = debutsOn ? '' : 'none';
+  if (debutsOn) {
+    const ftype = document.getElementById('tlf-ftype').value;
+    const entActive = TL_SEL.size > 0;
+    const debuts = {};
+    document.querySelectorAll('.tl-chapter[data-ord]').forEach(ch => {
+      const names = [...ch.querySelectorAll('.tl-firsts [data-eid]')]
+        .filter(p => (ftype === 'all' || p.dataset.type === ftype)
+                     && (!entActive || TL_SEL.has(+p.dataset.eid)))
+        .map(p => { const a = p.querySelector('a');
+                    return a ? a.textContent.trim() : ''; })
+        .filter(Boolean);
+      if (names.length)
+        debuts[+ch.dataset.ord] = {chid: +ch.dataset.chid, names};
+    });
+    chIn.forEach(c => {
+      const d = debuts[c.ord];
+      if (!d) return;
+      const el = document.createElement('a');
+      el.className = 'stf-debut';
+      el.textContent = '✦';
+      el.style.left = (C ? C.xCenter(c.ord) : X(c.day)) + '%';
+      el.style.top = axisY + 'px';
+      el.href = '/world/' + ST_WORLD + '/chapter/' + d.chid;
+      el.title = 'First appearance (Ch ' + c.ord + '): ' + d.names.join(', ');
+      plot.appendChild(el);
+    });
+  }
+  // Tokens: one per day × category; flashbacks keep their dashed ring.
+  const groups = new Map();
+  visible.forEach(e => {
+    const key = Math.round(e.day) + '|' + e.cat + '|' + (C ? e.ord : '')
+      + (e.kind === 'flash' ? 'f' : 'p');
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(e);
+  });
+  let items = [...groups.values()].map(g => ({
+    day: g[0].day, d0: g[0].day, d1: g[0].day, ord: g[0].ord, cat: g[0].cat,
+    flash: g[0].kind === 'flash', events: g,
+    count: g.length, cats: {[g[0].cat]: g.length}, size: 13,
+    chapter_id: g[0].chapter_id,
+  }));
+  const xOf = it => (C ? C.xEvent(it.ord, it.day) : X(it.day)) * W / 100;
+  items.forEach(it => { it.ax = xOf(it); });
+  // Date overlap, per lane: same category and side only (and same chapter
+  // cell on the chapter axis).
+  if (document.getElementById('stf-merge').checked)
+    items = stfMerge(items, xOf,
+      t => t.cat + '|' + (t.flash ? 'f' : 'p') + '|' + (C ? t.ord : ''));
+  STF_ITEMS = items;
+  // Buffer: dots never slide under the lane labels — they queue up to the
+  // right of the widest label, with leader lines back to their true day.
+  const labelW = Math.max(0, ...[...plot.querySelectorAll('.stk-lane-label')]
+    .map(l => l.offsetWidth)) + 12;
+  cats.forEach((c, li) => {
+    const mid = top + li * laneH + laneH / 2;
+    const toks = items.filter(it => it.cat === c);
+    stfDodge(toks, W, labelW);
+    toks.forEach(it => {
+      const i = items.indexOf(it);
+      if (Math.abs(it.px - it.ax) > 3) {
+        const ln = document.createElementNS(SVGNS, 'line');
+        ln.setAttribute('x1', it.px);
+        ln.setAttribute('y1', mid);
+        ln.setAttribute('x2', it.ax);
+        ln.setAttribute('y2', mid);
+        ln.setAttribute('data-i', i);
+        ln.style.cssText = 'stroke:var(--ink-soft);stroke-width:1;opacity:0.45';
+        lead.appendChild(ln);
+        const anc = document.createElementNS(SVGNS, 'circle');
+        anc.setAttribute('cx', it.ax);
+        anc.setAttribute('cy', mid);
+        anc.setAttribute('r', 1.5);
+        anc.style.fill = 'var(--ink-soft)';
+        lead.appendChild(anc);
+      }
+      const dot = document.createElement('a');
+      dot.className = 'stf-dot' + (it.flash ? ' flash' : '');
+      dot.dataset.i = i;
+      dot.style.background = STF_CAT_COLORS[c];
+      dot.style.width = dot.style.height = it.size + 'px';
+      dot.style.left = it.px + 'px';
+      dot.style.top = mid + 'px';
+      dot.href = '/world/' + ST_WORLD + '/chapter/' + it.chapter_id;
+      if (it.count > 1) {
+        const n = document.createElement('span');
+        n.className = 'stf-count';
+        n.textContent = it.count;
+        dot.appendChild(n);
+      }
+      plot.appendChild(dot);
+    });
+  });
+}
+
+// Hover card: the details live here, not in cramped permanent labels.
+// (Category state and colors are shared with the filter bar's script above.)
+let STF_ITEMS = [];
+(() => {
+  const plot = document.getElementById('stf-plot');
+  const panel = document.getElementById('stf-panel');
+  const card = document.getElementById('stf-card');
+  const esc = s => { const d = document.createElement('div');
+                     d.textContent = s || ''; return d.innerHTML; };
+  plot.addEventListener('mouseover', ev => {
+    if (!ev.target.classList || !ev.target.classList.contains('stf-dot')) return;
+    const it = STF_ITEMS[+ev.target.dataset.i];
+    if (!it) return;
+    const chs = [...new Set(it.events.map(e => e.ord))];
+    const shown = it.events.slice(0, 8);
+    // Merged tokens (Date overlap) cover a span of days, not a single day.
+    const d0 = it.d0 !== undefined ? it.d0 : it.day;
+    const d1 = it.d1 !== undefined ? it.d1 : it.day;
+    const dayHead = Math.round(d0) !== Math.round(d1)
+      ? stmFmtDay(d0) + ' → ' + stmFmtDay(d1)
+        + ' · days ' + Math.round(d0) + '–' + Math.round(d1)
+      : (Math.round(it.day) === 0 ? 'day 0'
+         : stmFmtDay(it.day) + ' · day ' + Math.round(it.day));
+    card.innerHTML =
+      '<div class="c-head">' + dayHead + ' · ' + it.count
+      + ' event' + (it.count > 1 ? 's' : '')
+      + ' · Ch ' + chs.join(', ') + '</div>'
+      + shown.map(e =>
+          '<div style="margin-top:0.3rem"><span class="evc-dot evc-' + e.cat + '"></span>'
+          + esc(e.desc.length > 130 ? e.desc.slice(0, 130) + '…' : e.desc)
+          + (e.date ? ' <span class="c-meta" style="margin:0">“' + esc(e.date) + '”</span>' : '')
+          + '</div>').join('')
+      + (it.count > 8 ? '<div class="c-meta">+' + (it.count - 8) + ' more</div>' : '')
+      + '<div class="c-meta">' + (it.flash ? 'flashback · ' : '')
+      + 'click to open Ch ' + chs[0] + '</div>';
+    const ln = plot.querySelector('svg line[data-i="' + ev.target.dataset.i + '"]');
+    if (ln) ln.style.cssText = 'stroke:var(--accent-ink);stroke-width:2;opacity:1';
+    const pr = panel.getBoundingClientRect();
+    const dr = ev.target.getBoundingClientRect();
+    card.style.display = 'block';
+    card.style.left = Math.max(4, Math.min(dr.left - pr.left + 14,
+                                           pr.width - card.offsetWidth - 8)) + 'px';
+    card.style.top = (dr.top - pr.top + 16) + 'px';
+  });
+  plot.addEventListener('mouseout', ev => {
+    if (!ev.target.classList || !ev.target.classList.contains('stf-dot')) return;
+    card.style.display = 'none';
+    const ln = plot.querySelector('svg line[data-i="' + ev.target.dataset.i + '"]');
+    if (ln) ln.style.cssText = 'stroke:var(--ink-soft);stroke-width:1;opacity:0.45';
+  });
+  // Touch: first tap on a day shows its card, second tap opens the chapter.
+  if (matchMedia('(pointer: coarse)').matches) {
+    let lastDot = null;
+    plot.addEventListener('click', ev => {
+      const dot = ev.target.closest('.stf-dot');
+      if (!dot) { lastDot = null; return; }
+      if (lastDot !== dot) {
+        ev.preventDefault();
+        lastDot = dot;
+        dot.dispatchEvent(new MouseEvent('mouseover', {bubbles: true}));
+      }
+    });
+  }
+})();
+// Brush zoom: drag a range on the bar to zoom into it; double-click = fit story.
+(() => {
+  const plot = document.getElementById('stf-plot');
+  let brush = null;
+  plot.addEventListener('mousedown', e => {
+    if (stfChMode()) return;   // day-range zoom has no meaning on the chapter axis
+    if (e.target.closest('a') || e.button !== 0) return;
+    const r = plot.getBoundingClientRect();
+    brush = {x0: e.clientX - r.left, rect: r, el: document.createElement('div')};
+    brush.el.className = 'stf-brush';
+    plot.appendChild(brush.el);
+    e.preventDefault();
+  });
+  addEventListener('mousemove', e => {
+    if (!brush) return;
+    const x = Math.max(0, Math.min(e.clientX - brush.rect.left, brush.rect.width));
+    brush.el.style.left = Math.min(brush.x0, x) + 'px';
+    brush.el.style.width = Math.abs(x - brush.x0) + 'px';
+  });
+  addEventListener('mouseup', e => {
+    if (!brush) return;
+    const x1 = Math.max(0, Math.min(e.clientX - brush.rect.left, brush.rect.width));
+    const w = brush.rect.width;
+    if (Math.abs(x1 - brush.x0) > 8) {
+      const a = stfInvX(100 * Math.min(brush.x0, x1) / w);
+      const b = stfInvX(100 * Math.max(brush.x0, x1) / w);
+      document.getElementById('stf-from').value = Math.floor(a);
+      document.getElementById('stf-to').value = Math.ceil(b);
+      stfRender();
+    } else {
+      brush.el.remove();
+    }
+    brush = null;
+  });
+  plot.addEventListener('dblclick', () => { if (!stfChMode()) stfFit(); });
+})();
+function stfBarState() {
+  // A closed bar that says nothing is the reason these controls went unfound:
+  // the state line reports the axis, the range and every filter in force.
+  const el = document.getElementById('stf-state');
+  if (!el) return;
+  const view = document.getElementById('stm-view').value;
+  const bits = [];
+  if (view === 'rows') {
+    const sc = document.getElementById('stm-scale');
+    const fo = document.getElementById('stm-focus');
+    bits.push('one row per chapter', 'axis in ' + TL_UNIT_WORDS[STM_UNIT.k]);
+    if (sc) bits.push(sc.value === 'sqrt' ? 'compressed axis' : 'linear axis');
+    if (fo && fo.value === 'forward') bits.push('flashbacks hidden');
+  } else if (stfChMode()) {
+    bits.push('equal chapters', 'whole story');
+  } else {
+    bits.push('story time', 'axis in ' + TL_UNIT_WORDS[STF_UNIT.k]);
+    const a = parseFloat(document.getElementById('stf-from').value);
+    const b = parseFloat(document.getElementById('stf-to').value);
+    // "day -1 – 3022" reads as one dash too many; spell the span out.
+    if (!isNaN(a) && !isNaN(b)) bits.push('days ' + Math.round(a) + ' to ' + Math.round(b));
+    bits.push(document.getElementById('stf-gaps').checked ? 'gaps skipped' : 'gaps to scale');
+  }
+  if (view !== 'rows' && document.getElementById('stf-merge').checked)
+    bits.push('overlaps merged');
+  if (STF_HIDDEN.size)
+    bits.push(STF_HIDDEN.size + (STF_HIDDEN.size === 1 ? ' category' : ' categories') + ' hidden');
+  if (TL_SEL.size) bits.push('only ' + [...TL_SEL.values()].join(', '));
+  const fi = document.getElementById('tlf-firsts');
+  const ft = document.getElementById('tlf-ftype');
+  if (fi && fi.checked)
+    bits.push('debuts marked (' + ft.options[ft.selectedIndex].text + ')');
+  el.textContent = bits.join('  ·  ');
+}
+function stView() {
+  const v = document.getElementById('stm-view').value;
+  const flatFamily = v !== 'rows';
+  document.getElementById('stf-panel').style.display = flatFamily ? '' : 'none';
+  document.getElementById('stf-controls').style.display = flatFamily ? '' : 'none';
+  document.getElementById('stf-caption-flat').style.display = v === 'flat' ? '' : 'none';
+  document.getElementById('stf-caption-stacked').style.display = v === 'stacked' ? '' : 'none';
+  const wrap = document.getElementById('stm-rows-wrap');
+  if (wrap) wrap.style.display = v === 'rows' ? '' : 'none';
+  const rc = document.getElementById('stm-rows-controls');
+  if (rc) rc.style.display = v === 'rows' ? '' : 'none';
+  if (flatFamily) stfRender(); else stfBarState();
+}
+addEventListener('resize', () => {
+  if (document.getElementById('stm-view').value !== 'rows') stfRender();
+});
+stfFit();
+</script>
+{% else %}
+<p class="muted" style="padding:0.9rem 1rem">Nothing is placed in time yet — build
+the timeline from the <strong>Timeline Event Editor</strong> below, or set days by
+hand, and events chart themselves onto the in-world axis.</p>
+{% endif %}
+
+{# What made the chart above is the chart's footer: the time base (day 0), the
+   build, and every by-hand correction to a day, in one bar. #}
+<details class="tl-bar edit-ui" id="clock-tools">
+<summary>
+  <span class="bar-caret">▸</span>
+  <span class="bar-name">Timeline Event Editor</span>
+  <span class="bar-state">
+    {%- if n_chapters %}{{ n_chapters - unclocked }} of {{ n_chapters }} chapters clocked
+      {%- if unclocked %} · <span style="color:var(--stale)">{{ unclocked }} still unclocked</span>{% endif %}
+    {%- else %}no reading order — events sit on days their own text declares{% endif %}
+    {%- if st_pinned %} · {{ st_pinned }} pinned{% endif %}
+    {%- if undated %} · {{ undated }} declared date{{ 's' if undated != 1 }} not placed{% endif %}
+  </span>
+  <span class="bar-hint">build · edit days · reshape</span>
+</summary>
+<div class="bar-body">
+{% if story_bases %}
+<h3 style="margin:0.7rem 0 0.2rem">Time base</h3>
+<p class="muted" style="margin:0 0 0.4rem; font-size:0.82rem">Day 0 — the chapter a
+story's relative markers ("three months earlier") count back from.</p>
+<div class="row" style="gap:0.75rem; font-size:0.82rem">
+  {% for s in story_bases %}
+  <form method="post" action="/world/{{ world.id }}/story/{{ s.id }}/time_base"
+        class="inline row" style="gap:0.4rem"
+        title="Relative markers ('N months earlier') count back from this chapter's present">
+    <label class="muted" style="font-size:0.82rem">{{ s.name }} · time base</label>
+    <select name="chapter_id" style="max-width:20rem; font-size:0.85rem">
+      <option value="">— first chapter —</option>
+      {% for c in s.chapters %}
+      <option value="{{ c.id }}"
+        {{ 'selected' if s.base and s.base.explicit and s.base.chapter_id == c.id }}>
+        Ch {{ c.ordinal }}{% if c.title %} · {{ c.title }}{% endif %}</option>
+      {% endfor %}
+    </select>
+    <button class="quiet">Set</button>
+  </form>
+  {% endfor %}
+
+</div>
+{% endif %}
+
+<h3 style="margin:0.7rem 0 0.2rem">Build</h3>
+<form method="post" action="/world/{{ world.id }}/date_events" class="row"
+      data-run-modal="Building the timeline"
+      onsubmit="return confirm(this.reclock.checked
+        ? 'Wipe the timeline for this world and re-judge it from scratch? Author-pinned chapters and events are KEPT and act as anchors; only the LLM\'s judgments are re-made. One budgeted LLM call per chapter.'
+        : 'Build the timeline? Chapters are walked in reading order, one budgeted LLM call each, assuming time always moves forward; explicit flashbacks get their own dates.')">
+  <span class="muted">Walk the {{ unclocked }} un-clocked chapter(s) with an LLM:</span>
+  {{ model_select('model', model_options.utility_default) }}
+  <label><input type="checkbox" name="override" value="true"> override cap</label>
+  <label title="Wipe this world's existing timeline first and re-judge every chapter — use after moving the time base">
+    <input type="checkbox" name="reclock" value="true"> re-clock everything</label>
+  <button class="quiet">Build the timeline</button>
+</form>
+<form method="post" action="/world/{{ world.id }}/storytime/from_dates"
+      class="row" style="margin-top:0.4rem">
+  <span class="muted">Or place events straight from days their own text
+    declares ("Day 42") — mechanical, no LLM, and no chapters needed:</span>
+  <button class="quiet">Use declared dates{% if undated %} ({{ undated }}){% endif %}</button>
+</form>
+
+<h3 style="margin:0.9rem 0 0.2rem">Reshape</h3>
+<p class="muted" style="margin:0 0 0.3rem; font-size:0.82rem">Whole-range surgery
+for when the story's shape changes, not one date. Everything touched becomes
+pinned, so a re-clock keeps it.</p>
+<form method="post" action="/world/{{ world.id }}/storytime/bulk" class="row"
+      style="gap:0.4rem; flex-wrap:wrap"
+      onsubmit="return confirm('Apply this to every clocked chapter and event in range? Values become author-pinned.')">
+  <select name="op" onchange="stBulkHint(this)">
+    <option value="shift">shift by</option>
+    <option value="anchor">make day 0</option>
+    <option value="scale">scale gaps ×</option>
+  </select>
+  <input type="number" name="amount" step="any" required style="width:6rem"
+         placeholder="days" title="Shift: ± days · Make day 0: the day to rebase on · Scale: a multiplier (2 = twice the gaps)">
+  <span class="row" id="st-bulk-range" style="gap:0.4rem">
+    <label class="muted" style="font-size:0.82rem">from day</label>
+    <input type="number" name="start" step="any" style="width:5.5rem" placeholder="any">
+    <label class="muted" style="font-size:0.82rem">to</label>
+    <input type="number" name="end" step="any" style="width:5.5rem" placeholder="any">
+  </span>
+  <button class="quiet">Apply</button>
+</form>
+
+{% if st_edit %}
+<h3 style="margin:0.9rem 0 0.2rem">Chapter presents</h3>
+<p class="muted" style="margin:0 0 0.3rem; font-size:0.82rem">The day each chapter
+happens on. Saving pins the value — the LLM will not overwrite a pinned day.</p>
+<div style="max-height:20rem; overflow-y:auto; border:1px solid var(--line);
+     border-radius:8px; padding:0.4rem 0.7rem">
+  {% for ch in st_edit %}
+  <form method="post" action="/world/{{ world.id }}/storytime/chapter/{{ ch.chapter_id }}"
+        class="st-edit-row">
+    <span style="flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap">
+      Ch {{ ch.ord }}{% if ch.title %} · {{ ch.title }}{% endif %}</span>
+    {% if ch.pinned %}<span class="st-pin" title="author-pinned">✎</span>{% endif %}
+    <input type="number" name="day" step="any" value="{{ ch.day if ch.day is not none }}"
+           placeholder="unclocked">
+    <button class="quiet" name="action" value="set">Save</button>
+    {% if ch.day is not none %}
+    <button class="quiet" name="action" value="clear"
+            title="Clear the day and unpin it">✕</button>
+    {% endif %}
+  </form>
+  {% endfor %}
+</div>
+{% endif %}
+
+{% if st_flat %}
+<h3 style="margin:0.9rem 0 0.2rem">Event days</h3>
+<p class="muted" style="margin:0 0 0.3rem; font-size:0.82rem">Flashbacks, markers,
+and anything a note dates on its own.</p>
+<div style="max-height:20rem; overflow-y:auto; border:1px solid var(--line);
+     border-radius:8px; padding:0.4rem 0.7rem">
+  {% for e in st_flat %}{% if e.kind != 'present' %}
+  <form method="post" action="/world/{{ world.id }}/storytime/event/{{ e.id }}"
+        class="st-edit-row">
+    <span style="flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap"
+          title="{{ e.desc }}">{% if e.ord %}Ch {{ e.ord }} · {% endif %}{{ e.desc }}</span>
+    {% if e.date %}<span class="pill" style="font-size:0.7rem">{{ e.date }}</span>{% endif %}
+    {% if e.pinned %}<span class="st-pin" title="author-pinned">✎</span>{% endif %}
+    <input type="number" name="day" step="any" value="{{ e.day }}">
+    <button class="quiet" name="action" value="set">Save</button>
+    <button class="quiet" name="action" value="clear" title="Clear the day and unpin it">✕</button>
+  </form>
+  {% endif %}{% endfor %}
+</div>
+{% endif %}
+</div>
+</details>
+</div>
+</section>
+{% endif %}
+
+{% if life.rows %}
+<section class="tl-sec" data-sec="lifelines" data-label="Cast lifelines">
+<h2 id="lifelines" style="border:none; padding-top:0">Cast lifelines</h2>
+<p class="muted" style="margin:0.25rem 0 0.4rem">One row per entity in order of
+first appearance; each cell is a chapter, darker = more mentions. Hover a cell for
+the chapter, click a name for the article.</p>
+{% set life_cats = [] %}
+{% for t, label in type_labels.items() %}
+{% if life_types.get(t) %}
+{% if life_cats.append({'key': t, 'label': label | lower, 'n': life_types[t]}) %}{% endif %}
+{% endif %}
+{% endfor %}
+<div class="row" style="margin-bottom:0.5rem; align-items:center">
+  {{ filter_bar('#life-list', placeholder='Filter by name…',
+                item='.life-row', cats=life_cats) }}
+  <label class="muted" style="margin-left:auto; font-size:0.85rem">at least
+    <select id="life-min" onchange="lifeMinChanged()">
+      {% for m in [5, 10, 20, 50, 100] %}
+      <option value="{{ m }}" {{ 'selected' if m == life_min }}>{{ m }} mentions</option>
+      {% endfor %}
+    </select></label>
+</div>
+<div id="life-list">
+{{ lifeline_chart(world, life) }}
+</div>
+<p class="muted" style="font-size:0.85rem">Cell darkness is scaled to the busiest
+visible cell, square-rooted so quiet appearances stay visible.</p>
+<p class="muted" id="life-empty" hidden style="font-size:0.85rem">Nobody clears
+that many mentions with these filters.</p>
+<script>
+// Item (w2): the mention threshold works on what the page already holds.
+// The shared bar applies name + type; this listener applies the minimum on
+// top, then RE-SHADES — cell opacity is normalized to the busiest visible
+// cell, which moves with the visible set.
+function lifeMinChanged() {
+  const bar = document.querySelector('.fbar[data-target="#life-list"]');
+  if (bar) wmFbarApply(bar);
+  const m = document.getElementById('life-min').value;
+  // The deep link keeps working: the URL tracks the chosen threshold.
+  try { history.replaceState(null, '',
+    '?life_min=' + m + '#lifelines'); } catch (e) { /* sandboxed */ }
+}
+document.getElementById('life-list').addEventListener('wmfilter', () => {
+  const min = +document.getElementById('life-min').value;
+  let any = false, gmax = 1;
+  const rows = [...document.querySelectorAll('#life-list .life-row')];
+  rows.forEach(r => {
+    if (!r.hidden && +r.dataset.mentions < min) r.hidden = true;
+    if (!r.hidden) {
+      any = true;
+      r.querySelectorAll('rect[data-n]').forEach(c => {
+        gmax = Math.max(gmax, +c.dataset.n); });
+    }
+  });
+  rows.forEach(r => {
+    if (r.hidden) return;
+    r.querySelectorAll('rect[data-n]').forEach(c =>
+      c.setAttribute('opacity',
+        (0.18 + 0.82 * Math.sqrt(+c.dataset.n / gmax)).toFixed(2)));
+  });
+  document.getElementById('life-empty').hidden = any;
+});
+</script>
+</section>
+{% endif %}
+
+<section class="tl-sec" data-sec="chapterlist" data-label="Chapter-by-chapter">
+<h2 id="chapterlist" style="border:none">Chapter-by-chapter</h2>
+<div style="border-left:2px solid var(--line); padding-left:1.25rem">
+{% for r in rows %}
+<div class="tl-chapter" data-ord="{{ r.ordinal }}" data-chid="{{ r.id }}"
+     style="margin-bottom:1.4rem; position:relative">
+  <span style="position:absolute; left:-1.65rem; top:0.35rem; width:0.7rem; height:0.7rem;
+        border-radius:50%; background:var(--accent)"></span>
+  <h2 style="margin:0 0 0.25rem; border:none; padding:0">
+    <a href="/world/{{ world.id }}/chapter/{{ r.id }}">Ch {{ r.ordinal }}{% if r.title %} · {{ r.title }}{% endif %}</a>
+    <small class="muted" style="font-family:'Source Sans 3',sans-serif; font-weight:400; font-size:0.8rem">
+      {{ r.work_title }}{% if r.story_name != 'Main' %} · {{ r.story_name }}{% endif %}</small>
+  </h2>
+  {% if r.firsts %}
+  <div class="tl-firsts">
+    <span class="muted" style="font-size:0.8rem">first appearance:</span>
+    {% for f in r.firsts %}
+    <span class="pill" data-type="{{ f.type }}" data-eid="{{ f.id }}"
+          title="first mentioned in this chapter"><a
+      href="/world/{{ world.id }}/entity/{{ f.id }}">{{ f.name }}</a>
+      <small class="muted">{{ f.type }}</small></span>
+    {% endfor %}
+  </div>
+  {% endif %}
+  {% if r.events %}
+  <ul style="margin:0.25rem 0">
+    {% for ev in r.events %}
+    <li class="tl-ev evc-{{ ev.cat }}" data-cat="{{ ev.cat }}"
+        data-eids="{{ ev.eids | join(' ') }}"><span class="evc-dot"
+        title="{{ ev.cat }}"></span>{{ ev.html | safe }}{% if ev.date %} <span class="pill" title="in-world date">{{ ev.date }}</span>{% endif %}</li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+  {% for p in r.planted %}
+  <div class="tl-th" style="margin:0.2rem 0" data-eids="{{ p.eids | join(' ') }}"><span class="pill warn">thread planted</span> {{ p.html | safe }}</div>
+  {% endfor %}
+  {% for p in r.resolved %}
+  <div class="tl-th" style="margin:0.2rem 0" data-eids="{{ p.eids | join(' ') }}"><span class="pill ok">thread paid off</span> {{ p.html | safe }}</div>
+  {% endfor %}
+</div>
+{% endfor %}
+</div>
+</section>
+
+<script>
+// Section order and the chrono view are per-machine preferences, so they live
+// in localStorage rather than the database — and reader mode never enters
+// arrange mode at all.
+const TL_ORDER_KEY = 'wm-timeline-order-{{ world.id }}';
+const TL_VIEW_KEY = 'wm-timeline-view-{{ world.id }}';
+
+function tlSections() {
+  return [...document.querySelectorAll('.tl-sec')];
+}
+function tlSaveOrder() {
+  try {
+    localStorage.setItem(TL_ORDER_KEY,
+      JSON.stringify(tlSections().map(s => s.dataset.sec)));
+  } catch (e) { /* private window: the order just won't persist */ }
+}
+function tlApplyOrder() {
+  let want = null;
+  try { want = JSON.parse(localStorage.getItem(TL_ORDER_KEY) || 'null'); }
+  catch (e) { want = null; }
+  if (Array.isArray(want)) {
+    const byName = Object.fromEntries(tlSections().map(s => [s.dataset.sec, s]));
+    const parent = tlSections()[0] && tlSections()[0].parentNode;
+    if (parent) want.forEach(name => {
+      if (byName[name]) parent.appendChild(byName[name]);
+    });
+    // Sections the saved order predates keep their place at the end.
+  }
+  tlBuildToc();
+}
+function tlBuildToc() {
+  const toc = document.getElementById('tl-toc');
+  if (!toc) return;
+  toc.innerHTML = '';
+  tlSections().forEach(s => {
+    const head = s.querySelector('h2[id]');
+    if (!head) return;
+    const a = document.createElement('a');
+    a.href = '#' + head.id;
+    a.textContent = s.dataset.label;
+    toc.appendChild(a);
+  });
+}
+let tlArranging = false;
+function tlArrange() {
+  tlArranging = !tlArranging;
+  document.body.classList.toggle('tl-arranging', tlArranging);
+  document.getElementById('tl-arrange').textContent =
+    tlArranging ? '✓ Done arranging' : '⇅ Rearrange';
+  tlSections().forEach(s => { s.draggable = tlArranging; });
+  if (!tlArranging) { tlSaveOrder(); tlBuildToc(); }
+}
+document.addEventListener('dragstart', ev => {
+  const s = tlArranging && ev.target.closest('.tl-sec');
+  if (!s) return;
+  s.classList.add('dragging');
+  ev.dataTransfer.effectAllowed = 'move';
+});
+document.addEventListener('dragend', ev => {
+  const s = ev.target.closest('.tl-sec');
+  if (s) s.classList.remove('dragging');
+  tlSections().forEach(x => x.classList.remove('dropzone'));
+});
+document.addEventListener('dragover', ev => {
+  if (!tlArranging) return;
+  const over = ev.target.closest('.tl-sec');
+  const dragging = document.querySelector('.tl-sec.dragging');
+  if (!over || !dragging || over === dragging) return;
+  ev.preventDefault();
+  tlSections().forEach(x => x.classList.toggle('dropzone', x === over));
+  // Drop above or below depending on which half of the target you are over.
+  const box = over.getBoundingClientRect();
+  const after = ev.clientY > box.top + box.height / 2;
+  over.parentNode.insertBefore(dragging, after ? over.nextSibling : over);
+});
+document.addEventListener('drop', ev => { if (tlArranging) ev.preventDefault(); });
+
+// The chrono view survives the visit that chose it.
+(() => {
+  const sel = document.getElementById('stm-view');
+  if (!sel) return;
+  let saved = null;
+  try { saved = localStorage.getItem(TL_VIEW_KEY); } catch (e) { saved = null; }
+  if (saved && [...sel.options].some(o => o.value === saved) && saved !== sel.value) {
+    sel.value = saved;
+    if (typeof stView === 'function') stView();
+  }
+  sel.addEventListener('change', () => {
+    try { localStorage.setItem(TL_VIEW_KEY, sel.value); } catch (e) { /* ignore */ }
+  });
+})();
+
+function stBulkHint(sel) {
+  // "make day 0" rebases everything, so a range would be meaningless.
+  const range = document.getElementById('st-bulk-range');
+  if (range) range.style.display = sel.value === 'anchor' ? 'none' : '';
+}
+addEventListener('DOMContentLoaded', () => {
+  tlApplyOrder();
+  const op = document.querySelector('select[name=op]');
+  if (op) stBulkHint(op);
+});
+</script>
+{% endblock %}

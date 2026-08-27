@@ -1,0 +1,69 @@
+{% extends "base.html" %}
+{% block title %}Recent changes · {{ world.name }}{% endblock %}
+{% block content %}
+<div class="row">
+  <h1 style="margin:0">Recent changes</h1>
+  <form method="get" action="/world/{{ world.id }}/changes" class="row inline" style="margin-left:auto">
+    <label class="muted">last <input type="number" name="days" value="{{ days }}"
+      style="width:4rem" min="1"> days</label>
+    <button class="quiet">Apply</button>
+  </form>
+</div>
+<p class="muted">What the scans have learned lately: new entities, new facts, and the
+runs that produced them.</p>
+
+<h2>New entities</h2>
+{% if new_entities %}
+<div class="entry-grid">
+  {% for e in new_entities %}
+  <div class="card" style="margin:0; padding:0.6rem 0.85rem">
+    <strong><a href="/world/{{ world.id }}/entity/{{ e.id }}">{{ e.name }}</a></strong>
+    <span class="pill">{{ e.type }}</span>
+    {% if e.status == 'pending_approval' %}<span class="pill warn">awaiting approval</span>{% endif %}
+    {% if e.summary %}<div class="muted" style="font-size:0.88rem">{{ e.summary }}</div>{% endif %}
+    <div class="muted mono" style="font-size:0.75rem; margin-top:0.2rem">{{ fmt_time(e.created_at) }}</div>
+  </div>
+  {% endfor %}
+</div>
+{% else %}
+<p class="muted">No entities created in this window. (Entities from before this
+feature existed have no creation date and never show here.)</p>
+{% endif %}
+
+<h2>New facts</h2>
+{% if fact_groups %}
+{% for g in fact_groups %}
+<div class="card" style="padding:0.6rem 1rem; margin:0.5rem 0">
+  <div class="row">
+    <strong><a href="/world/{{ world.id }}/entity/{{ g.id }}">{{ g.name }}</a></strong>
+    <span class="pill ok">+{{ g.n }} fact{{ 's' if g.n != 1 }}</span>
+    <span class="muted mono" style="font-size:0.75rem; margin-left:auto">{{ fmt_time(g.latest) }}</span>
+  </div>
+  <ul style="margin:0.25rem 0 0">
+    {% for s in g.samples %}<li class="muted" style="font-size:0.9rem">{{ s }}</li>{% endfor %}
+    {% if g.n > 3 %}<li class="muted" style="font-size:0.85rem">…and {{ g.n - 3 }} more</li>{% endif %}
+  </ul>
+</div>
+{% endfor %}
+{% else %}
+<p class="muted">No facts recorded in this window.</p>
+{% endif %}
+
+<h2>Runs</h2>
+<div class="overflow"><table>
+  <tr><th>#</th><th>Kind</th><th>Model</th><th>Status</th><th>Done</th><th>Failed</th><th>When</th></tr>
+  {% for r in runs %}
+  <tr>
+    <td class="mono"><a href="/world/{{ world.id }}/runs/{{ r.id }}">{{ r.id }}</a></td>
+    <td>{{ r.kind }}</td>
+    <td class="mono" title="{{ r.model }}">{{ nick(r.model) }}</td>
+    <td><span class="pill {{ 'ok' if r.status == 'done' else ('bad' if r.status == 'failed' else '') }}">{{ r.status }}</span></td>
+    <td>{{ r.detail.done }}</td>
+    <td>{{ r.detail.failed or '' }}</td>
+    <td class="muted">{{ fmt_time(r.created_at) }}</td>
+  </tr>
+  {% else %}
+  <tr><td colspan="7" class="muted">No runs yet.</td></tr>
+  {% endfor %}
+</table></div>
+{% endblock %}

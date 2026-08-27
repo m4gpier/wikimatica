@@ -1,0 +1,379 @@
+{% extends "base.html" %}
+{% from "_filterbar.html" import filter_bar %}
+{% block title %}Search · {{ world.name }}{% endblock %}
+{% block content %}
+{% set centered = not q and not ask_q %}
+{% set fresh = centered and not facts_open %}
+<style>
+  /* fresh: full-height centered hero. Fact list open (no search): the bar
+     stays horizontally centered, just without the 58vh drop, so flipping
+     the switch doesn't jolt it into the left-aligned results layout. */
+  .search-hero { display:flex; flex-direction:column; justify-content:center;
+    align-items:center; min-height:58vh; }
+  .search-mid { display:flex; flex-direction:column; align-items:center; }
+  .search-hero .sbox, .search-mid .sbox { width:min(38rem, 94%); }
+  .sbox input[type=search] { width:100%; padding:0.65rem 0.95rem;
+    font-size:1.05rem; box-sizing:border-box; }
+  .search-buttons { display:flex; gap:0.6rem; margin-top:0.6rem; }
+  .search-hero .search-buttons, .search-mid .search-buttons { justify-content:center; }
+</style>
+<div class="{{ 'search-hero' if fresh else ('search-mid' if centered) }}">
+  <div class="sbox" {% if not centered %}style="max-width:44rem"{% endif %}>
+    <h1 {% if centered %}style="text-align:center"{% endif %}>Search {{ world.name }}</h1>
+    <form method="get" action="/world/{{ world.id }}/search"
+          onsubmit="if (this.do.value === 'ask') wmProgress('Asking the wiki',
+            'Evidence is gathered from facts, events, and chapters; one LLM call writes the cited answer. Local models can take a minute.')">
+      <input type="search" name="q" value="{{ ask_q or q }}" autofocus
+             placeholder="Search facts, events, chapters — or ask a full question…">
+      <input type="hidden" name="do" value="search">
+      {% if facts_open %}<input type="hidden" name="facts" value="1">{% endif %}
+      <div class="search-buttons">
+        <button onclick="this.form.do.value='search'">Search</button>
+        {% if not asof %}
+        <button class="quiet" onclick="this.form.do.value='ask'"
+                title="One budget-gated LLM call answers from wiki evidence with chapter citations">Ask the wiki</button>
+        {% endif %}
+      </div>
+    </form>
+    <p style="margin:0.55rem 0 0; font-size:0.85rem; {{ 'text-align:center' if centered }}">
+      {% if facts_open %}
+      <a class="muted" href="/world/{{ world.id }}/search">▴ hide the full fact list</a>
+      {% else %}
+      <a class="muted" href="/world/{{ world.id }}/search?facts=1"
+         title="Every canon fact in one scrollable, searchable list — what scans have actually loaded in">▸ show all facts ({{ facts_total }})</a>
+      {% endif %}
+    </p>
+  </div>
+</div>
+
+{% if ask_result %}
+<div class="card" style="border-color:var(--accent)">
+  <span class="nglabel">Answer</span>
+  <h2 style="margin:0.2rem 0 0.5rem">“{{ ask_q }}”</h2>
+  {% if ask_result.answer_html %}
+  {{ ask_result.answer_html | safe }}
+  <details style="margin-top:0.5rem">
+    <summary class="muted" style="cursor:pointer; font-size:0.85rem">
+      Evidence used ({{ ask_result.evidence | length }})</summary>
+    <ul style="margin:0.4rem 0">
+      {% for e in ask_result.evidence %}
+      <li class="muted" style="font-size:0.88rem">
+        {% if e.ordinal %}<a href="/world/{{ world.id }}/chapter/{{ e.chapter_id }}" class="mono">[Ch {{ e.ordinal }}]</a>{% else %}<span class="mono">[wiki]</span>{% endif %}
+        {{ e.text }}</li>
+      {% endfor %}
+    </ul>
+  </details>
+  {% else %}
+  <p class="muted">{{ ask_result.note }}</p>
+  {% if ask_result.evidence %}
+  <ul style="margin:0.4rem 0">
+    {% for e in ask_result.evidence %}
+    <li style="font-size:0.92rem">
+      {% if e.ordinal %}<a href="/world/{{ world.id }}/chapter/{{ e.chapter_id }}" class="mono">[Ch {{ e.ordinal }}]</a>{% else %}<span class="mono">[wiki]</span>{% endif %}
+      {{ e.text }}</li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+  {% endif %}
+</div>
+{% endif %}
+
+{% if q %}
+<p class="muted">{{ n }} result{{ 's' if n != 1 }} for “{{ q }}”</p>
+
+{% if results.entities %}
+<h2>Entities <span class="pill">{{ results.entities | length }}</span></h2>
+<div class="entry-grid">
+  {% for e in results.entities %}
+  <div class="card" style="margin:0; padding:0.6rem 0.85rem">
+    <strong><a href="/world/{{ world.id }}/entity/{{ e.id }}">{{ e.name }}</a></strong>
+    <span class="pill">{{ e.type }}</span>
+    {% if e.summary %}<div class="muted" style="font-size:0.88rem">{{ e.summary }}</div>{% endif %}
+  </div>
+  {% endfor %}
+</div>
+{% endif %}
+
+{% if results.facts %}
+<h2>Facts <span class="pill">{{ results.facts | length }}</span></h2>
+<ul>
+  {% for f in results.facts %}
+  <li>{{ f.snip | safe }}
+    <small class="muted">— <a href="/world/{{ world.id }}/entity/{{ f.entity_id }}">{{ f.entity_name }}</a>
+    {% if f.ordinal %}· <a href="/world/{{ world.id }}/chapter/{{ f.chapter_id }}">Ch {{ f.ordinal }}</a>{% endif %}</small></li>
+  {% endfor %}
+</ul>
+{% endif %}
+
+{% if results.events %}
+<h2>Events <span class="pill">{{ results.events | length }}</span></h2>
+<ul>
+  {% for ev in results.events %}
+  <li>{{ ev.snip | safe }}
+    {% if ev.ordinal %}<small class="muted">— <a href="/world/{{ world.id }}/chapter/{{ ev.chapter_id }}">Ch {{ ev.ordinal }}{% if ev.chapter_title %} · {{ ev.chapter_title }}{% endif %}</a></small>{% endif %}</li>
+  {% endfor %}
+</ul>
+{% endif %}
+
+{% if results.chapters %}
+<h2>Chapters <span class="pill">{{ results.chapters | length }}</span></h2>
+<ul>
+  {% for ch in results.chapters %}
+  <li><a href="/world/{{ world.id }}/chapter/{{ ch.id }}">Ch {{ ch.ordinal }} · {{ ch.title or ch.work_title }}</a>
+    <div class="muted" style="font-size:0.9rem">{{ ch.snip | safe }}</div></li>
+  {% endfor %}
+</ul>
+{% endif %}
+
+{% if n == 0 %}
+<p class="muted">Nothing matched. Search covers entity names and summaries, recorded
+facts, events, and the manuscript text itself.</p>
+{% endif %}
+{% endif %}
+
+{% if facts_open %}
+<style>
+  .fx-row { display:flex; flex-wrap:wrap; gap:0.6rem; align-items:baseline;
+    padding:0.3rem 0.4rem; border-bottom:1px solid var(--line); font-size:0.92rem; }
+  .fx-row .fx-chpill { flex-shrink:0; max-width:9rem; overflow:hidden;
+    text-overflow:ellipsis; white-space:nowrap; }
+  .fx-st { flex:1; min-width:14rem; }
+  .fx-ent { flex-shrink:0; max-width:12rem; overflow:hidden; text-overflow:ellipsis;
+    white-space:nowrap; font-size:0.85rem; }
+  .fx-menu { flex-shrink:0; padding:0 0.4rem; }
+  /* Opening the editor turns the WHOLE row into a bounded box — the fact,
+     the ⋯/▴ toggle, and the controls all live inside it. */
+  .fx-row.open { background:var(--surface); border:1px solid var(--line);
+    border-radius:8px; padding:0.55rem 0.8rem; margin:0.35rem 0; }
+  .fx-drawer { flex-basis:100%; border-top:1px solid var(--line);
+    padding-top:0.55rem; margin-top:0.4rem; }
+  .fx-drawer textarea { font-size:0.9rem; }
+  .fx-drawer .row { justify-content:center; }
+  .fx-drawer .auth-badge { font-size:0.85rem; padding:0.22rem 0.7rem; }
+  .fx-ghead { margin:1rem 0 0.15rem; font-weight:600; }
+  .fx-ghead .muted { font-weight:400; font-size:0.85rem; }
+</style>
+
+<h2 style="margin-top:1.5rem">All canon facts <span class="pill">{{ fact_rows | length }}</span></h2>
+<p class="muted" style="margin-top:0.2rem">Everything scans have loaded in as canon
+{%- if asof %} — trimmed to the as-of view{% endif %}. The ⋯ edits in place; anything
+deeper lives on the entity's Records tab.</p>
+
+{% if fact_rows %}
+<div class="row" style="margin:0.6rem 0; gap:0.75rem; align-items:center">
+  {{ filter_bar('#fx-list', placeholder='Filter by text or entity…',
+                item='.fx-row') }}
+  <label class="muted">arrange
+    <select id="fx-sort" onchange="fxArrange()">
+      <option value="entity">by entity</option>
+      <option value="etype">by entity type</option>
+      <option value="chapter">by source</option>
+      <option value="newest">newest first</option>
+    </select></label>
+</div>
+
+<div id="fx-list">
+  {% for f in fact_rows %}
+  <div class="fx-row" data-menu-host data-fid="{{ f.id }}"
+       data-search="{{ (f.statement ~ ' ' ~ f.entity_name) | lower }}"
+       data-entity="{{ f.entity_name }}" data-eid="{{ f.entity_id }}"
+       data-etype="{{ f.entity_type }}"
+       data-ch="{{ f.source_key }}"
+       data-chlabel="{{ f.source_label or 'no source' }}"
+       data-ts="{{ f.created_at or 0 }}">
+    <span class="pill fx-chpill" title="{{ 'First recorded in ' ~ f.source_label if f.source_label else 'Not tied to a source (e.g. hand-entered)' }}">{{ f.source_label or '—' }}</span>
+    <span class="fx-st">{{ f.statement }}</span>
+    <a class="fx-ent" href="/world/{{ world.id }}/entity/{{ f.entity_id }}"
+       title="{{ f.entity_name }} ({{ f.entity_type }})">{{ f.entity_name }}</a>
+    <button type="button" class="quiet fx-menu edit-ui" title="Edit this fact in place"
+      data-menu=".fx-drawer" data-menu-title="Edit this fact in place"
+      onclick="wmMenu(this)">⋯</button>
+    <div class="fx-drawer edit-ui" hidden>
+      <textarea rows="2">{{ f.statement }}</textarea>
+      <div class="row" style="margin-top:0.45rem; gap:0.7rem">
+        <label class="muted" title="Where this fact was recorded — a chapter or a notes file; blank for none">source
+          <input class="fx-src" list="fx-chaplist" size="14"
+                 value="{{ f.source_label or '' }}"></label>
+        <label class="muted" title="Type another entity's name to move this fact to it">entity
+          <input class="fx-owner" list="fx-entlist" size="14" value="{{ f.entity_name }}"></label>
+        {{ auth_badge('fact', f.id, f.authority) }}
+        <button type="button" class="quiet fx-save" onclick="fxSave(this)">Save</button>
+        <button type="button" class="danger" onclick="fxObsolete(this)"
+          title="Leaves prompts and default views; kept for history">Mark obsolete</button>
+        <a class="muted" style="font-size:0.85rem"
+           href="/world/{{ world.id }}/entity/{{ f.entity_id }}">full Records tab →</a>
+      </div>
+    </div>
+  </div>
+  {% endfor %}
+</div>
+<datalist id="fx-entlist">
+  {% for name in fx_ents %}<option value="{{ name }}">{% endfor %}
+</datalist>
+<datalist id="fx-chaplist">
+  {% for label in fx_chaps %}<option value="{{ label }}">{% endfor %}
+</datalist>
+
+<script>
+// Plain-and-complete facts browser: rows render once, JS re-arranges the same
+// elements (drawers ride inside their row) with group headers per mode;
+// search hides rows and any header left with nothing visible under it.
+const fxList = document.getElementById('fx-list');
+const fxRows = [...fxList.querySelectorAll('.fx-row')];
+function fxArrange() {
+  const mode = document.getElementById('fx-sort').value;
+  const keyed = fxRows.map(r => ({ r, entity: r.dataset.entity,
+    etype: r.dataset.etype, ch: Number(r.dataset.ch), ts: Number(r.dataset.ts) }));
+  let headerOf = null;
+  if (mode === 'entity') {
+    keyed.sort((a, b) => a.entity.localeCompare(b.entity) || (a.ch - b.ch));
+    headerOf = k => k.entity;
+  } else if (mode === 'etype') {
+    keyed.sort((a, b) => a.etype.localeCompare(b.etype)
+      || a.entity.localeCompare(b.entity) || (a.ch - b.ch));
+    headerOf = k => k.etype;
+  } else if (mode === 'chapter') {
+    keyed.sort((a, b) => (a.ch - b.ch)
+      || a.r.dataset.chlabel.localeCompare(b.r.dataset.chlabel)
+      || a.entity.localeCompare(b.entity));
+    headerOf = k => k.r.dataset.chlabel;
+  } else {
+    keyed.sort((a, b) => (b.ts - a.ts));
+  }
+  fxList.textContent = '';
+  let last = null;
+  for (const k of keyed) {
+    if (headerOf) {
+      const h = headerOf(k);
+      if (h !== last) {
+        last = h;
+        const div = document.createElement('div');
+        div.className = 'fx-ghead';
+        if (mode === 'entity') {
+          const a = document.createElement('a');
+          a.href = '/world/{{ world.id }}/entity/' + k.r.dataset.eid;
+          a.textContent = h;
+          div.appendChild(a);
+          const t = document.createElement('span');
+          t.className = 'muted';
+          t.textContent = ' — ' + k.etype;
+          div.appendChild(t);
+        } else div.textContent = h;
+        fxList.appendChild(div);
+      }
+    }
+    fxList.appendChild(k.r);
+  }
+  fxRefilter();
+}
+function fxRefilter() {
+  // Guarded: fxArrange runs at parse time, before the shared block defines
+  // wmFbarApply; the component's own DOMContentLoaded init covers that case.
+  const bar = document.querySelector('.fbar[data-target="#fx-list"]');
+  if (bar && typeof wmFbarApply === 'function') wmFbarApply(bar);
+}
+// The shared bar hides/shows rows; group headings follow their rows here.
+fxList.addEventListener('wmfilter', () => {
+  fxList.querySelectorAll('.fx-ghead').forEach(h => {
+    let el = h.nextElementSibling, any = false;
+    while (el && !el.classList.contains('fx-ghead')) {
+      if (!el.hidden) { any = true; break; }
+      el = el.nextElementSibling;
+    }
+    h.hidden = !any;
+  });
+});
+const FX_ENTS = {{ fx_ents | tojson }};
+const FX_ENTS_CI = Object.fromEntries(
+  Object.entries(FX_ENTS).map(([n, id]) => [n.toLowerCase(), id]));
+const FX_CHAPS = {{ fx_chaps | tojson }};
+const FX_CHAPS_CI = Object.fromEntries(
+  Object.entries(FX_CHAPS).map(([n, id]) => [n.toLowerCase(), id]));
+async function fxSave(btn) {
+  const row = btn.closest('.fx-row');
+  const ta = row.querySelector('textarea');
+  if (!ta.value.trim()) return;
+  const fail = msg => {
+    btn.textContent = 'Failed'; btn.title = msg || '';
+    setTimeout(() => { btn.textContent = 'Save'; btn.title = ''; }, 2400);
+  };
+  // Owner move: resolve the typed name to an id; unchanged name sends nothing.
+  let target = '';
+  const name = row.querySelector('.fx-owner').value.trim();
+  if (name && name !== row.dataset.entity) {
+    const id = FX_ENTS[name] ?? FX_ENTS_CI[name.toLowerCase()];
+    if (id === undefined) { fail('No entity called "' + name + '".'); return; }
+    target = String(id);
+  }
+  // Source: untouched input sends nothing; blank detaches; a typed label
+  // must resolve against the world's chapters/notes files.
+  let chap = '';
+  const src = row.querySelector('.fx-src').value.trim();
+  const current = row.dataset.chlabel === 'no source' ? '' : row.dataset.chlabel;
+  if (src !== current) {
+    if (!src) chap = 'clear';
+    else {
+      const id = FX_CHAPS[src] ?? FX_CHAPS_CI[src.toLowerCase()];
+      if (id === undefined) { fail('No source called "' + src + '" — pick one from the list.'); return; }
+      chap = String(id);
+    }
+  }
+  btn.disabled = true;
+  let d = null;
+  try {
+    const r = await fetch('/world/{{ world.id }}/fact/' + row.dataset.fid + '/edit', {
+      method: 'POST', headers: { 'Accept': 'application/json' },
+      body: new URLSearchParams({ statement: ta.value,
+        chapter_id: chap, target_entity: target }) });
+    if (r.ok) d = await r.json();
+  } catch (e) { d = null; }
+  btn.disabled = false;
+  if (!d || !d.ok) { fail(d ? d.detail : 'Network error.'); return; }
+  // Reflect the saved state on the row face, data attributes, and badge.
+  const rearrange = row.dataset.entity !== d.entity_name
+    || row.dataset.chlabel !== (d.source_label || 'no source');
+  row.querySelector('.fx-st').textContent = ta.value;
+  const pill = row.querySelector('.fx-chpill');
+  pill.textContent = d.source_label || '—';
+  pill.title = d.source_label ? 'First recorded in ' + d.source_label
+                              : 'Not tied to a source (e.g. hand-entered)';
+  row.dataset.ch = d.source_key;
+  row.dataset.chlabel = d.source_label || 'no source';
+  row.querySelector('.fx-src').value = d.source_label || '';
+  const ent = row.querySelector('.fx-ent');
+  ent.textContent = d.entity_name;
+  ent.href = '/world/{{ world.id }}/entity/' + d.entity_id;
+  ent.title = d.entity_name + ' (' + d.entity_type + ')';
+  row.dataset.entity = d.entity_name;
+  row.dataset.eid = d.entity_id;
+  row.dataset.etype = d.entity_type;
+  row.dataset.search = (ta.value + ' ' + d.entity_name).toLowerCase();
+  const b = row.querySelector('.auth-badge');
+  if (b) {
+    b.textContent = d.auth_icon + ' ' + d.auth_label;
+    b.title = d.auth_title;
+    b.className = 'pill auth-badge edit-ui auth-' + d.authority;
+  }
+  btn.textContent = 'Saved ✓';
+  setTimeout(() => { btn.textContent = 'Save'; }, 1600);
+  if (rearrange) fxArrange();   // re-home the row under its new group header
+}
+async function fxObsolete(btn) {
+  if (!confirm('Mark this fact obsolete? It leaves prompts and default views (kept for history).')) return;
+  const row = btn.closest('.fx-row');
+  try {
+    const r = await fetch('/world/{{ world.id }}/fact/' + row.dataset.fid + '/status', {
+      method: 'POST', body: new URLSearchParams({ status: 'obsolete' }) });
+    if (r.ok) { row.remove(); fxRows.splice(fxRows.indexOf(row), 1); fxRefilter(); }
+    else alert('Failed to update the fact.');
+  } catch (e) { alert('Failed: ' + e); }
+}
+fxArrange();
+</script>
+{% else %}
+<p class="muted">No canon facts {{ 'visible at this point in the story' if asof else 'yet — scan something first' }}.</p>
+{% endif %}
+{% endif %}
+
+<style>mark { background:var(--stale); color:var(--paper); border-radius:2px; padding:0 0.1em; }</style>
+{% endblock %}

@@ -1,0 +1,114 @@
+{% extends "base.html" %}
+{% block title %}Chapters · {{ world.name }}{% endblock %}
+{% block content %}
+<h1 style="margin-bottom:0.15rem">Chapters · {{ world.name }}</h1>
+<p class="muted" style="margin:0.2rem 0 1rem">{{ n_books }} book{{ 's' if n_books != 1 }}
+  · {{ n_chapters }} chapter{{ 's' if n_chapters != 1 }}. A book opens to its own
+  chapters; a chapter opens to the writing itself.</p>
+
+<style>
+  /* Books are objects, not rows: a spine down the left edge, the title in the
+     display face, and the state of the book — scanned, clocked — as a bar you
+     read at a glance rather than a column you compare. */
+  .bk-grid { display:grid; gap:0.9rem; margin:0 0 1.6rem;
+    grid-template-columns:repeat(auto-fill, minmax(17rem, 1fr)); }
+  .bk-card { position:relative; border:1px solid var(--line); border-radius:10px;
+    background:var(--surface); padding:0.85rem 1rem 0.75rem 1.4rem;
+    display:flex; flex-direction:column; gap:0.35rem; overflow:hidden; }
+  .bk-card::before { content:""; position:absolute; left:0; top:0; bottom:0;
+    width:7px; background:var(--accent); opacity:0.85; }
+  .bk-card:hover { border-color:var(--accent); }
+  .bk-face { text-decoration:none; color:inherit; display:block; }
+  .bk-face:hover .bk-title { color:var(--accent-ink); text-decoration:underline; }
+  .bk-title { font-family:Spectral,Georgia,serif; font-size:1.12rem;
+    font-weight:700; line-height:1.3; display:block; }
+  .bk-meta { font-family:"IBM Plex Mono",monospace; font-size:0.68rem;
+    letter-spacing:0.06em; color:var(--ink-soft); }
+  .bk-bar { height:5px; border-radius:3px; background:var(--code-bg);
+    overflow:hidden; margin:0.15rem 0; }
+  .bk-bar span { display:block; height:100%; background:var(--accent); }
+  .bk-foot { display:flex; align-items:center; gap:0.5rem; flex-wrap:wrap;
+    font-size:0.82rem; margin-top:0.15rem; }
+  .bk-foot .grow { margin-left:auto; }
+  .bk-empty { color:var(--ink-soft); font-style:italic; }
+  /* Supplemental sources sit under the books, visibly quieter: same cards, no
+     spine colour, so the eye finds the actual works first. */
+  .bk-supp { border-top:1px solid var(--line); padding-top:1rem; margin-top:0.4rem; }
+  .bk-supp .bk-card::before { background:var(--ink-soft); opacity:0.35; }
+  .bk-supp .bk-title { font-size:1rem; }
+</style>
+
+{% for grp in shelf %}
+<h2 style="border:none; padding-top:0; margin-bottom:0.5rem">{{ grp.story }}
+  {% if grp.timeline != 'main' %}<span class="pill warn">{{ grp.timeline }}</span>{% endif %}
+</h2>
+<div class="bk-grid">
+  {% for b in grp.books %}
+  <div class="bk-card">
+    <a class="bk-face" href="/world/{{ world.id }}/book/{{ b.id }}">
+      <span class="bk-title">{{ b.title }}</span>
+      <span class="bk-meta">
+        {%- if b.n %}{{ b.n }} chapter{{ 's' if b.n != 1 }} ·
+          {{ "{:,}".format((b.chars / 6) | int) }} words
+          {%- if b.first is not none %} · Ch {{ b.first }}–{{ b.last }}{% endif %}
+        {%- else %}no chapters yet{% endif -%}
+      </span>
+    </a>
+    {% if b.n %}
+    <div class="bk-bar" title="{{ b.scanned }} of {{ b.n }} chapters scanned">
+      <span style="width:{{ (100 * b.scanned / b.n) | round(1) }}%"></span>
+    </div>
+    <div class="bk-foot">
+      {% if b.scanned == b.n %}
+      <span class="pill ok">scanned</span>
+      {% else %}
+      <span class="pill warn">{{ b.n - b.scanned }} unscanned</span>
+      {% endif %}
+      {% if b.clocked < b.n %}
+      <span class="pill" title="{{ b.n - b.clocked }} chapters have no day on the timeline">{{ b.clocked }}/{{ b.n }} clocked</span>
+      {% endif %}
+      <a class="grow" href="/world/{{ world.id }}/chapter/{{ b.opener }}">read →</a>
+    </div>
+    {% else %}
+    <p class="bk-empty" style="margin:0; font-size:0.85rem">Nothing ingested into this
+      book yet{% if b.source_path %} — {{ b.source_path }}{% endif %}.</p>
+    {% endif %}
+  </div>
+  {% endfor %}
+</div>
+{% else %}
+{% if not supplemental %}
+<p class="muted">No books yet. Add a manuscript from the
+  <a href="/world/{{ world.id }}/scan">Scan page</a> and its chapters land here.</p>
+{% endif %}
+{% endfor %}
+
+{% if supplemental %}
+<div class="bk-supp">
+  {% for grp in supplemental %}
+  <h2 style="border:none; padding-top:0; margin-bottom:0.4rem; font-size:1.05rem">
+    {{ grp.story }} <span class="pill">supplemental</span></h2>
+  <p class="muted" style="margin:0 0 0.6rem; font-size:0.85rem">Sources that are not
+    the book — worldbuilding notes, scanned like any other text.
+    <a href="/world/{{ world.id }}/notes">Notes page →</a></p>
+  <div class="bk-grid">
+    {% for b in grp.books %}
+    <div class="bk-card">
+      <a class="bk-face" href="/world/{{ world.id }}/book/{{ b.id }}">
+        <span class="bk-title">{{ b.title }}</span>
+        <span class="bk-meta">
+          {%- if b.n %}{{ b.n }} entr{{ 'y' if b.n == 1 else 'ies' }} ·
+            {{ "{:,}".format((b.chars / 6) | int) }} words
+          {%- else %}empty{% endif -%}
+        </span>
+      </a>
+      {% if b.n and b.scanned < b.n %}
+      <div class="bk-foot"><span class="pill warn">{{ b.n - b.scanned }} unscanned</span></div>
+      {% endif %}
+    </div>
+    {% endfor %}
+  </div>
+  {% endfor %}
+</div>
+{% endif %}
+{% endblock %}

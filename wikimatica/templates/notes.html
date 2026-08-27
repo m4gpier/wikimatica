@@ -1,0 +1,299 @@
+{% extends "base.html" %}
+{% from "_filterbar.html" import filter_bar %}
+{% block title %}Notes · {{ world.name }}{% endblock %}
+{% block main_class %}main-wide{% endblock %}
+{% block content %}
+<h1 style="margin-bottom:0.15rem">Notes · {{ world.name }}</h1>
+<p class="muted" style="margin:0.2rem 0 1rem">Two kinds of note live here, and they
+  are opposites: worldbuilding notes <strong>become</strong> the wiki, author notes
+  only <strong>steer</strong> it. Each has its own half of the page.</p>
+
+<style>
+  /* Two fenced halves. The band a note lands in decides whether it becomes
+     canon, so the two are never the same colour and never share a border. */
+  .nb { border:1px solid var(--line); border-radius:10px; background:var(--surface);
+    margin:0 0 1.5rem; }
+  .nb-head { padding:0.7rem 1.1rem 0.8rem; border-bottom:1px solid var(--line);
+    border-radius:9px 9px 0 0; background:var(--side-bg); }
+  @supports (background: color-mix(in srgb, red 10%, white)) {
+    .nb-canon > .nb-head { background:color-mix(in srgb, var(--accent) 11%, var(--surface)); }
+    .nb-steer > .nb-head { background:color-mix(in srgb, var(--stale) 11%, var(--surface)); }
+  }
+  .nb-head h2 { margin:0; border:none; padding:0; font-size:1.2rem; display:inline; }
+  .nb-head .sub { margin:0.35rem 0 0; font-size:0.85rem; color:var(--ink-soft); }
+  .nb-body { display:grid; grid-template-columns:minmax(0, 1fr) 21rem;
+    gap:1.6rem; align-items:start; padding:1rem 1.1rem 1.1rem; }
+  @media (max-width:1000px) { .nb-body { grid-template-columns:1fr; } }
+  .nb-margin { position:sticky; top:calc(var(--header-h, 0px) + 0.6rem);
+    font-size:0.9rem; }
+  @media (max-width:1000px) { .nb-margin { position:static; } }
+  .nb-margin h3 { font-family:"IBM Plex Mono",monospace; font-size:0.66rem;
+    letter-spacing:0.13em; text-transform:uppercase; color:var(--ink-soft);
+    margin:0 0 0.4rem; }
+  .nb-margin textarea, .nb-margin input[type=text], .nb-margin select { width:100%; }
+  .nb-margin .box { border:1px solid var(--line); border-radius:8px;
+    padding:0.6rem 0.7rem 0.7rem; margin:0 0 0.7rem; background:var(--side-bg); }
+
+  /* A category is a file on disk; its notes are the blocks inside it. */
+  .cat { border:1px solid var(--line); border-radius:8px; margin:0 0 0.7rem;
+    background:var(--surface); }
+  .cat > summary { cursor:pointer; list-style:none; padding:0.5rem 0.8rem;
+    display:flex; align-items:center; gap:0.5rem; flex-wrap:wrap;
+    background:var(--code-bg); border-radius:7px 7px 0 0; }
+  .cat > summary::-webkit-details-marker { display:none; }
+  .cat > summary::before { content:"▸"; color:var(--accent-ink); flex:none; }
+  .cat[open] > summary::before { content:"▾"; }
+  .cat-name { font-weight:700; }
+  .cat-file { font-family:"IBM Plex Mono",monospace; font-size:0.7rem;
+    color:var(--ink-soft); }
+  .src-note { border-top:1px solid var(--line); padding:0.55rem 0.8rem; }
+  .src-note:first-child { border-top:none; }
+  .src-note p { margin:0; white-space:pre-wrap; }
+  .src-note .acts { display:flex; gap:0.4rem; margin-top:0.35rem; }
+  .src-note .acts button { font-size:0.78rem; padding:0.2rem 0.55rem; }
+  .src-note textarea { width:100%; }
+  .note-card p { white-space:pre-wrap; }
+  .note-empty { color:var(--ink-soft); font-style:italic; }
+  #note-refile { background:var(--surface); color:var(--ink);
+    border:1px solid var(--line); border-radius:10px; padding:1rem 1.2rem;
+    min-width:min(30rem, 92vw); }
+  #note-refile::backdrop { background:var(--backdrop, rgba(0,0,0,0.45)); }
+</style>
+
+<!-- ─────────────────────  WORLDBUILDING  ───────────────────── -->
+<section class="nb nb-canon">
+  <header class="nb-head">
+    <h2>Worldbuilding</h2>
+    <span class="pill ok">scanned into the wiki</span>
+    <p class="sub">Unsorted lore, backstory, ideas — anything you would put in a story
+      bible. Each category is a file at <span class="mono">_notes/&lt;Category&gt;.md</span>
+      in the world folder, read by the next scan exactly like manuscript text, so the
+      entities and facts in it land in the wiki. Editing here rewrites that file.</p>
+  </header>
+  <div class="nb-body">
+    <div class="nb-main" id="src-list">
+      {% for c in categories %}
+      <details class="cat" {{ 'open' if categories | length <= 3 }}
+               data-search="{{ (c.title ~ ' ' ~ (c.notes | join(' '))) | lower }}">
+        <summary>
+          <span class="cat-name">{{ c.title }}</span>
+          <span class="cat-file">{{ c.notes | length }} note{{ 's' if c.notes | length != 1 }}
+            · {{ "{:,}".format(c.words or 0) }} words</span>
+          {% if c.pending %}<span class="pill warn">pending scan</span>
+          {% else %}<span class="pill ok">scanned</span>{% endif %}
+        </summary>
+        {% for n in c.notes %}
+        <div class="src-note" data-search="{{ n | lower }}">
+          <p>{{ n }}</p>
+          <div class="acts edit-ui">
+            <button type="button" class="quiet"
+                    onclick="srcEdit(this)">✎ edit</button>
+            <form method="post" class="inline"
+                  action="/world/{{ world.id }}/notes/source/{{ c.title | urlencode }}"
+                  onsubmit="return confirm('Delete this note from {{ c.title }}.md?')">
+              <input type="hidden" name="index" value="{{ loop.index0 }}">
+              <input type="hidden" name="original" value="{{ n }}">
+              <input type="hidden" name="action" value="delete">
+              <button class="quiet">✕</button>
+            </form>
+          </div>
+          <form method="post" hidden style="margin-top:0.4rem"
+                action="/world/{{ world.id }}/notes/source/{{ c.title | urlencode }}">
+            <input type="hidden" name="index" value="{{ loop.index0 }}">
+            <input type="hidden" name="original" value="{{ n }}">
+            <textarea name="body" rows="4">{{ n }}</textarea>
+            <div class="row" style="margin-top:0.35rem; gap:0.4rem">
+              <button class="quiet">Save to {{ c.title }}.md</button>
+              <button type="button" class="quiet" onclick="srcCancel(this)">Cancel</button>
+            </div>
+          </form>
+        </div>
+        {% else %}
+        <div class="src-note"><p class="note-empty">This category's file is empty.</p></div>
+        {% endfor %}
+      </details>
+      {% else %}
+      <p class="muted">No worldbuilding notes yet. File one from the box beside this —
+        or drop .md/.txt files into <span class="mono">_notes/</span> in the world
+        folder yourself.</p>
+      {% endfor %}
+    </div>
+
+    <aside class="nb-margin">
+      <div class="box">
+        <h3>File a note</h3>
+        <form method="post" action="/world/{{ world.id }}/notes/capture">
+          <textarea name="body" rows="4" required
+            placeholder="The northern clans brand their cattle with luck-runes…"></textarea>
+          <label class="muted" style="font-size:0.8rem; display:block; margin-top:0.4rem">Category
+            <input type="text" name="category" list="note-cats" value="General"></label>
+          <datalist id="note-cats">
+            {% for c in categories %}<option value="{{ c.title }}">{% endfor %}
+          </datalist>
+          <button style="margin-top:0.5rem">File note</button>
+        </form>
+      </div>
+      <div class="box">
+        <h3>Find</h3>
+        {{ filter_bar('#src-list', placeholder='Filter these notes…',
+                      item='.src-note[data-search]') }}
+        <p class="muted" style="margin:0.5rem 0 0; font-size:0.8rem">
+          {{ n_source }} note{{ 's' if n_source != 1 }} in
+          {{ categories | length }} categor{{ 'y' if categories | length == 1 else 'ies' }}.
+          {% if categories | selectattr('pending') | list %}
+          <a href="/world/{{ world.id }}/scan">Scan now →</a>
+          {% endif %}
+        </p>
+      </div>
+    </aside>
+  </div>
+</section>
+
+<!-- ─────────────────────  AUTHOR NOTES  ───────────────────── -->
+<section class="nb nb-steer">
+  <header class="nb-head">
+    <h2>Author notes</h2>
+    <span class="pill">guide the LLM, never scanned as text</span>
+    <p class="sub">Typed intents, misdirections, planned turns, retcons. These steer
+      extraction and article prose but never become wiki facts themselves, and
+      generation never overwrites them.</p>
+  </header>
+  <div class="nb-body">
+    <div class="nb-main" id="note-list">
+      {% for n in notes %}
+      <div class="card note-card" data-menu-host data-cat="{{ n.type }}"
+           data-search="{{ (n.body ~ ' ' ~ (n.target_name or '')) | lower }}">
+        <div class="row">
+          <span class="pill {{ 'warn' if n.type == 'inbox' else 'ok' }}">{{ n.type }}</span>
+          {% if n.target_name %}<span class="pill"><a
+            href="/world/{{ world.id }}/entity/{{ n.target_id }}">{{ n.target_name }}</a></span>{% endif %}
+          <span class="muted mono" style="font-size:0.8rem">{{ fmt_time(n.created_at) }}</span>
+          <button type="button" class="quiet edit-ui" style="margin-left:auto"
+            title="Edit, refile or delete this note"
+            data-menu=".note-actions" data-menu-title="Edit, refile or delete this note"
+            onclick="wmMenu(this)">⋯</button>
+        </div>
+        <p style="margin:0.4rem 0 0.1rem">{{ n.body }}</p>
+        <div class="note-actions edit-ui" hidden style="margin-top:0.5rem">
+          <form method="post" action="/world/{{ world.id }}/notes/{{ n.id }}/file">
+            <textarea name="body" rows="3">{{ n.body }}</textarea>
+            <input type="hidden" name="type" value="{{ n.type }}">
+            <input type="hidden" name="target_entity" value="{{ n.target_id or '' }}">
+            <div class="row" style="margin-top:0.4rem; gap:0.4rem">
+              <button class="quiet">Save text</button>
+              <button type="button" class="quiet"
+                      onclick="noteRefile({{ n.id }}, '{{ n.type }}', '{{ n.target_id or '' }}')">Refile…</button>
+            </div>
+          </form>
+          <form method="post" action="/world/{{ world.id }}/notes/{{ n.id }}/delete"
+                class="inline" style="margin-top:0.4rem"
+                onsubmit="return confirm('Delete this note? This cannot be undone.')">
+            <button class="danger">Delete</button>
+          </form>
+        </div>
+      </div>
+      {% else %}
+      <p class="muted">No author notes yet.</p>
+      {% endfor %}
+    </div>
+
+    <aside class="nb-margin">
+      <div class="box">
+        <h3>New note</h3>
+        <form method="post" action="/world/{{ world.id }}/notes">
+          <textarea name="body" rows="3" placeholder="Jot it down. File it later." required></textarea>
+          <label class="muted" style="font-size:0.8rem; display:block; margin-top:0.4rem">Kind
+            <select name="type">
+              <option value="inbox">inbox (file later)</option>
+              <option value="intent">intent</option>
+              <option value="misdirection">misdirection</option>
+              <option value="planned">planned</option>
+              <option value="retcon">retcon</option>
+              <option value="disambiguation">disambiguation</option>
+            </select></label>
+          <label class="muted" style="font-size:0.8rem; display:block; margin-top:0.5rem">About</label>
+          <label class="epick-item" style="margin:0.15rem 0">
+            <input type="radio" name="target_entity" value="" checked>
+            <span>no target</span></label>
+          {{ entity_picker('target_entity', groups, height='11rem', single=true) }}
+          <button style="margin-top:0.5rem">Save note</button>
+        </form>
+      </div>
+      <div class="box">
+        <h3>Find</h3>
+        {% set kind_counts = {} %}
+        {% for n in notes %}{% if kind_counts.update({n.type: kind_counts.get(n.type, 0) + 1}) %}{% endif %}{% endfor %}
+        {% set kind_cats = [] %}
+        {% for t in ['inbox','intent','misdirection','planned','retcon','disambiguation'] %}
+        {% if kind_cats.append({'key': t, 'label': t, 'n': kind_counts.get(t, 0)}) %}{% endif %}
+        {% endfor %}
+        {{ filter_bar('#note-list', placeholder='Filter by text or target…',
+                      item='.note-card', cats=kind_cats) }}
+      </div>
+    </aside>
+  </div>
+</section>
+
+{# One refile dialog for every note, the way the Queue picks a merge target:
+   a picker per card would mean one full picker per note on the page. #}
+<dialog id="note-refile" class="edit-ui">
+  <form method="post" id="note-refile-form">
+    <h3 style="margin:0 0 0.5rem">Refile note</h3>
+    <label class="muted" style="font-size:0.85rem">Kind
+      <select name="type" id="note-refile-type">
+        {% for t in ['inbox','intent','misdirection','planned','retcon','disambiguation'] %}
+        <option value="{{ t }}">{{ t }}</option>
+        {% endfor %}
+      </select></label>
+    <p class="muted" style="margin:0.6rem 0 0.2rem; font-size:0.85rem">About</p>
+    <label class="epick-item" style="margin:0.15rem 0">
+      <input type="radio" name="target_entity" value="" checked>
+      <span>no target</span></label>
+    {{ entity_picker('target_entity', groups, height='14rem', single=true, id='note-refile-pick') }}
+    <div class="row" style="margin-top:0.7rem; gap:0.4rem">
+      <button>Refile</button>
+      <button type="button" class="quiet"
+              onclick="document.getElementById('note-refile').close()">Cancel</button>
+    </div>
+  </form>
+</dialog>
+
+<script>
+// A query should OPEN the category folds it matches inside, or hits stay
+// hidden behind closed <details>.
+document.getElementById('src-list').addEventListener('wmfilter', ev => {
+  const q = ev.detail.q;
+  document.querySelectorAll('#src-list .cat').forEach(cat => {
+    const any = [...cat.querySelectorAll('.src-note[data-search]')]
+      .some(n => !n.hidden);
+    const hit = !q || any || cat.dataset.search.includes(q);
+    cat.hidden = !hit;
+    if (q && hit) cat.open = true;
+  });
+});
+// ---- worldbuilding: edit one note in its file ----
+function srcEdit(btn) {
+  const note = btn.closest('.src-note');
+  note.querySelector('form[hidden]') && (note.querySelector('form[hidden]').hidden = false);
+  note.querySelector('.acts').hidden = true;
+  note.querySelector('p').hidden = true;
+  note.querySelector('textarea').focus();
+}
+function srcCancel(btn) {
+  const note = btn.closest('.src-note');
+  btn.closest('form').hidden = true;
+  note.querySelector('.acts').hidden = false;
+  note.querySelector('p').hidden = false;
+}
+function noteRefile(id, type, target) {
+  const dlg = document.getElementById('note-refile');
+  document.getElementById('note-refile-form').action =
+    '/world/{{ world.id }}/notes/' + id + '/file';
+  document.getElementById('note-refile-type').value = type;
+  dlg.querySelectorAll('input[name="target_entity"]').forEach(r => {
+    r.checked = r.value === String(target);
+  });
+  dlg.showModal();
+}
+</script>
+{% endblock %}

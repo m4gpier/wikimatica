@@ -1,0 +1,402 @@
+<title>Auto Wiki</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Spectral:ital,wght@0,400;0,500;0,600;0,700;1,400&family=Source+Sans+3:ital,wght@0,400;0,600;0,700;1,400&family=IBM+Plex+Mono:wght@400;500&display=swap">
+<style>
+  :root {
+    --paper: #F7F8F6;
+    --surface: #FFFFFF;
+    --ink: #1E2630;
+    --ink-soft: #4C5763;
+    --line: #D8DDDA;
+    --accent: #3E7C74;
+    --accent-ink: #2C5A54;
+    --stale: #A8802F;
+    --code-bg: #EEF1EF;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --paper: #14181A;
+      --surface: #1C2225;
+      --ink: #E4E8E6;
+      --ink-soft: #9AA6A2;
+      --line: #333C3E;
+      --accent: #6BB3A9;
+      --accent-ink: #86C7BD;
+      --stale: #CBA24E;
+      --code-bg: #20282A;
+    }
+  }
+  :root[data-theme="dark"] {
+    --paper: #14181A;
+    --surface: #1C2225;
+    --ink: #E4E8E6;
+    --ink-soft: #9AA6A2;
+    --line: #333C3E;
+    --accent: #6BB3A9;
+    --accent-ink: #86C7BD;
+    --stale: #CBA24E;
+    --code-bg: #20282A;
+  }
+  body {
+    background: var(--paper);
+    color: var(--ink);
+    font-family: "Source Sans 3", "Segoe UI", system-ui, sans-serif;
+    font-size: 1.05rem;
+    line-height: 1.65;
+    margin: 0;
+  }
+  main {
+    max-width: 46rem;
+    margin: 0 auto;
+    padding: 3.5rem 1.5rem 6rem;
+  }
+  h1, h2, h3 {
+    font-family: "Spectral", Georgia, serif;
+    line-height: 1.2;
+    text-wrap: balance;
+    color: var(--ink);
+  }
+  h1 { font-size: 2.6rem; font-weight: 600; margin: 0 0 0.5rem; }
+  h2 {
+    font-size: 1.55rem; font-weight: 600;
+    margin: 3rem 0 0.75rem;
+    padding-top: 1.5rem;
+    border-top: 1px solid var(--line);
+  }
+  h3 { font-size: 1.15rem; font-weight: 600; margin: 1.75rem 0 0.5rem; }
+  p { margin: 0.75rem 0; }
+  .kicker {
+    font-family: "IBM Plex Mono", Consolas, monospace;
+    font-size: 0.78rem;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+    color: var(--accent-ink);
+    margin: 0 0 1rem;
+  }
+  .lede {
+    font-family: "Spectral", Georgia, serif;
+    font-size: 1.25rem;
+    font-style: italic;
+    color: var(--ink-soft);
+    margin: 0 0 2.5rem;
+  }
+  strong { font-weight: 700; }
+  em { font-style: italic; }
+  code, pre {
+    font-family: "IBM Plex Mono", Consolas, monospace;
+    font-size: 0.88em;
+  }
+  code {
+    background: var(--code-bg);
+    padding: 0.1em 0.35em;
+    border-radius: 3px;
+  }
+  pre {
+    background: var(--code-bg);
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    padding: 1rem 1.25rem;
+    overflow-x: auto;
+    line-height: 1.55;
+  }
+  pre code { background: none; padding: 0; }
+  ul, ol { padding-left: 1.4rem; margin: 0.75rem 0; }
+  li { margin: 0.35rem 0; }
+  table {
+    border-collapse: collapse;
+    width: 100%;
+    margin: 1rem 0;
+    font-size: 0.95rem;
+    font-variant-numeric: tabular-nums;
+  }
+  .table-wrap { overflow-x: auto; }
+  th, td {
+    text-align: left;
+    padding: 0.5rem 0.9rem 0.5rem 0;
+    border-bottom: 1px solid var(--line);
+    vertical-align: top;
+  }
+  th {
+    font-family: "IBM Plex Mono", Consolas, monospace;
+    font-size: 0.75rem;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--ink-soft);
+    font-weight: 500;
+  }
+  .callout {
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-left: 3px solid var(--accent);
+    border-radius: 4px;
+    padding: 0.9rem 1.2rem;
+    margin: 1.25rem 0;
+  }
+  .callout.stale { border-left-color: var(--stale); }
+  .callout p:first-child { margin-top: 0; }
+  .callout p:last-child { margin-bottom: 0; }
+  .phase {
+    display: inline-block;
+    font-family: "IBM Plex Mono", Consolas, monospace;
+    font-size: 0.72rem;
+    letter-spacing: 0.08em;
+    padding: 0.1em 0.55em;
+    border: 1px solid var(--accent);
+    border-radius: 999px;
+    color: var(--accent-ink);
+    margin-right: 0.4rem;
+    white-space: nowrap;
+  }
+  nav.toc {
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    padding: 1rem 1.4rem;
+    margin: 0 0 1rem;
+    font-size: 0.95rem;
+  }
+  nav.toc ol { margin: 0.25rem 0 0; columns: 2; column-gap: 2rem; }
+  @media (max-width: 560px) { nav.toc ol { columns: 1; } }
+  nav.toc a { color: var(--accent-ink); text-decoration: none; }
+  nav.toc a:hover, nav.toc a:focus-visible { text-decoration: underline; }
+  a { color: var(--accent-ink); }
+  hr { border: none; border-top: 1px solid var(--line); margin: 2rem 0; }
+</style>
+
+<main>
+  <p class="kicker">Design Document · v1 · August 2026</p>
+  <h1>Auto Wiki</h1>
+  <p class="lede">A local writing companion that reads your manuscripts, remembers everything you wrote, and tells you what you've forgotten.</p>
+
+  <nav class="toc" aria-label="Contents">
+    <strong>Contents</strong>
+    <ol>
+      <li><a href="#goals">Purpose &amp; goals</a></li>
+      <li><a href="#concepts">Core concepts</a></li>
+      <li><a href="#architecture">Architecture</a></li>
+      <li><a href="#pipeline">The extraction pipeline</a></li>
+      <li><a href="#staleness">Mentions &amp; staleness</a></li>
+      <li><a href="#notes">Authorial notes</a></li>
+      <li><a href="#data">Data model</a></li>
+      <li><a href="#gui">The GUI</a></li>
+      <li><a href="#tools">Authorial toolset</a></li>
+      <li><a href="#claude">Claude integration</a></li>
+      <li><a href="#phasing">Phasing</a></li>
+      <li><a href="#risks">Risks &amp; open questions</a></li>
+    </ol>
+  </nav>
+
+  <h2 id="goals">1 · Purpose &amp; goals</h2>
+  <p>Auto Wiki is a personal authorial memory tool. It ingests exported manuscripts, uses Claude to extract structured story knowledge, and maintains a browsable HTML wiki per fictional world. It is <em>not</em> a reader-facing wiki: it is the omniscient-author view, including secrets, misdirection, and unwritten intent.</p>
+  <p>Primary goals, in priority order:</p>
+  <ol>
+    <li><strong>Never lose a thread.</strong> Every character, location, faction, plot point, and lore concept carries a "last mentioned" stamp. The tool's home screen answers: <em>what have I not touched in a while?</em></li>
+    <li><strong>Catalogue automatically.</strong> Ideas are recorded as they are written — the author exports a manuscript, the tool does the bookkeeping.</li>
+    <li><strong>Preserve intent.</strong> Manually attached authorial notes mark misdirection and plans, so the tool never "corrects" what is deliberate.</li>
+    <li><strong>Scale to many worlds.</strong> Currently two worlds (~150k and ~60k words); more will come.</li>
+  </ol>
+
+  <h2 id="concepts">2 · Core concepts</h2>
+  <p>Four-level content hierarchy:</p>
+  <pre><code>World  →  Story  →  Book / Work  →  Chapter</code></pre>
+  <ul>
+    <li><strong>World</strong> — a setting/universe. Entities (characters, locations, factions, lore) live at world level and are shared across stories.</li>
+    <li><strong>Story</strong> — a narrative arc within a world. Multiple books may form one story; multiple stories may share one world. Plot threads, timelines, and arcs live at story level. Folder-prefix convention defines each story's timeline role: <code>01 -</code> is a mainline story at position 1; <code>1A -</code> is a <em>side story</em> anchored around position 1 (it reads after mainline 1, before 2, and counts toward staleness there); <code>A -</code> is a <em>supplemental</em> story with no timeline position at all — scanned and indexed, but its mentions never reset an entity's staleness clock.</li>
+    <li><strong>Book/Work</strong> — one manuscript (one exported <code>.docx</code>). Ordered within its story.</li>
+    <li><strong>Chapter</strong> — parsed from headings inside a work; the atomic unit of ingestion, mention tracking, and incremental processing.</li>
+  </ul>
+  <p>Cross-world links are supported: an entity may be marked <em>shared</em> (multiverse/crossover), which lets pages in different worlds link to one another. This is an explicit, rare action — worlds are isolated by default.</p>
+
+  <h2 id="architecture">3 · Architecture</h2>
+  <p>A local web application: a Python backend (<strong>FastAPI</strong> + <strong>SQLite</strong>) serving a browser UI. The wiki output is HTML, so the control panel, review hub, and wiki viewer are one app in one tab. A static HTML export exists so the wiki is readable with the app closed.</p>
+  <div class="table-wrap"><table>
+    <tr><th>Layer</th><th>Technology</th><th>Responsibility</th></tr>
+    <tr><td>Ingestion</td><td>Python, <code>python-docx</code></td><td>Scan per-world folders on demand, parse .docx, split chapters, hash content, detect changes</td></tr>
+    <tr><td>Extraction</td><td>Claude via headless <code>claude -p</code></td><td>Entities, aliases, events, relationships, threads, facts — structured JSON per changed chapter</td></tr>
+    <tr><td>Indexing</td><td>Pure Python</td><td>Alias scan across the corpus → mention index, staleness, terminology checks</td></tr>
+    <tr><td>Generation</td><td>Claude + Jinja templates</td><td>Draft/update wiki pages; render HTML wiki and dashboard</td></tr>
+    <tr><td>Storage</td><td>SQLite</td><td>Single database per library; everything versioned enough to diff and roll back pages</td></tr>
+  </table></div>
+  <p>Division of labor principle: <strong>Claude judges, Python counts.</strong> Claude does the work requiring reading comprehension (who is this, what happened, what does this imply). Python does everything mechanical (scanning for aliases, computing recency, diffing, rendering) so LLM calls stay few, small, and incremental.</p>
+
+  <h2 id="pipeline">4 · The extraction pipeline</h2>
+  <p><strong>Scanning is always deliberate.</strong> Nothing calls Claude on its own — no folder-watching, no background runs. The author clicks "Scan", the GUI shows a pre-run preview (which chapters changed, which Claude calls that implies, roughly how much text goes out, and which model will run it), and individual chapters can be unchecked before confirming. Steps per run:</p>
+  <ol>
+    <li><strong>Scan &amp; diff.</strong> Re-parse changed .docx files; chapters are content-hashed, and changed chapters are diffed <em>at paragraph level</em>: only changed paragraphs plus surrounding context go to Claude, not the whole chapter. Whitespace/punctuation-only changes are classified cosmetic and skip Claude entirely. Chapter order comes from the naming convention (<code>Ch 1</code>, <code>Ch 2</code>… in headings/filenames); work order within a story is set once in the GUI.</li>
+    <li><strong>Extract.</strong> For each changed chapter, one <code>claude -p</code> call with: the chapter text, the world's current entity roster (names + aliases + one-line summaries), story context, and relevant authorial notes. Claude returns JSON: entities present (with any new aliases), new candidate entities, events, relationships, open/closed plot threads, continuity facts, and dialogue voice samples.</li>
+    <li><strong>Index.</strong> Python rescans affected chapters (and, when alias lists changed, the whole corpus — it's cheap) for all known aliases, rebuilding the mention index: <em>(entity, work, chapter, position, count)</em>.</li>
+    <li><strong>Reconcile.</strong> New continuity facts are checked against recorded facts; contradictions become flags <em>unless</em> a misdirection/intent note covers them. New entities enter the approval queue. Threads and relationships merge into story/world state.</li>
+    <li><strong>Generate.</strong> Pages whose underlying data changed are re-drafted by Claude (page-scoped calls with the entity's full mention history, facts, notes). Minor entities below a mention threshold get Python-templated <em>stub pages</em> (type, aliases, mentions, last-seen, co-occurrences) with no Claude call at all; Claude prose is reserved for major entities or explicit request. Known-entity updates auto-apply; new-entity pages wait for approval. The HTML wiki and dashboard re-render.</li>
+  </ol>
+  <h3>Python-first categorization</h3>
+  <p>Fiction is regular text: capitalized names, quoted dialogue, typographic scene breaks. Python exploits that to narrow what Claude is asked and how much text rides along:</p>
+  <div class="table-wrap"><table>
+    <tr><th>Heuristic</th><th>What Python does</th><th>What's left for Claude</th><th>Phase</th></tr>
+    <tr><td>Paragraph diffing</td><td>Send only changed paragraphs + context; skip cosmetic edits outright</td><td>Reading the genuinely new text</td><td><span class="phase">v1</span></td></tr>
+    <tr><td>Stub pages</td><td>Template pages for minor entities straight from the database</td><td>Prose for major entities only</td><td><span class="phase">v1</span></td></tr>
+    <tr><td>New-entity candidates</td><td>Flag recurring capitalized non-dictionary tokens matching no known alias</td><td>Confirming identity and aliases, guided by the candidate list</td><td><span class="phase">v2</span></td></tr>
+    <tr><td>Co-occurrence edges</td><td>Count entity pairs sharing scenes/paragraphs; weight graph edges</td><td>Labeling edge types, once per pair above threshold</td><td><span class="phase">v2</span></td></tr>
+    <tr><td>Dialogue attribution</td><td>Regex quoted spans; attribute via "said X" tags; collect quotes per character</td><td>Short speech-pattern summaries from pre-selected quotes</td><td><span class="phase">v3</span></td></tr>
+    <tr><td>Scene/POV segmentation</td><td>Split on scene breaks; infer POV from name dominance in narration</td><td>Only low-confidence chapters</td><td><span class="phase">v3</span></td></tr>
+    <tr><td>Entity-type guessing</td><td>Titles → character, prepositions → location, "the X" → faction; pre-fills approval queue</td><td>Nothing; the author reviews the queue anyway</td><td><span class="phase">v3</span></td></tr>
+    <tr><td>Date/time regex</td><td>Catch explicit dates and "N days later" with per-world calendar vocab</td><td>Relative/implied chronology in refine passes</td><td><span class="phase">v3</span></td></tr>
+  </table></div>
+  <div class="callout">
+    <p><strong>Incrementality is the contract, and tokens are the budget.</strong> Adding one chapter to a 150k-word world costs one extraction call plus a handful of page-generation calls — never a full re-read. Extraction and page generation are separately triggerable: an "extract only" run updates the database and staleness dashboard (the daily-use core) without spending any tokens on page prose, and page regeneration can be deferred and batched until the author actually wants to read the affected pages. Full rebuilds exist only as an explicit "reprocess world" button for schema changes or prompt improvements.</p>
+  </div>
+
+  <h2 id="staleness">5 · Mentions &amp; staleness</h2>
+  <p>The defining feature. Every entity, thread, and lore concept tracks:</p>
+  <ul>
+    <li><strong>Last mentioned (story)</strong> — most recent mention in the story's reading order, expressed as chapter-distance from the current end ("last seen Ch 4, <strong>14 chapters ago</strong>").</li>
+    <li><strong>Last mentioned (world)</strong> — most recent mention anywhere in the world, across stories.</li>
+    <li><strong>Mention density</strong> — counts per chapter, rendered as a sparkline on the entity page, so fading presence is visible before it becomes absence.</li>
+  </ul>
+  <p>Staleness is measured in <em>chapters of reading-order distance</em>, not words or dates. The dashboard sorts by it, filterable by entity type and story. Entities can be marked <em>dormant</em> (intentionally offstage — dead, departed, book-2 material) to silence them without deleting history.</p>
+
+  <h2 id="notes">6 · Authorial notes</h2>
+  <p>Notes are first-class objects, written by the author, <strong>never modified or overwritten by generation</strong>. They attach to anything — an entity, a specific fact, a thread, a chapter, a flag — or float free.</p>
+  <div class="table-wrap"><table>
+    <tr><th>Type</th><th>Meaning</th><th>Effect on the system</th></tr>
+    <tr><td><strong>Intent</strong></td><td>What's really going on ("the mentor is the villain")</td><td>Shown on pages in an "author's layer"; included in Claude's context</td></tr>
+    <tr><td><strong>Misdirection</strong></td><td>The text deliberately implies something false</td><td>Suppresses matching continuity flags; pages render <em>text says</em> vs <em>truth is</em></td></tr>
+    <tr><td><strong>Planned</strong></td><td>Future payoff or development ("resolve in book 2")</td><td>Appears in the threads view; nags if the target story ends without it</td></tr>
+    <tr><td><strong>Retcon</strong></td><td>An earlier statement is superseded</td><td>Old fact marked obsolete rather than contradictory</td></tr>
+  </table></div>
+  <p>A <strong>quick-capture inbox</strong> (always-visible box in the GUI) lets the author jot a note in seconds without filing it; inbox notes are sorted onto entities later, manually or with Claude's suggested filing.</p>
+  <p>All relevant notes are injected into extraction and page-generation prompts, so Claude writes pages that are aware of intent — the wiki describes the story as its author understands it, not as a naive reader would.</p>
+
+  <h3>Audience understanding</h3>
+  <p>The counterpart to the author's layer: for each story — and for each entity and thread within it — Claude maintains an estimate of the <em>reader's</em> current state, as of the latest chapter:</p>
+  <ul>
+    <li><strong>Knows</strong> — facts an attentive reader has been told outright.</li>
+    <li><strong>Believes</strong> — impressions the text has created, including <em>false</em> beliefs deliberately induced by misdirection. This is where misdirection notes pay off: the reader model shows the gap between what the audience believes and what the author knows to be true, so every active deception is visible and managed rather than half-remembered.</li>
+    <li><strong>Wonders</strong> — the open questions the text has raised that a reader would currently be tracking.</li>
+  </ul>
+  <p>The estimate is <strong>recency-biased</strong>: readers forget too, so information from recent chapters is weighted as vivid while early-chapter details decay toward "was told once, long ago" — surfacing facts the author is relying on that the reader has likely lost. Rendered as an "Audience understanding" panel on entity and thread pages, plus a story-level <em>state of the reader</em> page summarizing where the audience stands as the story ends so far. Updated during page generation for any entity/story whose chapters changed.</p>
+
+  <h2 id="data">7 · Data model</h2>
+  <p>SQLite, one database for the whole library. Principal tables:</p>
+  <pre><code>worlds        id, name
+stories       id, world_id, name, order
+works         id, story_id, title, source_path, order, content_hash
+chapters      id, work_id, ordinal, title, text, content_hash
+entities      id, world_id, type(character|location|faction|concept|item),
+              name, status(active|dormant|pending_approval), shared_across_worlds
+aliases       entity_id, alias, approved
+mentions      entity_id, chapter_id, position, count
+facts         id, entity_id, chapter_id, statement, status(canon|obsolete|flagged)
+relationships entity_a, entity_b, type, chapter_id_first_seen
+threads       id, story_id, description, planted_chapter_id,
+              resolved_chapter_id (nullable), status(open|paid_off|abandoned)
+events        id, story_id, chapter_id, description, in_world_date (nullable)
+knowledge     character_id, fact_id, learned_chapter_id      -- who knows what
+reader_model  id, story_id, entity_id (nullable = story-level),
+              knows, believes, wonders, as_of_chapter_id     -- audience understanding
+notes         id, type(intent|misdirection|planned|retcon|inbox),
+              body, target_kind, target_id (nullable), created_at
+pages         id, entity_id, html, generated_at, prior_html  -- one-step rollback
+flags         id, kind(continuity|terminology|knowledge), detail,
+              status(open|dismissed|suppressed_by_note)
+token_log     id, run_id, task, model, world_id, input_tokens, output_tokens,
+              overridden_cap (bool), created_at                -- budget tracking
+runs          id, kind(scan|refine|generate|rebuild), model, target_entities,
+              status, created_at                               -- run history</code></pre>
+
+  <h2 id="gui">8 · The GUI</h2>
+  <p>Browser UI served locally by FastAPI. Screens:</p>
+  <ul>
+    <li><strong>Dashboard</strong> (home, per world) — staleness-sorted entity list with type filters; open threads with age; open flags; a "run pipeline" control with per-chapter progress; a persistent token budget meter (spent / remaining this window, reset time). This screen is the product.</li>
+    <li><strong>Wiki viewer</strong> — the generated wiki itself: entity pages (bio, arc, relationships, appearances with sparkline, author's layer), chapter summaries, story timelines. Inline edit on any page; manual edits are marked and protected from regeneration.</li>
+    <li><strong>Approval queue</strong> — new entities and aliases await approval; merge tool for duplicates ("Beth" = "Elizabeth"); this is the misidentification firewall.</li>
+    <li><strong>Notes</strong> — quick-capture inbox, filing view, notes browser by type/target.</li>
+    <li><strong>Threads &amp; flags</strong> — setup/payoff board, continuity and terminology flags with dismiss/suppress actions.</li>
+    <li><strong>Graph</strong> — Cytoscape.js relationship map per world, filterable by story and relationship type.</li>
+    <li><strong>Library</strong> — worlds, stories, works, ordering, source-folder configuration.</li>
+  </ul>
+
+  <h2 id="tools">9 · Authorial toolset</h2>
+  <p>Everything below rides on data the core pipeline already extracts — each is one extraction field plus one view.</p>
+  <div class="table-wrap"><table>
+    <tr><th>Tool</th><th>What it does</th><th>Phase</th></tr>
+    <tr><td>Staleness dashboard</td><td>Last-mentioned tracking, story- and world-scoped; dormant marking</td><td><span class="phase">v1</span></td></tr>
+    <tr><td>Setup/payoff tracker</td><td>Planted-in / paid-off-in pairs; unpaid setups surface on the dashboard</td><td><span class="phase">v2</span></td></tr>
+    <tr><td>Dropped-thread detection</td><td>Claude flags unresolved promises and mysteries as open threads</td><td><span class="phase">v2</span></td></tr>
+    <tr><td>Continuity checks</td><td>Contradiction flags on facts, intent-note aware</td><td><span class="phase">v2</span></td></tr>
+    <tr><td>Relationship graph</td><td>Interactive who-connects-to-whom map</td><td><span class="phase">v2</span></td></tr>
+    <tr><td>Audience understanding</td><td>Reader model per story/entity: knows / believes / wonders, recency-biased; exposes the belief-vs-truth gap misdirection creates</td><td><span class="phase">v2</span></td></tr>
+    <tr><td>Who-knows-what ledger</td><td>Per-character knowledge state by chapter; catches impossible knowledge</td><td><span class="phase">v3</span></td></tr>
+    <tr><td>In-world timeline</td><td>Chronology from extracted date/time references; flags impossible gaps</td><td><span class="phase">v3</span></td></tr>
+    <tr><td>Character voice sheets</td><td>Speech patterns, tics, representative quotes per character</td><td><span class="phase">v3</span></td></tr>
+    <tr><td>POV &amp; pacing stats</td><td>Per-chapter POV, word counts, cast presence; screen-time imbalance</td><td><span class="phase">v3</span></td></tr>
+    <tr><td>Terminology guard</td><td>Fuzzy-match drift detection on invented names and terms (pure Python)</td><td><span class="phase">v3</span></td></tr>
+    <tr><td>Series bible export</td><td>One-click Word/PDF bible per world or story, for editors and beta readers</td><td><span class="phase">v3</span></td></tr>
+  </table></div>
+
+  <h2 id="claude">10 · Claude integration</h2>
+  <p>The GUI shells out to the Claude Code CLI in headless mode — no API key, no per-token billing; runs on the author's subscription:</p>
+  <pre><code>claude -p --output-format json &lt; prompt.txt</code></pre>
+  <ul>
+    <li>Prompts are templated per task (extraction, page generation, thread detection…), each demanding a strict JSON schema; responses are validated in Python and retried once on schema failure, then queued for manual attention.</li>
+    <li>Context is assembled by Python: chapter text + entity roster + relevant notes. Chapters are well within a single context window; no chunking needed at chapter granularity.</li>
+    <li>Calls run in a background worker queue with per-chapter progress reported to the GUI; a failed chapter never blocks the rest of a run.</li>
+    <li>Every call's prompt and response are logged, so extraction quality can be audited and prompts improved over time.</li>
+  </ul>
+  <h3>Model selection &amp; layered passes</h3>
+  <p>Every run picks its model before it starts. The scan preview includes a model picker (Haiku, Sonnet, Opus, specific versions via <code>claude -p --model</code>), with per-task defaults in settings: cheap-and-broad for extraction, stronger for page prose. Which model produced each fact, alias, and page is recorded, so quality issues trace back to the model that made them.</p>
+  <p><strong>Per-model cost estimates, per selection.</strong> Once a scope is selected (chapters for a scan, entities for a refine), the preview shows the raw token estimate for that exact scope alongside the <em>weighted</em> budget cost for each available model, since subscription usage weights models very differently (Opus burns the limit several times faster than Sonnet; Haiku far slower). The estimates update live as chapters or entities are checked and unchecked, and the budget meter shows what would remain after the run under each model. Model weights live in config next to the window-size calibration.</p>
+  <p>This enables <strong>layered passes</strong>, the intended workflow for big corpora:</p>
+  <ol>
+    <li><strong>Broad pass (Haiku).</strong> Scan an entire 150k-word world cheaply. Catches the entity roster, mentions, obvious events and relationships. Populates the staleness dashboard fully.</li>
+    <li><strong>Polish pass (Sonnet/Opus), targeted.</strong> A dedicated "refine" run type: pick specific entities (or threads), and the tool re-reads only the chapters where those entities appear, with a prompt focused on them. Refined output merges over the broad pass: facts and relationships are upgraded, prior lower-model data is superseded rather than duplicated.</li>
+  </ol>
+  <p>Targeted refinement deliberately re-sends chapter text, which is fine: the once-per-change rule in the token economy governs automatic behavior, and a refine run is an explicit, previewed, budgeted choice like any other. The mention index marks refined entities so the GUI can show which parts of the wiki are Haiku-grade vs polished.</p>
+  <h3>House style: blunt prose, strictly enforced</h3>
+  <p>All generated wiki prose follows a strict house style. The goal is text that reads like an author's working notes, not like an LLM performing. The rules:</p>
+  <ul>
+    <li><strong>Blunt and factual.</strong> Short declarative sentences. State what happened and where. No throat-clearing, no "serves as", "plays a pivotal role", "it's worth noting", no summarizing sentences that restate the heading.</li>
+    <li><strong>Em-dashes are forbidden.</strong> Zero tolerance, including en-dashes used as em-dashes. Commas, periods, or parentheses instead.</li>
+    <li><strong>Banned constructions:</strong> "It's not A, it's B" and all variants ("not just A, but B", "less A than B"); rule-of-three flourishes; "little did X know"; rhetorical questions; hedging ("perhaps", "seems to", "arguably") unless the text genuinely leaves something ambiguous, in which case say "unclear" outright.</li>
+    <li><strong>No editorializing.</strong> The wiki records; it does not admire. "Kaeli kills the warden in Ch 12" beats any sentence containing "shocking", "poignant", or "masterfully".</li>
+  </ul>
+  <p>Enforcement is layered: the style rules are embedded in every page-generation prompt, and then a <strong>Python style linter</strong> checks the output deterministically before a page is accepted. Em-dash characters, banned phrases, and banned sentence patterns are regex checks against a configurable list; a failing page is regenerated once with the violations quoted back, and flagged for manual attention if it fails again. The banned list lives in config so new slop patterns can be added the moment one shows up.</p>
+  <h3>Token economy</h3>
+  <p>Minimizing LLM tokens is a design goal, not an optimization. Rules:</p>
+  <ul>
+    <li><strong>No call without a click.</strong> Every Claude invocation traces to a deliberate, previewed run the author confirmed.</li>
+    <li><strong>Each chapter's text is sent at most once per change.</strong> Extraction is the only step that reads manuscript text; everything downstream works from the extracted database.</li>
+    <li><strong>Context stays compact.</strong> The entity roster sent with extraction is names, aliases, and one-line summaries — never full pages or prior chapters. Only notes relevant to the chapter's known cast are included.</li>
+    <li><strong>Python before Claude.</strong> Mention indexing, staleness, terminology drift, sparklines, diffing, and rendering never touch the LLM; re-scans of the whole corpus are free.</li>
+    <li><strong>Pages regenerate lazily.</strong> Data updates (staleness, mentions, facts) land immediately from extraction; prose regeneration is batched and deferred until requested.</li>
+    <li><strong>Spend is visible.</strong> The run log shows per-run and cumulative text volume sent to Claude, so cost stays observable even on a subscription.</li>
+  </ul>
+  <h3>Token tracker &amp; budget limits</h3>
+  <p>Every <code>claude -p</code> response includes real usage figures (input/output tokens); the tool records them per call in a <code>token_log</code>. On top of that sits a self-imposed budget:</p>
+  <ul>
+    <li><strong>Rolling-window cap.</strong> Configurable as a percentage of the subscription's usage window — default <strong>20% per 5-hour window</strong>. Anthropic doesn't expose the plan's exact window capacity programmatically, so the window size in tokens is a setting the author calibrates once (and can adjust if runs start hitting the real limit unexpectedly); the tool's own spend within the window is tracked exactly.</li>
+    <li><strong>Budget meter in the GUI.</strong> A persistent header widget: tokens spent this window, tokens remaining under the cap, and when the window resets — so "how much do I have left?" is answered at a glance, before any run is confirmed.</li>
+    <li><strong>Pre-run enforcement.</strong> The scan preview shows the run's estimated token cost next to the remaining budget. A run that would exceed the cap is blocked with a clear message — and offers three outs: trim chapters from the run, wait for the window, or <strong>override</strong>.</li>
+    <li><strong>Overrides are per-run and logged.</strong> An override confirms once, applies to that run only, and is recorded in the token log — no standing "ignore the cap" state to forget about.</li>
+    <li><strong>History view.</strong> Spend per day/week/world in the run log, so it's obvious which worlds and which features cost what.</li>
+  </ul>
+
+  <h2 id="phasing">11 · Phasing</h2>
+  <ul>
+    <li><span class="phase">v1</span> <strong>The memory core.</strong> Library management, .docx ingestion, incremental extraction, mention index, staleness dashboard, entity pages, approval queue, authorial notes (all four types + inbox), HTML wiki + static export.</li>
+    <li><span class="phase">v2</span> <strong>The story tools.</strong> Threads/setup-payoff, continuity checks with note suppression, audience understanding (reader model), relationship graph.</li>
+    <li><span class="phase">v3</span> <strong>The craft tools.</strong> Knowledge ledger, in-world timeline, voice sheets, POV/pacing stats, terminology guard, bible export.</li>
+  </ul>
+  <p>v1 collects all the data v2 and v3 need, so nothing is reprocessed later — later phases are extraction fields plus views.</p>
+
+  <h2 id="risks">12 · Risks &amp; open questions</h2>
+  <div class="callout stale">
+    <p><strong>Known risks, with mitigations:</strong></p>
+    <ul>
+      <li><strong>Entity misidentification / alias collisions</strong> (two characters named "the Captain"). Mitigated by the approval queue, per-story alias scoping if needed, and merge/split tools.</li>
+      <li><strong>Chapter renumbering</strong> breaks hash-based diffing if chapters are reordered. Mitigate by matching on content hash first, ordinal second.</li>
+      <li><strong>Naming-convention drift</strong> in headings across older manuscripts. The library screen shows how each work parsed and allows manual chapter-split correction.</li>
+      <li><strong>Headless CLI variability</strong> — <code>claude -p</code> output format or auth may change across versions. Isolate behind one adapter module; log everything.</li>
+      <li><strong>Google Docs friction</strong> — manual .docx export is the sync bottleneck. Acceptable for v1; a Drive-sync ingester is a possible later add.</li>
+    </ul>
+  </div>
+  <p><strong>Open questions</strong> (deferrable to implementation): exact heading conventions in the existing manuscripts; whether the 150k world's three works are one story or several; whether extraction should also run on demand for a single pasted scene (pre-export drafts).</p>
+</main>

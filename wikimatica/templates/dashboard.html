@@ -1,0 +1,270 @@
+{% extends "base.html" %}
+{% block title %}{{ world.name }} · Wikimatica{% endblock %}
+{% block content %}
+<h1 style="margin-bottom:0.1rem">{{ world.name }}</h1>
+{% if world.tone %}<p class="muted" style="margin:0 0 0.5rem">{{ world.tone }}</p>{% endif %}
+
+
+<style>
+  .twocol { display:grid; grid-template-columns:repeat(auto-fit, minmax(20rem, 1fr));
+    gap:1rem; align-items:start; }
+  .activity { display:flex; align-items:center; gap:0.9rem; margin:0 0 1rem;
+    padding:0.5rem 0.8rem; border:1px solid var(--line); border-radius:8px; }
+</style>
+{# Inventory only: what the world CONTAINS. Outstanding work belongs to Todo
+   below, which counts it properly — a second "in the queue" tile here counted
+   just the entities and so disagreed with the decisions tally beside it. #}
+{{ stat_tiles([
+  {'n': tiles.entities, 'label': 'entities', 'href': wp ~ '/wiki'},
+  {'n': tiles.articles, 'label': 'articles', 'href': wp ~ '/wiki',
+   'title': 'Entities with a written article rather than a stub'},
+  {'n': tiles.chapters, 'label': 'chapters', 'href': wp ~ '/chapters'},
+  {'n': tiles.facts, 'label': 'canon facts', 'href': wp ~ '/search?facts=1',
+   'title': 'Every canon fact in one scrollable, searchable list'}]) }}
+
+{% if activity.total %}
+<div class="activity">
+  {{ sparkline(activity.days, label='facts recorded per day') }}
+  <span class="muted" style="font-size:0.88rem">{{ "{:,}".format(activity.total) }}
+    fact{{ 's' if activity.total != 1 }} recorded in the last
+    {{ activity.window }} days{% if activity.days[-1] %} ·
+    <strong>{{ activity.days[-1] }}</strong> today{% endif %}</span>
+</div>
+{% endif %}
+
+{# Workbench: find an entity or make one, without leaving the page you land
+   on. The jump box searches the same list the Ctrl+K switcher uses. #}
+<div class="page-head" style="position:static">
+  <div class="row" style="gap:0.5rem 0.8rem">
+    <label class="row" style="gap:0.4rem; flex:1; min-width:16rem">
+      <span class="muted" style="font-size:0.85rem">go to</span>
+      <input type="search" id="wb-jump" autocomplete="off" style="flex:1"
+             placeholder="Type an entity's name — Enter opens it"
+             oninput="wbFind()" onkeydown="wbKey(event)">
+    </label>
+    <button type="button" class="quiet" onclick="document.getElementById('wb-new').hidden = !document.getElementById('wb-new').hidden">＋ New entity</button>
+    <a href="{{ wp }}/scan"><button type="button" class="quiet">Scan for changes</button></a>
+    {# The count lives on the Todo tile; a second one here was a third
+       different number for the same page. #}
+    {% if todo.decisions %}
+    <a href="{{ wp }}/queue"><button type="button">{{ todo.decisions }} awaiting your ruling</button></a>
+    {% endif %}
+  </div>
+  <ul id="wb-hits" hidden style="list-style:none; margin:0.4rem 0 0; padding:0;
+      max-height:14rem; overflow-y:auto"></ul>
+  <form method="post" action="{{ wp }}/entities/new" id="wb-new" hidden
+        class="row" style="margin-top:0.5rem; gap:0.5rem">
+    <input type="text" name="name" placeholder="Name" required size="18">
+    <select name="etype">
+      {% for t in ['character','location','faction','concept','item'] %}
+      <option value="{{ t }}">{{ t }}</option>
+      {% endfor %}
+    </select>
+    <input type="text" name="aliases" placeholder="aliases, comma separated" size="20">
+    <input type="text" name="summary" placeholder="One-line summary" style="flex:1; min-width:12rem">
+    <button>Create</button>
+  </form>
+</div>
+<script>
+// Jump box over the switcher's index: same data, no extra endpoint.
+let wbItems = null;
+async function wbFind() {
+  const q = document.getElementById('wb-jump').value.trim().toLowerCase();
+  const list = document.getElementById('wb-hits');
+  if (!q) { list.hidden = true; list.innerHTML = ''; return; }
+  if (!wbItems) {
+    try {
+      wbItems = (await (await fetch('{{ wp }}/switcher.json')).json()).items || [];
+    } catch (e) { wbItems = []; }
+  }
+  // Aliases live in `extra`, so a misspelling finds its entity too.
+  const hits = wbItems.filter(i =>
+    (i.name + ' ' + (i.extra || '')).toLowerCase().includes(q)).slice(0, 8);
+  list.innerHTML = '';
+  hits.forEach(h => {
+    const li = document.createElement('li');
+    const a = document.createElement('a');
+    a.href = h.url;
+    a.textContent = h.name;
+    li.appendChild(a);
+    if (h.kind) {
+      const s = document.createElement('span');
+      s.className = 'muted';
+      s.style.fontSize = '0.8rem';
+      s.textContent = ' · ' + h.kind;
+      li.appendChild(s);
+    }
+    li.style.padding = '0.15rem 0';
+    list.appendChild(li);
+  });
+  list.hidden = !hits.length;
+}
+function wbKey(ev) {
+  if (ev.key !== 'Enter') return;
+  ev.preventDefault();
+  const first = document.querySelector('#wb-hits a');
+  if (first) location.href = first.href;
+}
+</script>
+
+{% if running %}
+<div class="card">
+  {% for r in running %}
+  <div class="row">
+    <span>⏳ {{ r.kind }} run #{{ r.id }} in progress (<span title="{{ r.model }}">{{ nick(r.model) }}</span>) ·
+      <a href="/world/{{ world.id }}/runs/{{ r.id }}">watch</a></span>
+    {% if r.detail.stopping %}
+    <span class="pill warn">stopping…</span>
+    {% else %}
+    <form method="post" action="/world/{{ world.id }}/runs/{{ r.id }}/stop" class="inline"
+          onsubmit="return confirm('Stop run #{{ r.id }}? In-flight LLM calls are killed; finished chapters are kept.')">
+      <button class="danger">STOP</button>
+    </form>
+    {% endif %}
+  </div>
+  {% endfor %}
+</div>
+{% endif %}
+
+{% if todo.decisions or todo.run %}
+<h2 style="margin-bottom:0.2rem">Todo</h2>
+<p class="muted" style="margin-top:0">Outstanding work.</p>
+
+{# Two tallies, because the work splits two ways: rulings only you can make,
+   and runs the LLM can do. Health's numbers ride along as the breakdown. #}
+<div class="tiles" style="margin-top:0.5rem">
+  {% if todo.decisions %}
+  <a class="tile hot" href="{{ wp }}/queue"
+     title="Everything on the Queue page: {{ todo.parts.queue }} new entities · {{ todo.parts.proposals }} proposed updates · {{ todo.parts.aliases }} aliases (flags are counted separately, on Health)">
+    <span class="n">{{ todo.decisions }}</span><br>
+    <span class="t">decisions</span></a>
+  {% endif %}
+  {% if todo.run %}
+  <a class="tile" href="{{ wp }}/todo"
+     title="{{ todo.parts.stubs }} stubs · {{ todo.parts.outdated }} outdated articles · {{ todo.parts.unscanned }} chapters to scan">
+    <span class="n">{{ todo.run }}</span><br>
+    <span class="t">to run</span></a>
+  {% endif %}
+  {% for kind, n in todo.health.kinds.items() %}
+  <a class="tile" href="{{ wp }}/health#flags"
+     title="Continuity and terminology the scans flagged">
+    <span class="n">{{ n }}</span><br>
+    <span class="t">{{ kind }}</span></a>
+  {% endfor %}
+  {% if todo.health.threads %}
+  <a class="tile" href="{{ wp }}/health#open-threads">
+    <span class="n">{{ todo.health.threads }}</span><br>
+    <span class="t">open threads</span></a>
+  {% endif %}
+  {% if todo.health.quiet %}
+  <a class="tile" href="{{ wp }}/health#staleness"
+     title="Every entity the Health staleness list shows — the same count as its &quot;N shown&quot;, thin one-offs excluded">
+    <span class="n">{{ todo.health.quiet }}</span><br>
+    <span class="t">stale</span></a>
+  {% endif %}
+</div>
+
+{# The two tallies get matching detail: what is waiting on YOU, and what is
+   waiting on a run. Each column previews and links to its full page. #}
+<div class="twocol">
+  {% if todo.decisions %}
+  <div>
+    <h3 style="margin-top:0.4rem">Needs your ruling
+      <span class="pill warn">{{ todo.decisions }}</span></h3>
+    <div class="card" style="padding:0.5rem 0.9rem">
+      {% if needs.queue %}
+      <p class="nglabel" style="margin:0.1rem 0 0.2rem">New entities · {{ todo.parts.queue }}</p>
+      {% for e in needs.queue %}
+      <div class="row" style="gap:0.5rem; padding:0.15rem 0">
+        <span style="flex:1">{{ e.name }}</span>
+        <span class="pill">{{ e.type }}</span>
+        {% if e.dup_hint_entity_id %}<span class="pill warn">possible duplicate</span>{% endif %}
+      </div>
+      {% endfor %}
+      {% endif %}
+      {% if needs.proposals %}
+      <p class="nglabel" style="margin:0.5rem 0 0.2rem">Proposed updates · {{ todo.parts.proposals }}</p>
+      {% for p in needs.proposals %}
+      <div class="row" style="gap:0.5rem; padding:0.15rem 0">
+        <span style="flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap"
+              title="{{ p.current }}">{{ p.target_label }}</span>
+        <span class="pill warn">{{ {'obsolete': 'mark obsolete', 'retype': 'recategorize',
+          'move': 'move fact', 'dedup': 'duplicate facts'}.get(p.action, 'rewrite') }}</span>
+      </div>
+      {% endfor %}
+      {% endif %}
+      {% if needs.aliases %}
+      <p class="nglabel" style="margin:0.5rem 0 0.2rem">New aliases · {{ todo.parts.aliases }}</p>
+      {% for a in needs.aliases %}
+      <div class="row" style="gap:0.5rem; padding:0.15rem 0">
+        <span style="flex:1"><strong>{{ a.alias }}</strong>
+          <span class="muted">→ {{ a.name }}</span></span>
+      </div>
+      {% endfor %}
+      {% endif %}
+      {% if todo.parts.flags %}
+      <p class="muted" style="margin:0.5rem 0 0; font-size:0.82rem">
+        plus {{ todo.parts.flags }} flag{{ 's' if todo.parts.flags != 1 }} on
+        <a href="{{ wp }}/health#flags">Health</a></p>
+      {% endif %}
+      <p style="margin:0.55rem 0 0"><a href="{{ wp }}/queue">Rule on these →</a></p>
+    </div>
+  </div>
+  {% endif %}
+  {% if todo.run %}
+  <div>
+    <h3 style="margin-top:0.4rem">Needs a run
+      <span class="pill">{{ todo.run }}</span></h3>
+    <div class="card" style="padding:0.5rem 0.9rem">
+      {% if todo.parts.unscanned %}
+      <p class="nglabel" style="margin:0.1rem 0 0.2rem">Chapters to scan · {{ todo.parts.unscanned }}</p>
+      {% endif %}
+      {% if needs.stubs %}
+      <p class="nglabel" style="margin:0.5rem 0 0.2rem">Stubs · {{ needs.stub_total }}</p>
+      {% for e in needs.stubs[:6] %}
+      <div class="row" style="gap:0.5rem; padding:0.15rem 0">
+        <a href="{{ wp }}/entity/{{ e.id }}" style="flex:1">{{ e.name }}</a>
+        <span class="pill">{{ e.type }}</span>
+        <span class="muted mono" style="font-size:0.78rem">{{ e.mentions }}×</span>
+      </div>
+      {% endfor %}
+      {% endif %}
+      {% if needs.outdated %}
+      <p class="nglabel" style="margin:0.5rem 0 0.2rem">Out of date · {{ needs.outdated_total }}</p>
+      {% for e in needs.outdated[:6] %}
+      <div class="row" style="gap:0.5rem; padding:0.15rem 0">
+        <a href="{{ wp }}/entity/{{ e.id }}" style="flex:1">{{ e.name }}</a>
+        <span class="pill warn">+{{ e.new_facts }} facts</span>
+      </div>
+      {% endfor %}
+      {% endif %}
+      <p style="margin:0.55rem 0 0"><a href="{{ wp }}/todo">See everything to run →</a></p>
+    </div>
+  </div>
+  {% endif %}
+</div>
+{% endif %}
+
+{% if needs.recent %}
+<h2>Recently touched</h2>
+<div class="card" style="padding:0.5rem 0.9rem">
+  {% for e in needs.recent %}
+  <div class="row" style="gap:0.5rem; padding:0.15rem 0">
+    <a href="{{ wp }}/entity/{{ e.id }}" style="flex:1">{{ e.name }}</a>
+    <span class="pill">{{ e.type }}</span>
+    <span class="muted mono" style="font-size:0.78rem">{{ fmt_time(e.touched) }}</span>
+  </div>
+  {% endfor %}
+</div>
+{% endif %}
+
+<details style="margin-top:1.5rem">
+  <summary class="muted" style="cursor:pointer">All features — every page this
+    world offers</summary>
+  <p class="muted" style="margin:0.4rem 0">
+    {% for g in nav_groups if g.world %}<strong>{{ g.label }}:</strong>
+      {% for it in g["items"] %}<a href="{{ wp ~ it.path }}">{{ it.label }}</a>{{ ' · ' if not loop.last }}{% endfor %}<br>
+    {% endfor %}
+    <a href="{{ wp }}/features">The full directory, with what each page is for →</a></p>
+</details>
+{% endblock %}

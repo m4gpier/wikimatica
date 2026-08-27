@@ -1,0 +1,388 @@
+{# Shared relationship-graph widget. Every graph in the app (world, group,
+   entity ego) renders through this macro so they all have the same features:
+   type-colored nodes sized by mentions, relationship-colored edges with
+   direction arrows, tap-to-spotlight with a persistent info panel (works on
+   touch), find-in-graph, entity-type filters, a time scrubber over reading
+   order, fit/enlarge controls, and a legend.
+
+   Usage:  {% from "_graph.html" import graph_widget %}
+           {{ graph_widget('/world/1/graph.json', uid='gw1', height='66vh') }}
+   defer=true renders the shell but skips fetching until the page calls
+   AWGraph.init(document.getElementById(uid)). #}
+{% macro graph_widget(url, uid='gw', height='60vh', defer=false, center=false) %}
+<div class="gw" id="{{ uid }}" data-url="{{ url }}" data-center="{{ '1' if center }}">
+  <div class="row gw-bar" style="gap:0.5rem; margin-bottom:0.4rem">
+    <input type="search" class="gw-find" placeholder="Find in graph…"
+           style="min-width:9rem; flex:1; max-width:16rem">
+    <span class="row gw-typepills" style="gap:0.3rem"></span>
+    <button type="button" class="quiet gw-fit" title="Re-center and zoom to fit">Fit</button>
+    <button type="button" class="quiet gw-grow" title="Toggle a taller canvas">⛶</button>
+    <label class="muted" style="font-size:0.78rem; display:flex; align-items:center; gap:0.3rem"
+           title="How long the lines between names want to be">
+      length <input type="range" class="gw-len" min="0.3" max="2.5" step="0.1" style="width:5.5rem"></label>
+    <label class="muted" style="font-size:0.78rem; display:flex; align-items:center; gap:0.3rem"
+           title="How strongly names push apart from each other">
+      strength <input type="range" class="gw-spread" min="10" max="120" step="5" style="width:5.5rem"></label>
+  </div>
+  <div class="gw-canvas" style="height:{{ height }}; background:var(--surface);
+       border:1px solid var(--line); border-radius:6px"></div>
+  <div class="row gw-scrub-row" style="margin-top:0.4rem; display:none">
+    <span class="mono muted" style="font-size:0.8rem">time</span>
+    <input type="range" class="gw-scrub" min="0" value="0" style="flex:1"
+           title="Show the web as it stood at this point in the story">
+    <span class="mono gw-scrub-label" style="min-width:9rem"></span>
+  </div>
+  <p class="muted gw-info" style="min-height:2.4rem; margin:0.4rem 0 0; font-size:0.9rem">
+    Tap a name to spotlight its connections — tap it again to open the article.
+    Tap a line to read the relationship.</p>
+  <div class="row gw-legend" style="margin-top:0.3rem; font-size:0.8rem; gap:0.8rem"></div>
+  <p class="muted gw-empty" style="display:none">No relationships recorded yet.
+    Relationships accumulate during scans and consolidate during prose passes.</p>
+</div>
+{% if not defer %}<script>(window.AWGraphBoot = window.AWGraphBoot || []).push('{{ uid }}');</script>{% endif %}
+{% endmacro %}
+
+{% macro graph_widget_js() %}
+<script>
+window.AWGraphBoot = window.AWGraphBoot || [];
+window.AWGraph = window.AWGraph || (() => {
+  // Colors come from the theme variables so every theme (and dark mode)
+  // restyles the graph too.
+  const cssVar = name => getComputedStyle(document.documentElement)
+    .getPropertyValue(name).trim() || '#888888';
+  const TYPE_COLORS = { get character() { return cssVar('--type-character'); },
+                        get location() { return cssVar('--type-location'); },
+                        get faction() { return cssVar('--type-faction'); },
+                        get concept() { return cssVar('--type-concept'); },
+                        get item() { return cssVar('--type-item'); } };
+  const TYPE_LABELS = { character:'characters', location:'locations',
+                        faction:'factions', concept:'concepts', item:'items' };
+  const REL_COLORS = [
+    [/family|variant|sibling|parent|sister|brother/, '--rel-family', 'family / variant'],
+    [/enemy|rival|hostil/, '--rel-enemy', 'enemy / rival'],
+    [/romantic|love/, '--rel-romantic', 'romantic'],
+    [/ally|friend|loyal/, '--rel-ally', 'ally / friend'],
+  ];
+  function relColor(t) {
+    t = (t || '').toLowerCase();
+    for (const [re, varName] of REL_COLORS) if (re.test(t)) return cssVar(varName);
+    return cssVar('--rel-other');
+  }
+  let libsP = null;
+  function loadScript(src) {
+    return new Promise((ok, bad) => {
+      const s = document.createElement('script');
+      s.src = src; s.onload = ok; s.onerror = bad;
+      document.body.appendChild(s);
+    });
+  }
+  function libs() {
+    if (!libsP) libsP = (async () => {
+      if (!window.cytoscape) await loadScript('https://unpkg.com/cytoscape@3/dist/cytoscape.min.js');
+      if (!window.cola) await loadScript('https://unpkg.com/webcola@3/WebCola/cola.min.js');
+      if (!window.cytoscapeCola) await loadScript('https://unpkg.com/cytoscape-cola@2/cytoscape-cola.js');
+    })();
+    return libsP;
+  }
+
+  async function init(root) {
+    if (!root || root.dataset.gwLoaded) return;
+    root.dataset.gwLoaded = '1';
+    await libs();
+    const data = await (await fetch(root.dataset.url)).json();
+    const canvas = root.querySelector('.gw-canvas');
+    const info = root.querySelector('.gw-info');
+    const infoDefault = info.textContent;
+    if (!data.nodes.length) {
+      root.querySelector('.gw-empty').style.display = '';
+      root.querySelector('.gw-bar').style.display = 'none';
+      canvas.style.display = 'none';
+      info.style.display = 'none';
+      return;
+    }
+    const ink = getComputedStyle(document.body).color;
+    const paper = getComputedStyle(document.body).backgroundColor;
+    const isEgo = root.dataset.center === '1';
+    const cy = root._cy = cytoscape({
+      container: canvas,
+      elements: data,
+      style: [
+        { selector: 'node', style: {
+            'label': 'data(label)',
+            'background-color': ele => TYPE_COLORS[ele.data('etype')] || '#888',
+            'border-width': ele => ele.data('center') ? 3 : 0,
+            'border-color': ink,
+            'width': ele => 18 + Math.sqrt(ele.data('mentions') || 1) * 2.2,
+            'height': ele => 18 + Math.sqrt(ele.data('mentions') || 1) * 2.2,
+            'font-size': '11px', 'color': ink,
+            'text-valign': 'bottom', 'text-margin-y': '4px',
+            'transition-property': 'opacity', 'transition-duration': '0.15s' } },
+        { selector: 'edge', style: {
+            'label': 'data(label)', 'font-size': '9px', 'curve-style': 'bezier',
+            'line-color': ele => relColor(ele.data('reltype')),
+            'line-opacity': 0.55,
+            'width': 2, 'color': ink,
+            'text-rotation': 'autorotate', 'text-opacity': 0,
+            'text-background-color': paper,
+            'text-background-opacity': 0.75, 'text-background-padding': '2px',
+            'target-arrow-shape': ele => ele.data('directed') ? 'triangle' : 'none',
+            'target-arrow-color': ele => relColor(ele.data('reltype')),
+            'arrow-scale': 1.2,
+            'transition-property': 'opacity, text-opacity',
+            'transition-duration': '0.15s' } },
+        { selector: '.faded', style: { 'opacity': 0.08 } },
+        { selector: '.dim', style: { 'opacity': 0.15 } },
+        { selector: '.lit-edge', style: { 'text-opacity': 1, 'line-opacity': 1,
+            'width': 3 } },
+        { selector: '.gw-hidden', style: { 'display': 'none' } },
+      ],
+    });
+    // Seed positions on a phyllotaxis disc before physics starts: cytoscape's
+    // default layout is a grid — often a single ROW — and cola can crawl out
+    // of that line for ages or settle inside it. A spread-out 2D start gives
+    // the simulation real momentum. Ego graphs keep their center node centered.
+    const nodeCount = cy.nodes().length;
+    const seedR = 60 + 40 * Math.sqrt(nodeCount);
+    let seedI = 0;
+    cy.nodes().forEach(n => {
+      if (isEgo && n.data('center')) { n.position({ x: 0, y: 0 }); return; }
+      const k = ++seedI;
+      const r = seedR * Math.sqrt(k / Math.max(1, nodeCount));
+      const a = k * 2.399963;   // golden angle: even spread, no spokes
+      n.position({ x: r * Math.cos(a), y: r * Math.sin(a) });
+    });
+    // Obsidian-style live physics; dragging a node tugs its neighborhood.
+    // Line length and repulsion strength are user-tunable, remembered per browser.
+    let edgeMult = Number(localStorage.getItem('gw-edge-mult')) || 1;
+    let spread = Number(localStorage.getItem('gw-spread')) || 45;
+    let layout = null;
+    // Central clamp: the infinite simulation runs inside a fixed box scaled
+    // to the cast (and the length slider), so the web can breathe but never
+    // wander out of frame — no more chasing a drifting graph with Fit.
+    function clampBox() {
+      const side = 2 * (seedR + 140) * Math.max(1, Math.sqrt(edgeMult));
+      return { x1: -side / 2, y1: -side / 2, w: side, h: side };
+    }
+    function runLayout() {
+      if (layout) layout.stop();
+      layout = cy.layout({ name: 'cola', infinite: true, fit: false, animate: true,
+                           nodeSpacing: spread,
+                           boundingBox: clampBox(),
+                           // Edge length by co-occurrence: entities sharing many
+                           // chapters pull close; rarely-connected ones sit far.
+                           edgeLength: e => {
+                             const co = e.data('weight') || 0;
+                             const base = 330 / (1 + Math.sqrt(co));
+                             return Math.max(70, base + 4 * (e.data('label') || '').length) * edgeMult;
+                           } });
+      layout.run();
+    }
+    runLayout();
+    // The box bounds the simulation, but a hand-drag can drop a node beyond
+    // it (the physics may be asleep by then). Clamp on release so nothing
+    // can be parked out of frame.
+    cy.on('free', 'node', ev => {
+      const b = clampBox(), p = ev.target.position();
+      const x = Math.max(b.x1 + 30, Math.min(b.x1 + b.w - 30, p.x));
+      const y = Math.max(b.y1 + 30, Math.min(b.y1 + b.h - 30, p.y));
+      // A direct set, not animate(): animations ride requestAnimationFrame,
+      // which a hidden tab never fires — the clamp must not depend on it.
+      if (x !== p.x || y !== p.y) ev.target.position({ x, y });
+    });
+    cy.center(); cy.fit(undefined, 55);
+    // Refit once the physics has spread things out.
+    setTimeout(() => { cy.center(); cy.fit(undefined, 55); }, 1000);
+    const lenSlider = root.querySelector('.gw-len');
+    const spreadSlider = root.querySelector('.gw-spread');
+    lenSlider.value = edgeMult;
+    spreadSlider.value = spread;
+    lenSlider.addEventListener('input', () => {
+      edgeMult = Number(lenSlider.value);
+      localStorage.setItem('gw-edge-mult', edgeMult);
+      runLayout();
+    });
+    spreadSlider.addEventListener('input', () => {
+      spread = Number(spreadSlider.value);
+      localStorage.setItem('gw-spread', spread);
+      runLayout();
+    });
+
+    // ----- spotlight + info panel -----
+    let lockedId = null;
+    function highlight(n) {
+      const hood = n.closedNeighborhood();
+      cy.elements().removeClass('faded lit-edge');
+      cy.elements().not(hood).addClass('faded');
+      n.connectedEdges().addClass('lit-edge');
+    }
+    function clearHl() {
+      cy.elements().removeClass('faded lit-edge');
+      lockedId = null;
+      info.textContent = infoDefault;
+    }
+    function nodeInfo(n) {
+      const d = n.data();
+      const deg = n.connectedEdges().length;
+      info.innerHTML = '';
+      const a = document.createElement('a');
+      a.href = d.url; a.textContent = d.label; a.style.fontWeight = '600';
+      info.appendChild(a);
+      const rest = document.createElement('span');
+      rest.textContent = ' — ' + (d.etype || '?') + ' · '
+        + (d.mentions || 0).toLocaleString() + ' mentions · '
+        + deg + ' connection' + (deg === 1 ? '' : 's') + ' · tap again to open';
+      info.appendChild(rest);
+    }
+    function edgeInfo(e) {
+      const d = e.data();
+      const src = cy.getElementById(d.source).data('label');
+      const tgt = cy.getElementById(d.target).data('label');
+      const arrow = d.directed ? ' → ' : ' ↔ ';
+      let txt = src + arrow + tgt + (d.label ? ' (' + d.label + ')' : '') + '. ';
+      if (d.overview) txt += d.overview
+        + (d.as_of ? ' (true as of Ch ' + d.as_of + ')' : '');
+      else txt += 'No overview recorded for this relationship yet.';
+      info.textContent = txt;
+    }
+    cy.on('tap', 'node', evt => {
+      const n = evt.target;
+      if (lockedId === n.id()) { window.location = n.data('url'); return; }
+      lockedId = n.id();
+      highlight(n);
+      nodeInfo(n);
+    });
+    cy.on('tap', 'edge', evt => {
+      cy.elements().removeClass('lit-edge');
+      evt.target.addClass('lit-edge');
+      edgeInfo(evt.target);
+    });
+    cy.on('tap', evt => { if (evt.target === cy) clearHl(); });
+    cy.on('mouseover', 'node', evt => { if (!lockedId) highlight(evt.target); });
+    cy.on('mouseout', 'node', () => {
+      if (!lockedId) cy.elements().removeClass('faded lit-edge');
+    });
+
+    // ----- combined filters: type pills × time scrubber -----
+    const typesOff = new Set();
+    const scrub = root.querySelector('.gw-scrub');
+    const total = data.total_chapters || 0;
+    function refresh() {
+      const v = scrub ? Number(scrub.value) : Infinity;
+      const scrubOn = total > 1;
+      cy.batch(() => {
+        cy.nodes().forEach(n => {
+          const fp = n.data('first_pos');
+          const hidden = typesOff.has(n.data('etype'))
+            || (scrubOn && fp !== null && fp !== undefined && fp > v);
+          n.toggleClass('gw-hidden', hidden);
+        });
+        cy.edges().forEach(e => {
+          const fp = e.data('first_pos');
+          const hidden = e.source().hasClass('gw-hidden')
+            || e.target().hasClass('gw-hidden')
+            || (scrubOn && fp !== null && fp !== undefined && fp > v);
+          e.toggleClass('gw-hidden', hidden);
+        });
+      });
+    }
+    const pills = root.querySelector('.gw-typepills');
+    const present = [...new Set(data.nodes.map(n => n.data.etype))];
+    present.sort();
+    for (const t of present) {
+      if (present.length < 2) break;   // one type: a filter is noise
+      const s = document.createElement('span');
+      s.className = 'pill kind-pill active';
+      s.style.cursor = 'pointer';
+      s.innerHTML = '<span style="display:inline-block;width:0.55em;height:0.55em;'
+        + 'border-radius:50%;background:' + (TYPE_COLORS[t] || '#888')
+        + ';margin-right:0.3em"></span>' + (TYPE_LABELS[t] || t);
+      s.onclick = () => {
+        if (typesOff.has(t)) typesOff.delete(t); else typesOff.add(t);
+        s.classList.toggle('active', !typesOff.has(t));
+        refresh();
+      };
+      pills.appendChild(s);
+    }
+
+    // ----- time scrubber: watch the web grow across the reading order -----
+    if (total > 1 && scrub) {
+      const row = root.querySelector('.gw-scrub-row');
+      const label = root.querySelector('.gw-scrub-label');
+      row.style.display = '';
+      scrub.max = total - 1;
+      scrub.value = total - 1;
+      const marks = data.marks || [];
+      const apply = () => {
+        const v = Number(scrub.value);
+        refresh();
+        const m = marks[v];
+        label.textContent = v >= total - 1 ? 'latest chapter'
+          : 'through Ch ' + (m ? m.ordinal : v + 1);
+      };
+      scrub.addEventListener('input', apply);
+      apply();
+    }
+
+    // ----- find in graph -----
+    const find = root.querySelector('.gw-find');
+    find.addEventListener('input', () => {
+      const q = find.value.trim().toLowerCase();
+      cy.nodes().removeClass('dim');
+      if (!q) return;
+      cy.nodes().forEach(n => {
+        if (!(n.data('label') || '').toLowerCase().includes(q)) n.addClass('dim');
+      });
+    });
+    find.addEventListener('keydown', ev => {
+      if (ev.key !== 'Enter') return;
+      const q = find.value.trim().toLowerCase();
+      if (!q) return;
+      const hits = cy.nodes().filter(n =>
+        (n.data('label') || '').toLowerCase().includes(q) && !n.hasClass('gw-hidden'));
+      if (hits.length) {
+        cy.animate({ fit: { eles: hits, padding: 80 }, duration: 250 });
+        if (hits.length === 1) { lockedId = hits[0].id(); highlight(hits[0]); nodeInfo(hits[0]); }
+      }
+    });
+
+    // ----- fit / enlarge -----
+    root.querySelector('.gw-fit').onclick = () => {
+      cy.center(); cy.fit(undefined, 55);
+    };
+    const baseH = canvas.style.height;
+    root.querySelector('.gw-grow').onclick = () => {
+      canvas.style.height = canvas.style.height === '85vh' ? baseH : '85vh';
+      cy.resize(); cy.center(); cy.fit(undefined, 55);
+    };
+
+    // ----- legend from what's actually present -----
+    const legend = root.querySelector('.gw-legend');
+    const dot = c => '<span style="display:inline-block;width:0.7em;height:0.7em;'
+      + 'border-radius:50%;background:' + c + ';vertical-align:middle;margin-right:0.3em"></span>';
+    const dash = c => '<span style="display:inline-block;width:1rem;height:3px;'
+      + 'background:' + c + ';vertical-align:middle;margin-right:0.3em"></span>';
+    const relPresent = new Set(data.edges.map(e => relColor(e.data.reltype)));
+    for (const [, varName, name] of REL_COLORS) {
+      const color = cssVar(varName);
+      if (relPresent.has(color))
+        legend.insertAdjacentHTML('beforeend', '<span class="muted">' + dash(color) + name + '</span>');
+    }
+    if (relPresent.has(cssVar('--rel-other')))
+      legend.insertAdjacentHTML('beforeend', '<span class="muted">' + dash(cssVar('--rel-other')) + 'other</span>');
+    if (data.edges.some(e => e.data.directed))
+      legend.insertAdjacentHTML('beforeend', '<span class="muted">→ one-way dynamic</span>');
+    legend.insertAdjacentHTML('beforeend',
+      '<span class="muted">node size = mentions</span>');
+    if (isEgo)
+      legend.insertAdjacentHTML('beforeend',
+        '<span class="muted">' + dot('transparent').replace('background:transparent',
+          'background:transparent;border:2px solid ' + ink) + 'this article</span>');
+    return cy;
+  }
+  return { init, libs };
+})();
+document.addEventListener('DOMContentLoaded', () => {
+  (window.AWGraphBoot || []).forEach(id => AWGraph.init(document.getElementById(id)));
+});
+</script>
+{% endmacro %}

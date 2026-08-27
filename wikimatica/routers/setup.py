@@ -1,0 +1,178 @@
+"""First-run setup wizard: pick a backend, verify it, get a first world.
+Auto-offered while the library is empty and setup was never finished;
+re-runnable any time from the Library page."""
+import json
+import threading
+from urllib.parse import quote_plus
+
+from fastapi import APIRouter, Form, Request
+from fastapi.responses import RedirectResponse
+
+from .. import ai, db, health
+from ..web import db_conn, render
+
+router = APIRouter()
+
+# What each backend needs, in wizard-speak. Order = display order.
+BACKEND_CARDS = [
+    {"id": "claude_cli", "name": "Claude Code CLI",
+     "tag": "subscription · no API key",
+     "blurb": "Uses your Claude subscription through the `claude` command. "
+              "Best quality per dollar if you already pay for Claude.",
+     "needs": "Install Claude Code (claude.com/claude-code), run it once and "
+              "log in. Nothing to configure here.",
+     "quick": []},
+    {"id": "openai_compat", "name": "Local server (Ollama, LM Studio…)",
+     "tag": "free · private · your hardware",
+     "blurb": "Everything stays on your machine. Also covers OpenRouter and "
+              "OpenAI in the cloud — anything with an OpenAI-compatible API.",
+     "needs": "Install Ollama (ollama.com), then `ollama pull` a model — a "
+              "7B+ instruct model handles extraction well. Cloud: paste base "
+              "URL + key instead.",
+     "quick": ["base_url", "api_key", "model"]},
+    {"id": "anthropic_api", "name": "Anthropic API key",
+     "tag": "pay per token",
+     "blurb": "Claude models without installing anything — calls go straight "
+              "to the API.",
+     "needs": "Create a key at console.anthropic.com and paste it below.",
+     "quick": ["api_key"]},
+    {"id": "gemini_api", "name": "Google Gemini API key",
+     "tag": "generous free tier",
+     "blurb": "Google's models; the free tier covers a lot of scanning.",
+     "needs": "Create a key at aistudio.google.com and paste it below.",
+     "quick": ["api_key"]},
+    {"id": "agent_cli", "name": "Other agent CLI",
+     "tag": "Codex CLI, Gemini CLI…",
+     "blurb": "Any headless CLI that reads a prompt and prints a completion, "
+              "on whatever subscription it carries.",
+     "needs": "Install the CLI, then pick its preset (or a custom command) in "
+              "Settings → LLM backends.",
+     "quick": []},
+]
+
+
+@router.get("/setup")
+def setup_view(request: Request, step: int = 1, warming: str = ""):
+    with db_conn() as con:
+        active = ai.active_provider_id(con)
+        cfg = ai.provider_config(con, active)
+        checks = health.run_checks(con, active) if step >= 3 else None
+        n_worlds = con.execute("SELECT COUNT(*) AS n FROM worlds").fetchone()["n"]
+    return render(request, "setup.html", step=max(1, min(4, step)),
+                  cards=BACKEND_CARDS, active=active, active_cfg=cfg,
+                  health=checks, n_worlds=n_worlds, warming=warming[:80],
+                  labels={c["id"]: c["name"] for c in BACKEND_CARDS})
+
+
+@router.get("/api/local_servers.json")
+def local_servers():
+    """Probe for running local AI servers (Ollama, LM Studio, llama.cpp,
+    KoboldCpp) on their default ports — plus apps that are installed but not
+    running, which the user can start with one click. Localhost-only."""
+    running = health.detect_local_servers()
+    installed = health.detect_installed({s["kind"] for s in running})
+    return {"servers": running, "installed": installed}
+
+
+_LLM_STATE: dict = {"at": 0.0, "data": None}
+
+
+@router.get("/api/llm_state")
+def llm_state(fresh: int = 0):
+    """Liveness for the sidebar LLM chip: is a backend actually able to run?
+    Cached for a few seconds so browsing doesn't re-probe on every page, and
+    never a generation — a down local server costs one refused connection."""
+    import time as time_mod
+
+    now = time_mod.monotonic()
+    if not fresh and _LLM_STATE["data"] is not None \
+            and now - _LLM_STATE["at"] < 5.0:
+        return _LLM_STATE["data"]
+    with db_conn() as con:
+        data = health.backend_state(con)
+    _LLM_STATE.update(at=now, data=data)
+    return data
+
+
+@router.post("/api/launch_local")
+def launch_local(kind: str = Form(...)):
+    """User-initiated start of an installed local server (the 'open it'
+    click). Blocks until it answers or times out (~25s). kind 'custom' runs
+    the author's configured local_server_command instead."""
+    _LLM_STATE["data"] = None   # the chip must not keep flashing after this
+    if kind == "custom":
+        with db_conn() as con:
+            cmd = db.get_setting(con, "local_server_command")
+        return health.launch_custom(cmd)
+    return health.launch_local(kind)
+
+
+@router.post("/setup/use_local")
+def use_local(base_url: str = Form(...), model: str = Form(""),
+              models_json: str = Form("[]"), warm: str = Form("")):
+    """One click on a detected server: configure openai_compat with its URL
+    and discovered models, pick defaults, activate it, and go verify. With
+    warm set, the chosen model starts loading into memory in the background
+    (explicitly user-chosen — it occupies VRAM)."""
+    try:
+        models = [str(m) for m in json.loads(models_json) if str(m).strip()]
+    except ValueError:
+        models = []
+    with db_conn() as con:
+        cfg = health.adopt_local_server(con, base_url, models, model)
+    warming = ""
+    chosen = model.strip() or (cfg.get("models") or [""])[0]
+    if warm and chosen:
+        threading.Thread(target=health.warm_model, args=(base_url, chosen),
+                         daemon=True).start()
+        warming = f"&warming={quote_plus(chosen)}"
+    return RedirectResponse(f"/setup?step=3{warming}", status_code=303)
+
+
+@router.post("/setup/backend")
+def setup_backend(provider: str = Form(...), base_url: str = Form(""),
+                  api_key: str = Form(""), model: str = Form("")):
+    """Activate the chosen backend and absorb the quick-config fields; the
+    full editor stays in Settings."""
+    with db_conn() as con:
+        if provider not in ai.PROVIDERS:
+            return RedirectResponse("/setup?step=2", status_code=303)
+        db.set_setting(con, "ai_provider", provider)
+        cfg = ai.provider_config(con, provider)
+        if base_url.strip():
+            cfg["base_url"] = base_url.strip()
+        if api_key.strip():
+            cfg["api_key"] = api_key.strip()
+        if model.strip():
+            models = cfg.get("models") or []
+            if model.strip() not in models:
+                models.append(model.strip())
+            cfg["models"] = models
+            for key in ("scan_model", "prose_model", "utility_model"):
+                if not cfg.get(key) or cfg[key] not in models:
+                    cfg[key] = model.strip()
+        # A reachable server with no models configured configures itself:
+        # ask it what it serves and default to the first answer.
+        if provider == "openai_compat" and not [m for m in cfg.get("models") or []
+                                                if m]:
+            served = ai.PROVIDERS[provider](cfg).list_models() or []
+            if served:
+                cfg["models"] = served
+                for key in ("scan_model", "prose_model", "utility_model"):
+                    if cfg.get(key) not in served:
+                        cfg[key] = served[0]
+        db.set_setting(con, f"provider_{provider}", json.dumps(cfg))
+    return RedirectResponse("/setup?step=3", status_code=303)
+
+
+@router.post("/setup/finish")
+def setup_finish(action: str = Form(...)):
+    """Mark setup done and dispatch to the chosen ending."""
+    with db_conn() as con:
+        db.set_setting(con, "setup_done", "1")
+    if action == "demo":
+        # Creates the demo world and lands on its scan preview.
+        from .library import create_demo_world
+        return create_demo_world()
+    msg = quote_plus("Setup finished — create your first world below.")
+    return RedirectResponse(f"/?msg={msg}", status_code=303)

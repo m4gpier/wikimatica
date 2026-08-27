@@ -1,0 +1,24 @@
+__pycache__/
+*.pyc
+wikimatica.db*
+wikimatica.log
+# PIDs of local servers Wikimatica itself started (killed again on shutdown)
+local_servers.pids.json
+# Pre-rename data files (adopted automatically on first launch)
+autowiki.db*
+autowiki.log
+backups/
+call_logs/
+wiki_export/
+# Custom themes are user data; bundled themes live in wikimatica/themes/.
+/themes/
+# User worlds stay local; the folder guide and template ship with the repo.
+manuscripts/*
+!manuscripts/_READ ME FIRST.txt
+!manuscripts/_TEMPLATE - copy me and rename/
+portraits/
+.venv/
+# uv.exe lands here when bootstrap.ps1 has to download it
+tools/
+# Local dev-preview config (carries an absolute local path)
+.claude/

@@ -1,0 +1,337 @@
+{% extends "base.html" %}
+{% block title %}Wiki · {{ world.name }}{% endblock %}
+{% set type_labels = type_labels_srv %}
+{% block content %}
+<h1 style="margin-bottom:0.25rem">{{ world.name }}</h1>
+<p class="muted" style="margin-top:0">{{ total }} articles ·
+  {{ counts.prose }} full articles · {{ counts.stub }} stubs{% if counts.manual %} ·
+  {{ counts.manual }} hand-edited{% endif %}</p>
+
+<div class="row" style="margin-bottom:0.5rem">
+  <input type="search" id="wiki-filter" placeholder="Filter articles by name, alias, or summary…"
+     style="flex:1; min-width:16rem; padding:0.6rem 0.85rem; font-size:1.05rem"
+     oninput="applyFilters()">
+  <a href="/world/{{ world.id }}/search" title="Full-text search of facts, events, and chapters">deep search →</a>
+  <span class="pill kind-pill active" data-kind="all" onclick="setKind('all', this)">all</span>
+  <span class="pill kind-pill" data-kind="article" onclick="setKind('article', this)">articles</span>
+  <span class="pill kind-pill" data-kind="stub" onclick="setKind('stub', this)">stubs</span>
+  <select id="wiki-sort" onchange="applySort()" title="Order entries within each category">
+    <option value="name">A–Z</option>
+    <option value="mentions">most mentioned</option>
+    <option value="recent">most recent</option>
+  </select>
+</div>
+<div class="row" style="margin-bottom:0.75rem">
+  <span class="letter-bar" id="letter-bar"></span>
+  <form method="post" action="/world/{{ world.id }}/asof" class="row inline"
+        style="margin-left:auto; gap:0.4rem" title="Spoiler-safe view: hide everything after a chapter">
+    <input type="hidden" name="back" value="{{ current_path }}">
+    <label class="muted" style="font-size:0.85rem">as of</label>
+    <select name="chapter_id">
+      <option value="">— everything —</option>
+      {% for c in asof_options %}
+      <option value="{{ c.id }}" {{ 'selected' if asof and asof.chapter_id == c.id }}>{{ c.label }}</option>
+      {% endfor %}
+    </select>
+    <button class="quiet">Set</button>
+  </form>
+</div>
+
+<div id="portal">
+<div class="cat-grid">
+  {% for t in type_order %}
+  {% if groups[t] %}
+  <a class="cat-card" href="#{{ t }}">
+    <div class="n">{{ groups[t] | length }}</div>
+    <div>{{ type_labels[t] }}</div>
+  </a>
+  {% endif %}
+  {% endfor %}
+</div>
+
+{# Wiki-convention face: the reading surface stays clean; authoring actions
+   live in one toolbar whose forms open as modals. #}
+<style>
+
+  dialog.wiki-dlg { background:var(--surface); color:var(--ink);
+    border:1px solid var(--line); border-radius:10px; padding:1rem 1.25rem;
+    max-width:min(44rem, 92vw); }
+  dialog.wiki-dlg::backdrop { background:var(--backdrop, rgba(0,0,0,0.45)); }
+  dialog.wiki-dlg .dlg-close { float:right; background:none; border:none;
+    cursor:pointer; color:var(--ink-soft); font-size:1rem; }
+</style>
+<div class="row edit-ui" style="margin:0.75rem 0">
+  <button type="button" class="quiet"
+    onclick="document.getElementById('new-entry-dlg').showModal()">＋ New entry</button>
+  <button type="button" class="quiet" id="gen-toggle" onclick="genSelectMode()"
+    title="Pick entities and write articles for them in one batch run">☑ Batch-generate articles…</button>
+  <button type="button" class="quiet"
+    onclick="document.getElementById('batch-dlg').showModal()">⚙ Batch operations</button>
+</div>
+
+<dialog id="new-entry-dlg" class="wiki-dlg">
+  <button type="button" class="dlg-close" onclick="this.parentElement.close()">✕</button>
+  <h3 style="margin-top:0">New entry</h3>
+  <form method="post" action="/world/{{ world.id }}/entities/new" class="row">
+    <input type="text" name="name" placeholder="Name" required>
+    <select name="etype">
+      {% for t in type_order %}<option value="{{ t }}">{{ t }}</option>{% endfor %}
+    </select>
+    <input type="text" name="aliases" placeholder="Aliases, comma-separated" size="30">
+    <input type="text" name="summary" placeholder="One-line summary" size="40">
+    <button>Create</button>
+  </form>
+  <p class="muted" style="font-size:0.85rem; margin-bottom:0">Creation is free: mentions
+  index immediately, then you can claim matching facts from other entities before
+  spending anything on the LLM.</p>
+</dialog>
+
+<dialog id="batch-dlg" class="wiki-dlg">
+  <button type="button" class="dlg-close" onclick="this.parentElement.close()">✕</button>
+  <h3 style="margin-top:0">Batch operations</h3>
+  <form method="post" action="/world/{{ world.id }}/batch_generate" class="row"
+        data-run-modal="Writing articles for the busy cast"
+        onsubmit="return confirm('Generate articles for every active entity at or above the mention threshold that still has a stub? This is a budgeted LLM run per entity.')">
+    <label>Articles for all entities with ≥
+      <input type="number" name="min_mentions" value="20" style="width:4.5rem"> mentions</label>
+    {{ model_select('model', model_options.prose_default) }}
+    <label><input type="checkbox" name="override" value="true"> override cap</label>
+    <button>Batch generate</button>
+  </form>
+  <form method="post" action="/world/{{ world.id }}/batch_regenerate_outdated" class="row" style="margin-top:0.5rem"
+        data-run-modal="Regenerating outdated articles"
+        onsubmit="return confirm('Regenerate every prose article that has accumulated at least the given number of new facts since it was written?')">
+    <label>Regenerate outdated articles (≥
+      <input type="number" name="min_new_facts" value="3" style="width:4rem"> new facts)</label>
+    {{ model_select('model', model_options.prose_default) }}
+    <label><input type="checkbox" name="override" value="true"> override cap</label>
+    <button class="quiet">Regenerate outdated</button>
+  </form>
+  <form method="post" action="/world/{{ world.id }}/batch_summaries" class="row" style="margin-top:0.5rem"
+        data-run-modal="Refreshing every summary"
+        onsubmit="return confirm('Refresh every active entity\'s one-line summary from its facts? Cheap batched calls; prose pages are untouched.')">
+    <span>Refresh all index summaries from facts</span>
+    {{ model_select('model', model_options.utility_default) }}
+    <label><input type="checkbox" name="override" value="true"> override cap</label>
+    <button class="quiet">Refresh summaries</button>
+  </form>
+</dialog>
+
+<h2 style="margin-bottom:0.5rem">Groups
+  <a href="/world/{{ world.id }}/groups" style="font-size:0.85rem">(all groups →)</a></h2>
+<div class="cat-grid" style="margin-bottom:0.5rem">
+  {% for g in group_list %}
+  <div class="cat-card wiki-entry"
+       data-search="{{ (g.name ~ ' ' ~ g.summary ~ ' ' ~ (g.members | map(attribute='name') | join(' '))) | lower }}">
+    <strong><a href="/world/{{ world.id }}/group/{{ g.id }}">{{ g.name }}</a></strong>
+    <span class="pill {{ 'warn' if g.kind == 'variant' else ('ok' if g.kind in ('family','manual') else '') }}">{{ g.kind }}</span>
+    {% if g.page_kind == 'prose' %}<span class="pill ok">article</span>{% endif %}
+    {% if g.summary %}<div class="muted" style="font-size:0.85rem; margin-top:0.2rem">{{ g.summary }}</div>{% endif %}
+    <div style="font-size:0.88rem; margin-top:0.3rem">
+      {% for m in g.members[:10] %}<a href="/world/{{ world.id }}/entity/{{ m.id }}">{{ m.name }}</a>{{ ", " if not loop.last }}{% endfor %}
+      {%- if g.members | length > 10 %} +{{ g.members | length - 10 }} more{% endif %}
+    </div>
+  </div>
+  {% else %}
+  <p class="muted">No groups yet; they appear as relationships accumulate.</p>
+  {% endfor %}
+</div>
+<div class="row edit-ui" style="margin-bottom:1rem">
+  <details>
+    <summary class="muted" style="cursor:pointer">+ New manual group</summary>
+    <form method="post" action="/world/{{ world.id }}/groups/new" class="row card">
+      <input type="text" name="name" placeholder="Group name" required>
+      <input type="text" name="summary" placeholder="One-line summary" size="40">
+      <button>Create</button>
+    </form>
+  </details>
+  {% if dismissed_groups %}
+  <details>
+    <summary class="muted" style="cursor:pointer">{{ dismissed_groups | length }} dismissed group(s)</summary>
+    <div class="card">
+      {% for g in dismissed_groups %}
+      <div class="row" style="margin:0.25rem 0">
+        <span>{{ g.name }} <span class="pill">{{ g.kind }}</span></span>
+        <form method="post" action="/world/{{ world.id }}/group/{{ g.id }}/restore" class="inline">
+          <button class="quiet">Restore</button>
+        </form>
+      </div>
+      {% endfor %}
+    </div>
+  </details>
+  {% endif %}
+</div>
+
+{% if featured %}
+<div class="card" style="border-left:3px solid var(--accent)">
+  {% if featured_portrait %}
+  <img src="/portraits/{{ featured.id }}" alt="{{ featured.name }}"
+       style="float:right; width:5.5rem; height:5.5rem; object-fit:cover; border-radius:8px;
+              margin:0 0 0.5rem 0.75rem">
+  {% endif %}
+  <span class="nglabel" style="font-family:'IBM Plex Mono',monospace; font-size:0.65rem;
+        letter-spacing:0.1em; text-transform:uppercase; color:var(--accent-ink)">Featured article</span>
+  <h2 style="margin:0.25rem 0"><a href="/world/{{ world.id }}/entity/{{ featured.id }}">{{ featured.name }}</a></h2>
+  <p style="margin:0.25rem 0">{{ featured.summary or 'No summary yet.' }}</p>
+  <p class="muted mono" style="margin:0.25rem 0 0; font-size:0.82rem">
+    {{ type_labels[featured.type] }} · {{ "{:,}".format(featured.total_mentions) }} mentions
+    {%- if featured.chapters_ago is not none %} · last seen
+      {{ 'latest chapter' if featured.chapters_ago == 0 else featured.chapters_ago ~ ' chapters ago' }}{% endif %}</p>
+</div>
+{% endif %}
+</div>
+
+{# Batch generation is opt-in: the checkboxes and the sticky action bar only
+   appear after the toggle, so the wiki reads clean the rest of the time. #}
+<style>
+  #gen-sel-form .gen-check, #gen-sel-form #gen-bar { display:none; }
+  #gen-sel-form.selecting .gen-check { display:inline-block; }
+  #gen-sel-form.selecting #gen-bar { display:flex; }
+</style>
+<form method="post" action="/world/{{ world.id }}/generate_selected" id="gen-sel-form"
+      data-run-modal="Writing the selected articles"
+      onsubmit="return confirm('Generate articles for the selected entities? One budgeted LLM call each.')">
+<div class="row edit-ui" id="gen-bar" style="position:sticky; top:var(--header-h, 0px); background:var(--paper); padding:0.5rem 0; z-index:5">
+  <strong>Generate articles for selected:</strong>
+  <span class="mono" id="gen-sel-count">0 selected</span>
+  {{ model_select('model', model_options.prose_default) }}
+  <label><input type="checkbox" name="override" value="true"> override cap</label>
+  <button>Generate</button>
+  <label class="muted" style="font-size:0.85rem">
+    <input type="checkbox" onchange="document.querySelectorAll('.gen-check').forEach(c => { if (c.dataset.stub === '1' ) c.checked = this.checked; }); genSelCount()">
+    select all stubs</label>
+</div>
+
+{% macro entry(e) %}
+<div class="card wiki-entry" style="padding:0.6rem 0.85rem"
+     data-status="{{ e.status }}"
+     data-kind="{{ 'article' if e.page_kind in ('prose', 'manual') else 'stub' }}"
+     data-name="{{ e.name | lower }}" data-mentions="{{ e.total_mentions }}"
+     data-ago="{{ e.chapters_ago if e.chapters_ago is not none else 999999 }}"
+     data-search="{{ (e.name ~ ' ' ~ (e.aliases | join(' ')) ~ ' ' ~ (e.summary if not asof else '')) | lower }}">
+  <div class="row" style="gap:0.35rem">
+    <input type="checkbox" class="gen-check edit-ui" name="entity_ids" value="{{ e.id }}"
+           data-stub="{{ '1' if e.page_kind != 'prose' and e.page_kind != 'manual' else '0' }}"
+           onchange="genSelCount()" title="Select for batch article generation">
+    <strong><a href="/world/{{ world.id }}/entity/{{ e.id }}">{{ e.name }}</a></strong>
+    {% if e.page_kind == 'prose' %}<span class="pill ok">article</span>
+    {% elif e.page_kind == 'manual' %}<span class="pill warn">hand-edited</span>
+    {% else %}<span class="pill">stub</span>{% endif %}
+    {% if e.new_facts and not asof %}<span class="pill warn" title="Canon facts recorded after the article was written">+{{ e.new_facts }} facts</span>{% endif %}
+    {% if e.status == 'dormant' %}<span class="pill dormant"
+      title="Intentionally offstage: kept out of rosters and prompts, still a full article">dormant</span>{% endif %}
+  </div>
+  {% if e.summary and not asof %}<div class="muted" style="font-size:0.88rem; margin-top:0.2rem">{{ e.summary_html | safe }}</div>{% endif %}
+  <div class="muted mono" style="font-size:0.75rem; margin-top:0.25rem">
+    {{ e.total_mentions }} mentions
+    {%- if e.chapters_ago is not none %} · {% if e.chapters_ago == 0 %}latest ch{% else %}{{ e.chapters_ago }} ch ago{% endif %}{% endif %}
+    {%- if e.aliases %} · aka {{ e.aliases | join(', ') }}{% endif %}</div>
+</div>
+{% endmacro %}
+
+{% for t in type_order %}
+  {% if groups[t] %}
+  <details open class="wiki-cat" id="{{ t }}">
+    <summary><h2 class="wiki-section">{{ type_labels[t] }}</h2>
+      <span class="pill">{{ groups[t] | length }}</span></summary>
+    <div class="entry-grid">{% for e in groups[t] %}{{ entry(e) }}{% endfor %}</div>
+  </details>
+  {% endif %}
+{% endfor %}
+
+</form>
+<script>
+function genSelCount() {
+  const n = document.querySelectorAll('.gen-check:checked').length;
+  document.getElementById('gen-sel-count').textContent = n + ' selected';
+}
+function genSelectMode() {
+  const on = document.getElementById('gen-sel-form').classList.toggle('selecting');
+  document.getElementById('gen-toggle').textContent =
+    on ? '✕ Done selecting' : '☑ Batch-generate articles…';
+}
+</script>
+
+{% if threads %}
+<h2 class="wiki-section">Plot threads
+  <a href="/world/{{ world.id }}/threads" style="font-size:0.85rem">(manage)</a></h2>
+{% for t in threads %}
+<div class="card wiki-entry" style="margin:0.5rem 0; padding:0.7rem 1rem"
+     data-search="{{ t.description | lower }}">
+  <div class="row">
+    <span>{{ t.description }}</span>
+    <span class="pill {{ 'warn' if t.status == 'open' else 'ok' }}" style="margin-left:auto">{{ t.status }}</span>
+    <span class="pill">{{ t.story_name }}</span>
+  </div>
+</div>
+{% endfor %}
+{% endif %}
+
+{% if total == 0 %}
+<p class="muted">Nothing here yet. Run a scan, then approve entities in the queue.</p>
+{% endif %}
+
+<script>
+let kindFilter = 'all';
+let letterFilter = null;
+function setKind(k, el) {
+  kindFilter = k;
+  document.querySelectorAll('.kind-pill').forEach(p => p.classList.toggle('active', p === el));
+  applyFilters();
+}
+function applyFilters() {
+  const q = document.getElementById('wiki-filter').value.trim().toLowerCase();
+  const filtering = q || kindFilter !== 'all' || letterFilter;
+  document.getElementById('portal').style.display = filtering ? 'none' : '';
+  document.querySelectorAll('.wiki-entry').forEach(el => {
+    const kind = el.dataset.kind;
+    const kindOk = kindFilter === 'all' || !kind || kind === kindFilter;
+    const searchOk = !q || (el.dataset.search || '').includes(q);
+    const letterOk = !letterFilter || (el.dataset.name || '').startsWith(letterFilter);
+    el.style.display = (kindOk && searchOk && letterOk) ? '' : 'none';
+  });
+  document.querySelectorAll('details.wiki-cat').forEach(d => {
+    const any = Array.from(d.querySelectorAll('.wiki-entry'))
+      .some(el => el.style.display !== 'none');
+    d.style.display = any ? '' : 'none';
+    if (filtering) d.open = true;
+  });
+}
+
+// Sort entries within each category by the picked key.
+function applySort() {
+  const key = document.getElementById('wiki-sort').value;
+  document.querySelectorAll('.entry-grid').forEach(grid => {
+    const cards = Array.from(grid.querySelectorAll(':scope > .wiki-entry'));
+    if (!cards.length || cards[0].dataset.name === undefined) return;
+    cards.sort((a, b) => {
+      if (key === 'mentions') return Number(b.dataset.mentions) - Number(a.dataset.mentions);
+      if (key === 'recent') return Number(a.dataset.ago) - Number(b.dataset.ago);
+      return (a.dataset.name || '').localeCompare(b.dataset.name || '');
+    });
+    cards.forEach(c => grid.appendChild(c));
+  });
+}
+
+// A–Z bar: only letters that actually start an entry name.
+(() => {
+  const letters = new Set();
+  document.querySelectorAll('.wiki-entry[data-name]').forEach(el => {
+    const c = (el.dataset.name || '')[0];
+    if (c && /[a-z]/.test(c)) letters.add(c.toUpperCase());
+  });
+  const bar = document.getElementById('letter-bar');
+  if (!bar) return;
+  Array.from(letters).sort().forEach(L => {
+    const a = document.createElement('a');
+    a.textContent = L;
+    a.onclick = () => {
+      letterFilter = (letterFilter === L.toLowerCase()) ? null : L.toLowerCase();
+      bar.querySelectorAll('a').forEach(x => x.classList.toggle('active', x === a && letterFilter));
+      applyFilters();
+    };
+    bar.appendChild(a);
+  });
+})();
+</script>
+{% endblock %}

@@ -1,0 +1,435 @@
+{% extends "base.html" %}
+{% from "_filterbar.html" import filter_bar %}
+{% block title %}Approval queue · {{ world.name }}{% endblock %}
+{% block content %}
+<h1 style="margin-bottom:0.15rem">Approval queue · {{ world.name }}</h1>
+<p class="muted" style="margin:0.2rem 0 1rem">New entities wait here so a misparsed
+name never silently becomes a page. Merge duplicates into their real entity.</p>
+
+{% if refine_ids %}
+{# The natural next step after approving cast: one click refines exactly them —
+   deeper facts, ownership settled across name-sharing relatives. #}
+<div class="card" style="border-left:3px solid var(--accent); margin-bottom:0.8rem">
+  <div class="row">
+    <span>{{ refine_ids | length }} entit{{ 'y' if refine_ids | length == 1 else 'ies' }}
+      approved — refine {{ 'it' if refine_ids | length == 1 else 'them' }} now to
+      deepen the facts and settle ownership?</span>
+    <a style="margin-left:auto"
+       href="/world/{{ world.id }}/refine?{% for i in refine_ids %}entity_ids={{ i }}{{ '&' if not loop.last }}{% endfor %}">
+      <button type="button">Refine now</button></a>
+  </div>
+</div>
+{% endif %}
+
+<style>
+  /* The bulk bar governs a whole section, so it pins to the top of the page
+     while you work down a long queue. */
+  .q-bar { position:sticky; top:var(--header-h, 0px); z-index:5;
+    background:var(--side-bg); border:1px solid var(--line); border-radius:8px;
+    padding:0.5rem 0.7rem; margin-bottom:0.6rem; gap:0.5rem 0.8rem;
+    flex-wrap:wrap; }
+  .q-card .q-pick { flex:none; }
+  /* A duplicate hint is the one thing on the card worth reading first. */
+  .q-dup { border-left:3px solid var(--stale); padding-left:0.55rem; }
+  #merge-dlg { background:var(--surface); color:var(--ink);
+    border:1px solid var(--line); border-radius:10px; padding:1rem 1.2rem;
+    min-width:min(34rem, 92vw); }
+  #merge-dlg::backdrop { background:var(--backdrop, rgba(0,0,0,0.45)); }
+</style>
+
+{% if proposals %}
+<h2>Proposed updates <span class="pill warn">{{ proposals | length }}</span></h2>
+<p class="muted">Changes the LLM wants to make to <strong>guarded</strong> information,
+and entities a category sweep thinks are filed wrong. Nothing here applies until you
+approve it.</p>
+
+{# One form around every proposal: tick a run of them and rule in one go. #}
+<form method="post" action="/world/{{ world.id }}/proposals/bulk" id="prop-bulk">
+<div class="row q-bar">
+  <label class="muted"><input type="checkbox" onchange="propAll(this)"> select all</label>
+  <span class="muted mono" id="prop-count">0 selected</span>
+  <span class="row" style="margin-left:auto; gap:0.5rem">
+    <button name="action" value="accept">Accept selected</button>
+    <button name="action" value="reject" class="quiet">Reject selected</button>
+  </span>
+</div>
+{% for p in proposals %}
+<div class="card">
+  <div class="row">
+    <label class="row" style="gap:0.45rem; flex:1">
+      <input type="checkbox" name="proposal_ids" value="{{ p.id }}"
+             onchange="propCount()">
+      <strong>{{ p.target_label }}</strong>
+    </label>
+    <span class="pill">{{ p.target_kind }}</span>
+    <span class="pill warn">{{ {'obsolete': 'mark obsolete', 'retype': 'recategorize',
+      'move': 'move fact', 'dedup': 'duplicate facts'}.get(p.action, 'rewrite') }}</span>
+    <span class="muted mono">{{ fmt_time(p.created_at) }}</span>
+  </div>
+  {% if p.reason %}<p class="muted" style="margin:0.3rem 0">{{ p.reason }}</p>{% endif %}
+  {% if p.action == 'dedup' %}
+  {# The group: tick every fact worth KEEPING — a run of near-identical
+     statements can still hold two genuinely distinct facts, so this is
+     multi-select, not pick-one. Unticked members retire on Accept. The
+     values ride the shared form as keep_<id>, holding for the card's own
+     Accept AND for bulk accept. #}
+  <div style="margin:0.3rem 0">
+    <p class="muted" style="margin:0 0 0.25rem; font-size:0.8rem">
+      These {{ p.members | length }} look like the same fact reworded. Tick the
+      ones worth keeping:</p>
+    {% for m in p.members %}
+    <label class="row" style="gap:0.45rem; align-items:flex-start;
+           {{ 'margin-top:0.25rem' if not loop.first }}">
+      <input type="checkbox" name="keep_{{ p.id }}" value="{{ m.id }}"
+             {{ 'checked' if loop.first }}>
+      <span>{{ m.statement }}</span>
+    </label>
+    {% endfor %}
+    <div class="row" style="gap:0.5rem; margin-top:0.35rem">
+      <p class="muted" style="margin:0; font-size:0.8rem">
+        <strong>Accept</strong> retires whatever you leave unticked ·
+        <strong>Reject</strong> keeps all {{ p.members | length }} as they are.
+        Either way these won't be raised again.</p>
+      <button type="button" class="quiet dd-sendto" data-pid="{{ p.id }}"
+              style="font-size:0.8rem; margin-left:auto"
+              title="The whole group sits on the wrong entity? Pick where these belong; Accept moves everything you kept there.">move kept to…</button>
+      <span class="muted" id="ddlabel_{{ p.id }}" style="font-size:0.8rem"></span>
+      <input type="hidden" name="sendto_{{ p.id }}" id="ddsend_{{ p.id }}" value="">
+    </div>
+  </div>
+  {% elif p.action == 'move' %}
+  {# A move is not a deletion: the fact stays as written, only its owner
+     changes — so no strikethrough, and the guessed destination is only a
+     guess: the same picker the dedup cards use redirects it anywhere. #}
+  <div style="margin:0.3rem 0">
+    <p style="margin:0">{{ p.current }}</p>
+    <div class="row" style="gap:0.5rem; margin-top:0.35rem">
+      <span class="muted" style="font-size:0.85rem">→ {{ p.proposed }}</span>
+      <button type="button" class="quiet dd-sendto" data-pid="{{ p.id }}"
+              style="font-size:0.8rem"
+              title="The guess is wrong? Pick the entity this fact actually belongs to; Accept moves it there instead.">change target…</button>
+      <span class="muted" id="ddlabel_{{ p.id }}" style="font-size:0.8rem"></span>
+      <input type="hidden" name="sendto_{{ p.id }}" id="ddsend_{{ p.id }}" value="">
+    </div>
+  </div>
+  {% elif p.action == 'obsolete' %}
+  <p style="margin:0.3rem 0"><del>{{ p.current }}</del></p>
+  {% elif p.action == 'retype' %}
+  <p style="margin:0.3rem 0"><span class="pill">{{ p.current }}</span> →
+     <span class="pill ok">{{ p.proposed }}</span></p>
+  {% else %}
+  <p style="margin:0.3rem 0"><del class="muted">{{ p.current }}</del><br>
+     → {{ p.proposed if p.target_kind != 'thread' else 'mark as paid off' }}</p>
+  {% endif %}
+  <div class="row">
+    <button name="action" value="accept" formaction="/world/{{ world.id }}/proposals/{{ p.id }}">Accept</button>
+    <button name="action" value="reject" class="quiet"
+            formaction="/world/{{ world.id }}/proposals/{{ p.id }}">Reject</button>
+  </div>
+</div>
+{% endfor %}
+</form>
+{# One shared picker for every dedup card's "move survivor to…" — the dialog
+   sits OUTSIDE the form, so its radios never post; the pick lands in the
+   card's hidden sendto_<pid> field, which does. #}
+<dialog id="sendto-dlg" style="background:var(--surface); color:var(--ink);
+        border:1px solid var(--line); border-radius:10px; padding:1rem 1.2rem;
+        min-width:min(34rem, 92vw)">
+  <button type="button" class="dlg-close"
+          onclick="this.closest('dialog').close()">✕</button>
+  <h3 style="margin:0 0 0.15rem">This fact belongs to…</h3>
+  <p class="muted" style="margin:0 0 0.6rem; font-size:0.85rem">Accept moves the
+    fact to this entity (for a duplicate pair, the surviving wording).</p>
+  {{ entity_picker('sendto_pick', groups, height='18rem', single=true) }}
+  <div class="row" style="margin-top:0.7rem; gap:0.6rem">
+    <button type="button" class="quiet" onclick="sendtoClear()">Stay put</button>
+    <button type="button" style="margin-left:auto" onclick="sendtoUse()">Use selected</button>
+  </div>
+</dialog>
+<script>
+let sendtoPid = null;
+document.addEventListener('click', ev => {
+  const b = ev.target.closest('.dd-sendto');
+  if (!b) return;
+  sendtoPid = b.dataset.pid;
+  const dlg = document.getElementById('sendto-dlg');
+  const current = document.getElementById('ddsend_' + sendtoPid).value;
+  dlg.querySelectorAll('input[name=sendto_pick]')
+    .forEach(r => r.checked = r.value === current);
+  dlg.showModal();
+});
+function sendtoUse() {
+  const dlg = document.getElementById('sendto-dlg');
+  const picked = dlg.querySelector('input[name=sendto_pick]:checked');
+  if (!picked) { alert('Pick an entity.'); return; }
+  document.getElementById('ddsend_' + sendtoPid).value = picked.value;
+  document.getElementById('ddlabel_' + sendtoPid).textContent =
+    '→ ' + picked.closest('.epick-item').querySelector('span').textContent;
+  dlg.close();
+}
+function sendtoClear() {
+  document.getElementById('ddsend_' + sendtoPid).value = '';
+  document.getElementById('ddlabel_' + sendtoPid).textContent = '';
+  document.getElementById('sendto-dlg').close();
+}
+function propCount() {
+  const n = document.querySelectorAll('#prop-bulk input[name=proposal_ids]:checked').length;
+  document.getElementById('prop-count').textContent = n + ' selected';
+}
+function propAll(box) {
+  document.querySelectorAll('#prop-bulk input[name=proposal_ids]')
+    .forEach(b => b.checked = box.checked);
+  propCount();
+}
+</script>
+{% endif %}
+
+{% if pending_aliases %}
+<h2>New aliases <span class="pill warn">{{ pending_aliases | length }}</span></h2>
+<p class="muted">Names the scans want to attach to existing cast. Mechanical
+variants of an entity's own name approve themselves; these are genuinely new
+and need your ruling. Pick each name's kind before approving — a
+<strong>situational</strong> alias ("Dad", "the misses") only applies sometimes,
+so it steers extraction but never counts raw mentions; a
+<strong>misspelling</strong> keeps matching and shows red as a manuscript-fix
+reminder. Rejecting tombstones the name so reruns never re-propose it.</p>
+<form method="post" action="/world/{{ world.id }}/aliases/bulk" id="alias-bulk">
+<div class="row q-bar">
+  <label class="muted"><input type="checkbox" onchange="aliasAll(this)"> select all</label>
+  <span class="muted mono" id="alias-count">0 selected</span>
+  <span class="row" style="margin-left:auto; gap:0.5rem">
+    <button name="action" value="approve">Approve selected</button>
+    <button name="action" value="reject" class="danger"
+            onclick="return confirm('Reject the selected aliases? Each name is tombstoned so scans never re-propose it, and its mention counts drop.')">
+      Reject selected</button>
+  </span>
+</div>
+<div class="card" style="padding:0.45rem 1rem; margin-bottom:1rem">
+  {% for a in pending_aliases %}
+  <div class="row" style="gap:0.5rem; padding:0.18rem 0">
+    <label class="row" style="gap:0.5rem; flex:1">
+      <input type="checkbox" name="alias_ids" value="{{ a.rid }}" onchange="aliasCount()">
+      <strong>{{ a.alias }}</strong>
+      <span class="muted">→</span>
+      <a href="/world/{{ world.id }}/entity/{{ a.eid }}">{{ a.name }}</a>
+    </label>
+    <select name="kind_{{ a.rid }}" style="font-size:0.82rem"
+            title="How this name applies when approved">
+      <option value="always">always applies</option>
+      <option value="situational">situational</option>
+      <option value="misspelling">misspelling</option>
+    </select>
+  </div>
+  {% endfor %}
+</div>
+</form>
+<script>
+function aliasCount() {
+  document.getElementById('alias-count').textContent = document.querySelectorAll(
+    '#alias-bulk input[name=alias_ids]:checked').length + ' selected';
+}
+function aliasAll(box) {
+  document.querySelectorAll('#alias-bulk input[name=alias_ids]')
+    .forEach(b => b.checked = box.checked);
+  aliasCount();
+}
+</script>
+{% endif %}
+
+{% if pending %}
+<h2>New entities <span class="pill warn">{{ pending | length }}</span></h2>
+
+{# Bulk first, cards second: after a big scan the queue is a volume problem,
+   and the per-card buttons are for the handful that need a real decision.
+   The bulk form is EMPTY — every control reaches it through form="pend-bulk",
+   because each card carries its own approve/reject forms and forms must
+   never nest. #}
+<form method="post" action="/world/{{ world.id }}/queue/bulk" id="pend-bulk"></form>
+<div class="row q-bar">
+  <label class="muted"><input type="checkbox" id="pend-all" onchange="pendAll(this)">
+    select all</label>
+  <span class="muted mono" id="pend-count">0 selected</span>
+  {% set pt_counts = {} %}
+  {% for e in pending %}{% if pt_counts.update({e.type: pt_counts.get(e.type, 0) + 1}) %}{% endif %}{% endfor %}
+  {% set pt_cats = [] %}
+  {% if ptypes | length > 1 %}
+  {% for t in ptypes %}{% if pt_cats.append({'key': t, 'label': t, 'n': pt_counts.get(t, 0)}) %}{% endif %}{% endfor %}
+  {% endif %}
+  {{ filter_bar('#pend-list', placeholder='Filter names…', item='.q-card',
+                cats=pt_cats) }}
+  <label class="muted" title="Entities the scan thinks already exist under another name">
+    <input type="checkbox" id="pend-dup" onchange="pendRefilter()"> only possible duplicates</label>
+  <span class="row" style="margin-left:auto; gap:0.5rem">
+    <button name="action" value="approve" form="pend-bulk"
+            onclick="return pendGuard('approve')">Approve selected</button>
+    <button name="action" value="reject" class="danger" form="pend-bulk"
+            onclick="return pendGuard('reject')">Reject selected</button>
+  </span>
+</div>
+<p class="muted" style="margin:0 0 0.6rem; font-size:0.82rem">
+  Approving in bulk skips anything with a duplicate hint or a spin-off — those
+  get ruled on one at a time, and you'll be told how many were left.</p>
+
+<div id="pend-list">
+{% for e in pending %}
+<div class="card q-card" data-type="{{ e.type }}" data-name="{{ e.name | lower }}"
+     data-search="{{ e.name | lower }}"
+     data-dup="{{ 1 if e.dup_name or e.spinoff else 0 }}">
+  <div class="row">
+    <label class="row q-pick" style="gap:0.45rem">
+      <input type="checkbox" name="entity_ids" value="{{ e.id }}" form="pend-bulk"
+             onchange="pendCount()">
+      <strong>{{ e.name }}</strong>
+    </label>
+    <span class="pill">{{ e.type }}</span>
+    {% if e.aliases %}<span class="muted">aliases: {{ e.aliases | join(', ') }}</span>{% endif %}
+  </div>
+  {% if e.dup_name %}
+  <p class="q-dup" style="margin:0.4rem 0">
+    <span class="pill warn">possibly {{ e.dup_name }}</span>
+    <span class="muted" style="font-size:0.85rem">— the scan matched an existing
+    entity. Merge it below, using "as misspelling" for a spelling variant.</span></p>
+  {% endif %}
+  {% if e.summary %}<p>{{ e.summary }}</p>{% endif %}
+  {% if e.spinoff %}
+  <div class="card" style="border-left:3px solid var(--accent); margin:0.5rem 0">
+    <span class="pill ok">spin-off from {{ e.spinoff.source }}</span>
+    <p style="margin:0.4rem 0">{{ e.spinoff.reason }}</p>
+    {% if e.spinoff.facts %}
+    <p class="muted" style="margin:0.25rem 0 0; font-size:0.85rem">
+      Approving moves {{ e.spinoff.facts | length }} fact(s) here:</p>
+    <ul class="muted" style="font-size:0.85rem; margin:0.25rem 0 0">
+      {% for f in e.spinoff.facts %}<li>{{ f }}</li>{% endfor %}
+    </ul>
+    {% endif %}
+  </div>
+  {% endif %}
+  <div class="row" style="gap:0.5rem">
+    <form method="post" action="/world/{{ world.id }}/queue/{{ e.id }}" class="inline row">
+      <input type="hidden" name="action" value="approve">
+      <select name="etype">
+        {% for t in etypes %}
+        <option value="{{ t }}" {{ 'selected' if t == e.type else '' }}>{{ t }}</option>
+        {% endfor %}
+      </select>
+      <button>Approve</button>
+    </form>
+    {# Data attributes, not a tojson'd onclick: jinja's tojson leaves double
+       quotes intact, so a name carrying one would break the attribute. #}
+    <button type="button" class="quiet q-merge" data-entity="{{ e.id }}"
+            data-name="{{ e.name }}" data-hint="{{ e.dup_hint_entity_id or 0 }}">
+      Merge into…</button>
+    <form method="post" action="/world/{{ world.id }}/queue/{{ e.id }}" class="inline"
+          style="margin-left:auto"
+          onsubmit="return confirm('Reject {{ e.name }}? Its extracted facts and aliases are deleted. This cannot be undone.')">
+      <input type="hidden" name="action" value="reject">
+      <button class="danger">Reject</button>
+    </form>
+  </div>
+</div>
+{% endfor %}
+</div>
+<p class="muted" id="pend-empty" style="display:none">No queued entity matches
+  those filters.</p>
+
+{# ONE picker for the whole page: a per-card copy would put the entire active
+   cast in the DOM once per queued entity. #}
+<dialog id="merge-dlg">
+  <button type="button" class="dlg-close"
+          onclick="this.closest('dialog').close()">✕</button>
+  <h3 style="margin:0 0 0.15rem">Merge <span id="md-name"></span> into…</h3>
+  <p class="muted" style="margin:0 0 0.6rem; font-size:0.85rem">The queued name
+    becomes an alias of whichever entity you pick, and this entry disappears.</p>
+  <form method="post" id="md-form"
+        onsubmit="return mergeConfirm(this)">
+    <input type="hidden" name="action" value="merge">
+    {{ entity_picker('merge_into', groups, height='18rem', single=true) }}
+    <div class="row" style="margin-top:0.7rem; gap:0.7rem">
+      <label title="The absorbed name still matches mentions but shows red as a manuscript-fix reminder">
+        <input type="checkbox" name="misspelling" value="true"> as misspelling</label>
+      <button style="margin-left:auto">Merge</button>
+    </div>
+  </form>
+</dialog>
+{% elif not proposals and not pending_aliases %}
+<p class="muted">Queue is empty — nothing is waiting on you.</p>
+<p class="muted" style="font-size:0.9rem">New entities land here when a
+  <a href="/world/{{ world.id }}/scan">scan</a> finds names it hasn't seen before,
+  and proposed updates arrive when the LLM wants to change guarded information.</p>
+{% endif %}
+
+{% if pending %}
+<script>
+// Volume tools for the pending list: filter by name/type/duplicate, and a
+// bulk bar that reports what it will actually touch.
+const qCards = [...document.querySelectorAll('.q-card')];
+function pendRefilter() {
+  const bar = document.querySelector('.fbar[data-target="#pend-list"]');
+  if (bar && typeof wmFbarApply === 'function') wmFbarApply(bar);
+}
+// The shared bar does name + type; this listener layers the dup-only switch
+// on top and keeps the queue's own contracts: a filtered-away card must not
+// stay silently ticked in the bulk form, and the bulk count follows.
+document.getElementById('pend-list').addEventListener('wmfilter', () => {
+  const dupOnly = document.getElementById('pend-dup').checked;
+  let shown = 0;
+  qCards.forEach(c => {
+    if (!c.hidden && dupOnly && c.dataset.dup !== '1') c.hidden = true;
+    if (c.hidden) c.querySelector('input[name=entity_ids]').checked = false;
+    else shown++;
+  });
+  document.getElementById('pend-empty').style.display = shown ? 'none' : '';
+  pendCount();
+});
+function pendCount() {
+  const n = document.querySelectorAll('.q-card:not([hidden]) input[name=entity_ids]:checked').length;
+  document.getElementById('pend-count').textContent = n + ' selected';
+}
+function pendAll(box) {
+  qCards.filter(c => !c.hidden)
+    .forEach(c => c.querySelector('input[name=entity_ids]').checked = box.checked);
+  pendCount();
+}
+function pendGuard(action) {
+  const picked = [...document.querySelectorAll(
+    '.q-card:not([hidden]) input[name=entity_ids]:checked')];
+  if (!picked.length) { alert('Nothing selected.'); return false; }
+  const n = picked.length;
+  const noun = n + ' queued entit' + (n === 1 ? 'y' : 'ies');
+  if (action === 'reject') {
+    return confirm('Reject ' + noun + '? Their extracted facts and aliases are '
+      + 'deleted. This cannot be undone.');
+  }
+  // Say up front how many the server will hand back rather than approve.
+  const held = picked.filter(b => b.closest('.q-card').dataset.dup === '1').length;
+  return confirm('Approve ' + noun + '?'
+    + (held ? '\n\n' + held + ' of them have a duplicate hint or spin-off and will '
+              + 'be left for you to rule on individually.' : ''));
+}
+// The merge dialog is shared, so opening it re-points the form at this card
+// and preselects whatever the scan suggested.
+document.addEventListener('click', ev => {
+  const btn = ev.target.closest('.q-merge');
+  if (!btn) return;
+  const dlg = document.getElementById('merge-dlg');
+  const hintId = Number(btn.dataset.hint);
+  document.getElementById('md-name').textContent = btn.dataset.name;
+  document.getElementById('md-form').action =
+    '/world/{{ world.id }}/queue/' + btn.dataset.entity;
+  const radios = [...dlg.querySelectorAll('input[name=merge_into]')];
+  radios.forEach(r => r.checked = hintId > 0 && Number(r.value) === hintId);
+  const picked = radios.find(r => r.checked);
+  dlg.showModal();
+  // After showModal, or the panel has no scroll height to scroll within.
+  if (picked) picked.closest('.epick-item').scrollIntoView({block: 'center'});
+});
+function mergeConfirm(form) {
+  const picked = form.querySelector('input[name=merge_into]:checked');
+  if (!picked) { alert('Pick an entity to merge into.'); return false; }
+  const into = picked.closest('.epick-item').querySelector('span').textContent;
+  return confirm('Merge ' + document.getElementById('md-name').textContent
+    + ' into ' + into + '? This cannot be undone.');
+}
+</script>
+{% endif %}
+{% endblock %}

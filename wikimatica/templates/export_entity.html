@@ -1,0 +1,131 @@
+{% extends "export_base.html" %}
+{% block title %}{{ v.entity.name }} · {{ world.name }}{% endblock %}
+{% macro ename(id, name, tip='') -%}
+  {%- if id in exported -%}
+    <a href="entity-{{ id }}.html"{% if tip %} title="{{ tip }}"{% endif %}>{{ name }}</a>
+  {%- else -%}
+    <span{% if tip %} title="{{ tip }}"{% endif %}>{{ name }}</span>
+  {%- endif -%}
+{%- endmacro %}
+{% block content %}
+<p class="breadcrumb">
+  <a href="index.html">{{ world.name }} wiki</a> ›
+  <a href="index.html#{{ v.entity.type }}">{{ type_label }}</a> ›
+  {{ v.entity.name }}
+</p>
+
+<div class="infobox">
+  <div class="ib-title">{{ v.entity.name }}</div>
+  {% if portrait_name %}<img src="{{ portrait_name }}" alt="{{ v.entity.name }}">{% endif %}
+  <table>
+    <tr><th>Category</th><td><a href="index.html#{{ v.entity.type }}">{{ type_label }}</a></td></tr>
+    {% if v.aliases %}
+    <tr><th>Also known as</th><td>{% for a in v.alias_rows -%}
+      <span {% if a.misspelling %}style="color:var(--danger)" title="misspelling"{% endif %}>{{ a.alias }}</span>{{ ", " if not loop.last }}
+    {%- endfor %}</td></tr>
+    {% endif %}
+    {% if v.entity.narrative_status and not asof %}
+    <tr><th>Status</th><td><strong>{{ v.entity.narrative_status }}</strong></td></tr>
+    {% endif %}
+    {% if v.first_seen %}<tr><th>First appears</th><td>{{ v.first_seen }}</td></tr>{% endif %}
+    {% if v.last_seen %}<tr><th>Last appears</th><td>{{ v.last_seen }}</td></tr>{% endif %}
+    <tr><th>Mentions</th><td>{{ "{:,}".format(v.total_mentions) }} in {{ v.chapters_present }} chapters</td></tr>
+    {% for g in v.rel_groups %}
+    <tr><th>{{ g.category }}</th><td>{% for r in g.rels[:6] -%}
+      {{ ename(r.other_id, r.other_name, r.overview) }}{% if r.type %} <span class="muted">({{ r.type }}{% if r.note %}, {{ r.note }}{% endif %})</span>{% endif %}{{ ", " if not loop.last }}
+    {%- endfor %}{% if g.rels | length > 6 %} <span class="muted">+{{ g.rels | length - 6 }} more</span>{% endif %}</td></tr>
+    {% endfor %}
+  </table>
+  {% if v.sparkline %}
+  {% set peak = v.sparkline | max %}
+  {% set amap = {} %}
+  {% for a in v.appearances %}{% if amap.update({a.position: a}) %}{% endif %}{% endfor %}
+  <div style="padding:0.4rem 0.6rem">
+    <svg width="100%" height="34" preserveAspectRatio="none"
+         viewBox="0 0 {{ v.sparkline | length }} 12" style="display:block">
+      {% for n in v.sparkline %}
+      {% set a = amap.get(loop.index0) %}
+      {% if a %}
+      <rect x="{{ loop.index0 }}" y="0" width="1" height="12" fill="transparent">
+        <title>Ch {{ a.ordinal }} · {{ a.title or a.work_title }} — {{ a.count }} mention{{ 's' if a.count != 1 }}</title>
+      </rect>
+      <rect x="{{ loop.index0 }}" y="{{ 12 - (10 * n / peak if peak else 0) - 1 }}"
+            width="0.8" height="{{ (10 * n / peak if peak else 0) + 1 }}"
+            fill="var(--accent)"></rect>
+      {% else %}
+      <rect x="{{ loop.index0 }}" y="11" width="0.8" height="1" fill="var(--line)"></rect>
+      {% endif %}
+      {% endfor %}
+    </svg>
+    <small class="muted">mentions per chapter · hover for the chapter</small>
+  </div>
+  {% endif %}
+</div>
+
+<h1 style="margin-top:0">{{ v.entity.name }}</h1>
+
+<div class="wiki-body">
+{{ body | safe }}
+</div>
+
+{% if v.fact_appendix %}
+<details style="clear:both; margin-top:1.5rem">
+  <summary style="cursor:pointer"><h2 style="display:inline; font-size:1.2rem">Appendix · recorded facts
+    <span class="pill">{{ v.fact_appendix | map(attribute='facts') | map('length') | sum }}</span></h2></summary>
+  {% for g in v.fact_appendix %}
+  <details style="margin:0.6rem 0 0 0.75rem">
+    <summary style="cursor:pointer"><h3 style="display:inline; margin:0">{{ g.category }}</h3>
+      <span class="pill" style="font-size:0.65rem">{{ g.facts | length }}</span></summary>
+    <ul style="margin:0.25rem 0">
+      {% for f in g.facts %}
+      <li>{{ f.html | safe }}{% if f.ordinal %} <small class="muted">(Ch {{ f.ordinal }})</small>{% endif %}</li>
+      {% endfor %}
+    </ul>
+  </details>
+  {% endfor %}
+</details>
+{% endif %}
+
+{% if v.appearances %}
+<details style="clear:both; margin-top:1rem">
+  <summary style="cursor:pointer"><h2 style="display:inline; font-size:1.2rem">Appearances
+    <span class="pill">{{ v.appearances | length }} chapters</span></h2></summary>
+  <div class="overflow"><table>
+    <tr><th>Ch</th><th>Chapter</th><th>Work</th><th>Mentions</th><th>Facts recorded</th></tr>
+    {% for a in v.appearances %}
+    <tr>
+      <td class="mono">{{ a.ordinal }}</td>
+      <td>{{ a.title or 'untitled' }}</td>
+      <td class="muted">{{ a.work_title }}</td>
+      <td>{{ a.count }}</td>
+      <td>{{ a.facts_n or '' }}</td>
+    </tr>
+    {% endfor %}
+  </table></div>
+</details>
+{% endif %}
+
+{% if v.rels %}
+<details style="clear:both; margin-top:1rem">
+  <summary style="cursor:pointer"><h2 style="display:inline; font-size:1.2rem">Connections
+    <span class="pill">{{ v.rels | length }}</span></h2></summary>
+  {% for g in v.rel_groups %}
+  <h3 style="margin:0.75rem 0 0.25rem">{{ g.category }}
+    <span class="pill" style="font-size:0.65rem">{{ g.rels | length }}</span></h3>
+  <ul style="margin:0.25rem 0">
+    {% for r in g.rels %}
+    <li>{{ ename(r.other_id, r.other_name) }}
+      {%- if r.type %} <span class="muted">— {{ r.type }}{% if r.note %} ({{ r.note }}){% endif %}</span>{% endif %}
+      {%- if r.overview %}<div class="muted" style="font-size:0.88rem">{{ r.overview }}
+        {%- if r.as_of_chapter %} <span class="pill" style="font-size:0.65rem">as of Ch {{ r.as_of_chapter }}</span>{% endif %}</div>{% endif %}</li>
+    {% endfor %}
+  </ul>
+  {% endfor %}
+</details>
+{% endif %}
+
+<div class="catbar">
+  Categories: <a href="index.html#{{ v.entity.type }}">{{ type_label }}</a>
+  {%- if asof %} · as of {{ asof.label }}{% endif %}
+</div>
+{% endblock %}

@@ -1,0 +1,70 @@
+{% extends "base.html" %}
+{% from "_filterbar.html" import filter_bar %}
+{% block title %}{{ work.title }} · {{ world.name }}{% endblock %}
+{% block content %}
+<p class="breadcrumb">
+  <a href="/world/{{ world.id }}/wiki">{{ world.name }} wiki</a> ›
+  <a href="/world/{{ world.id }}/chapters">Chapters</a> ›
+  {{ work.title }}</p>
+<div class="row" style="align-items:baseline">
+  <h1 style="margin:0">{{ work.title }}</h1>
+  <span class="pill">{{ work.story_name }}</span>
+  {% if work.timeline != 'main' %}<span class="pill warn">{{ work.timeline }}</span>{% endif %}
+</div>
+<p class="muted" style="margin:0.3rem 0 0.7rem">
+  {{ chapters | length }} chapter{{ 's' if chapters | length != 1 }} ·
+  {{ "{:,}".format(words) }} words · {{ scanned }} scanned ·
+  {{ clocked }} on the timeline
+  {%- if chapters %} · <a href="/world/{{ world.id }}/chapter/{{ chapters[0].id }}">read from the start →</a>{% endif %}
+</p>
+<div class="row" style="margin-bottom:0.5rem; align-items:center">
+  {{ filter_bar('#ch-table', placeholder='Filter by chapter title…',
+                item='tr[data-search]') }}
+  <span class="muted" style="font-size:0.85rem">Click a numeric column header to sort;
+    "Story day" is days since the story's time base.</span>
+</div>
+<div class="overflow"><table id="ch-table">
+  <tr><th style="cursor:pointer" onclick="chSort('ord', this)"># <span class="sort-arrow">▲</span></th>
+      <th>Chapter</th>
+      <th style="cursor:pointer" onclick="chSort('day', this)"
+          title="This chapter's present on the story clock (days since the story's time base)">Story day <span class="sort-arrow"></span></th>
+      <th style="cursor:pointer" onclick="chSort('words', this)">Words <span class="sort-arrow"></span></th>
+      <th style="cursor:pointer" onclick="chSort('cast', this)">Cast <span class="sort-arrow"></span></th>
+      <th style="cursor:pointer" onclick="chSort('events', this)">Events <span class="sort-arrow"></span></th>
+      <th style="cursor:pointer" onclick="chSort('facts', this)">Facts <span class="sort-arrow"></span></th></tr>
+  {% for c in chapters %}
+  <tr data-ord="{{ c.ordinal }}" data-day="{{ c.story_day if c.story_day is not none else 999999 }}"
+      data-words="{{ (c.chars / 6) | int }}" data-cast="{{ c.cast_n }}"
+      data-events="{{ c.events_n }}" data-facts="{{ c.facts_n }}"
+      data-search="{{ (c.title or '') | lower }}">
+    <td class="mono">{{ c.ordinal }}</td>
+    <td><a href="/world/{{ world.id }}/chapter/{{ c.id }}">{{ c.title or 'untitled' }}</a>
+      {%- if not (c.last_extracted_hash and c.last_extracted_hash == c.content_hash) %}
+      <span class="pill warn" style="font-size:0.7rem">unscanned</span>{% endif %}</td>
+    <td class="mono">{% if c.story_day is not none %}{{ '%g' | format(c.story_day) }}{% else %}<span class="muted">—</span>{% endif %}</td>
+    <td class="mono">{{ "{:,}".format((c.chars / 6) | int) }}</td>
+    <td class="mono">{{ c.cast_n }}</td>
+    <td class="mono">{{ c.events_n }}</td>
+    <td class="mono">{{ c.facts_n }}</td>
+  </tr>
+  {% else %}
+  <tr><td colspan="7" class="muted">No chapters in this book yet.</td></tr>
+  {% endfor %}
+</table></div>
+<script>
+let chSortState = { key: 'ord', desc: false };
+function chSort(key, th) {
+  if (chSortState.key === key) chSortState.desc = !chSortState.desc;
+  else chSortState = { key: key, desc: key !== 'ord' };
+  const table = document.getElementById('ch-table');
+  const rows = Array.from(table.querySelectorAll('tr[data-ord]'));
+  rows.sort((a, b) => {
+    const d = Number(a.dataset[key]) - Number(b.dataset[key]);
+    return chSortState.desc ? -d : d;
+  });
+  rows.forEach(r => table.appendChild(r));
+  table.querySelectorAll('.sort-arrow').forEach(el => el.textContent = '');
+  th.querySelector('.sort-arrow').textContent = chSortState.desc ? '▼' : '▲';
+}
+</script>
+{% endblock %}

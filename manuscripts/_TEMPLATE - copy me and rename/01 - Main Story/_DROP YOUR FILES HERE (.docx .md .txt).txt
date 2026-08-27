@@ -1,0 +1,9 @@
+Drop this story's books here as .docx files, numbered in reading order:
+
+  01 - The First Book.docx
+  02 - The Second Book.docx
+
+Chapters inside each .docx split on Heading styles or "Chapter N" lines.
+
+Delete this .txt file once you've added real manuscripts (it is ignored
+either way; only .docx files are read).

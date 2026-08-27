@@ -1,0 +1,333 @@
+{% extends "base.html" %}
+{% block title %}System settings · Wikimatica{% endblock %}
+{% block content %}
+<h1 style="margin-bottom:0.15rem">System settings</h1>
+<p class="muted" style="margin:0.2rem 0 1rem">Applies to Wikimatica as a whole —
+  every world uses these backends, budgets and limits. Anything belonging to one
+  world (its manuscripts, stories, tone, entity types) lives under that world's
+  <strong>World settings</strong>.</p>
+
+<form method="post" action="/settings">
+<div class="card">
+  <h2 style="margin-top:0">Budget window</h2>
+  <p class="muted" style="margin-top:0">Applies to the Claude CLI's weighted meter
+    (calibrate to your plan's 5-hour window). API backends meter in dollars; local
+    backends are unmetered.</p>
+  <p><label>Window length (hours)
+    <input type="number" name="window_hours" value="{{ settings.window_hours }}" step="0.5" style="width:5rem"></label></p>
+  <p><label>Window capacity (tokens) — calibrate to your plan
+    <input type="number" name="window_capacity_tokens" value="{{ settings.window_capacity_tokens }}" style="width:9rem"></label></p>
+  <p><label>Self-imposed cap (% of capacity)
+    <input type="number" name="cap_percent" value="{{ settings.cap_percent }}" style="width:5rem"></label></p>
+</div>
+
+<div class="card">
+  <h2 style="margin-top:0">Pages &amp; runs</h2>
+  <p><label>Stub threshold (mentions before an entity is "major")
+    <input type="number" name="stub_mention_threshold" value="{{ settings.stub_mention_threshold }}" style="width:5rem"></label></p>
+  <p><label>Parallel LLM calls during a run
+    <input type="number" name="llm_concurrency" value="{{ settings.llm_concurrency }}" min="1" max="6" style="width:5rem"></label></p>
+  <p><label>Max thinking tokens per call <span class="muted">(Claude CLI only; lower = cheaper, faster scans; 1024–4096 sensible)</span>
+    <input type="number" name="max_thinking_tokens" value="{{ settings.max_thinking_tokens }}" style="width:6rem"></label></p>
+  <p><label>Banned phrases (JSON list, enforced by the article linter)</label><br>
+    <textarea name="banned_phrases" rows="3" style="width:100%">{{ settings.banned_phrases }}</textarea></p>
+  <p><label>Local server start command <span class="muted">(optional — when set, the
+    Library's "Start it" button runs THIS instead of auto-starting Ollama/LM Studio;
+    point it at your own .bat/.ps1 to fire a different stack)</span>
+    <input type="text" name="local_server_command" value="{{ settings.local_server_command }}"
+           class="mono" size="50" placeholder="e.g. C:\llm\start_server.bat"></label></p>
+  <p><label title="Only ever starts a server you have configured as your local backend"><input
+      type="checkbox" name="local_autostart" value="1"
+      {{ 'checked' if settings.local_autostart == '1' }}> Auto-open the local server when
+    Wikimatica starts <span class="muted">(off by default — starting a server loads a model
+    into VRAM, so it waits for your say-so. Wikimatica shuts down anything it started when
+    it exits.)</span></label></p>
+  <button>Save general settings</button>
+</div>
+</form>
+
+<h2 id="backends">LLM backends</h2>
+<p class="muted">One backend is <strong>active</strong> (it powers the meter and the
+default model picks), but every configured backend's models appear in the model
+dropdowns, grouped by provider — pick any model anywhere and that backend serves the
+run. API keys are stored in the local database in plain text; this app is
+single-user and local-only.</p>
+
+<div class="card">
+  <form method="post" action="/settings/activate" class="row" style="flex-wrap:wrap; gap:1.2rem">
+    <label>Active backend
+      <select name="ai_provider">
+        {% for p in providers %}
+        <option value="{{ p.id }}" {{ 'selected' if p.active }}>{{ p.label }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <details style="flex-basis:100%">
+      <summary class="muted" style="cursor:pointer">Advanced: route tasks to different backends…</summary>
+      <div class="row" style="margin-top:0.5rem; flex-wrap:wrap">
+        {% for cat, label in [('scan','Scanning / extraction'), ('prose','Article prose'), ('utility','Utility calls (summaries, checks)')] %}
+        <label>{{ label }}
+          <select name="task_{{ cat }}">
+            <option value="">— active backend —</option>
+            {% for p in providers %}
+            <option value="{{ p.id }}" {{ 'selected' if task_providers.get(cat) == p.id }}>{{ p.label }}</option>
+            {% endfor %}
+          </select>
+        </label>
+        {% endfor %}
+      </div>
+      <p class="muted" style="font-size:0.85rem">These set the <em>default</em> model per task;
+        any per-run dropdown pick still wins.</p>
+    </details>
+    <button>Apply</button>
+  </form>
+</div>
+
+<div class="card">
+  <h3 style="margin-top:0">Health · {{ health.label }}
+    {% if health.ok %}<span class="pill ok">all checks pass</span>
+    {% else %}<span class="pill bad">needs attention</span>{% endif %}</h3>
+  <div id="health-panel">
+    {% for c in health.checks %}
+    <p style="margin:0.25rem 0">
+      {{ '✓' if c.ok else '✗' }} <strong>{{ c.check.replace('_',' ') }}</strong>
+      — {{ c.detail }}{% if c.fix %} <span class="muted">→ {{ c.fix }}</span>{% endif %}</p>
+    {% endfor %}
+  </div>
+  <div class="row" style="margin-top:0.6rem">
+    <button type="button" class="quiet" onclick="healthRefresh(0)">Re-check</button>
+    <button type="button" class="quiet" onclick="healthRefresh(1)"
+      title="Sends one tiny prompt to the backend (costs a few tokens)">Send test prompt</button>
+    <span id="health-busy" class="muted" style="display:none">checking…</span>
+  </div>
+</div>
+
+{% for p in providers %}
+<details class="card" {{ 'open' if p.active }}>
+  <summary style="cursor:pointer"><strong>{{ p.label }}</strong>
+    {% if p.active %}<span class="pill ok">active</span>{% endif %}
+    {% if p.cfg.models %}<span class="muted">· {{ p.cfg.models | length }} model(s)</span>{% endif %}
+  </summary>
+  <form method="post" action="/settings/provider/{{ p.id }}" style="margin-top:0.7rem">
+
+    {% if p.id == 'claude_cli' %}
+    <p class="muted" style="margin-top:0">Headless <span class="mono">claude -p</span> on your
+      Claude subscription — no API key. Install Claude Code and log in once.</p>
+    {% elif p.id == 'agent_cli' %}
+    <p class="muted" style="margin-top:0">Any headless CLI that reads a prompt on stdin and
+      prints a completion. <span class="mono">{model}</span> in the command is replaced per
+      call. Token usage is estimated.</p>
+    <p><label>Preset
+      <select name="preset" onchange="agentPreset(this)">
+        <option value="codex" {{ 'selected' if p.cfg.preset == 'codex' }}>Codex CLI</option>
+        <option value="gemini" {{ 'selected' if p.cfg.preset == 'gemini' }}>Gemini CLI</option>
+        <option value="custom" {{ 'selected' if p.cfg.preset == 'custom' }}>Custom</option>
+      </select></label></p>
+    <p><label>Command (one argument per line)</label><br>
+      <textarea name="argv" id="agent-argv" rows="4" class="mono" style="width:22rem">{{ p.argv_text }}</textarea></p>
+    <p><label>Prompt delivery
+      <select name="prompt_via">
+        <option value="stdin" {{ 'selected' if p.cfg.prompt_via != 'arg' }}>stdin (recommended)</option>
+        <option value="arg" {{ 'selected' if p.cfg.prompt_via == 'arg' }}>{prompt} placeholder</option>
+      </select></label></p>
+    {% else %}
+    {% if p.id == 'openai_compat' %}
+    <p><button type="button" class="quiet" onclick="detectLocal(this)"
+        title="Probe the default ports of Ollama, LM Studio, llama.cpp, and KoboldCpp">
+        ⌕ Detect running servers</button>
+      <span class="muted detect-note"></span></p>
+    {% endif %}
+    <p><label>Base URL
+      <input type="text" name="base_url" value="{{ p.cfg.base_url }}" size="42" class="mono"></label></p>
+    <p><label>API key
+      <input type="password" name="api_key" value="{{ p.cfg.api_key }}" size="42"
+             autocomplete="off">
+      {% if p.id == 'openai_compat' %}<span class="muted">(leave empty for local servers)</span>{% endif %}
+    </label></p>
+    <p><label>Max output tokens per call
+      <input type="number" name="max_output_tokens" value="{{ p.cfg.max_output_tokens }}" style="width:7rem"></label></p>
+    {% if p.id in ('openai_compat', 'gemini_api') %}
+    <input type="hidden" name="has_json_mode" value="1">
+    <p><label><input type="checkbox" name="json_mode" {{ 'checked' if p.cfg.json_mode }}>
+      JSON mode <span class="muted">(ask the server for a JSON object; disable if the
+      server rejects it — extraction still works without it)</span></label></p>
+    {% endif %}
+    {% if p.id == 'openai_compat' %}
+    <p><label>Max-tokens parameter name <span class="muted">(servers disagree)</span>
+      <select name="max_tokens_param">
+        {% for v in ['max_tokens', 'max_completion_tokens', 'omit'] %}
+        <option value="{{ v }}" {{ 'selected' if p.cfg.max_tokens_param == v }}>{{ v }}</option>
+        {% endfor %}
+      </select></label></p>
+    <p><label>Context window <span class="muted">(Ollama only: the model is loaded with
+      this num_ctx, so prompt + output must fit inside it. Bigger costs VRAM; Ollama's
+      own default of 4096 silently cuts real prompts short. Other servers set context
+      in their own UI.)</span>
+      <input type="number" name="num_ctx" value="{{ p.cfg.get('num_ctx', 16384) }}"
+             style="width:8rem"></label></p>
+    {% endif %}
+    {% endif %}
+
+    <p><label>Models (one per line — these appear in every model dropdown;
+      add <span class="mono">&nbsp;= Nickname</span> for a short display name;
+      start a line with <span class="mono">-&nbsp;</span> to keep the model
+      configured but hidden from dropdowns)</label>
+      {% if p.id != 'claude_cli' and p.id != 'agent_cli' %}
+      <button type="button" class="quiet" onclick="fetchModels('{{ p.id }}')"
+        title="Ask the server what it offers">Fetch from server</button>
+      <span id="fetch-note-{{ p.id }}" class="muted"></span>
+      {% endif %}
+      <button type="button" class="quiet" onclick="testSpeed(this, '{{ p.id }}')"
+        title="One short timed generation on the prose model; the measured tokens/sec makes run ETAs accurate">⏱ Test speed</button>
+      <span class="muted speed-note"></span><br>
+      <textarea name="models" id="models-{{ p.id }}" rows="4" class="mono"
+                style="width:22rem">{{ p.models_text }}</textarea></p>
+
+    <div class="row" style="flex-wrap:wrap">
+      {% for key, label in [('scan_model','Default scan model'), ('prose_model','Default prose model'), ('utility_model','Utility model (cheap checks)')] %}
+      <label>{{ label }}
+        <input type="text" name="{{ key }}" value="{{ p.cfg[key] }}" class="mono"
+               list="models-list-{{ p.id }}" size="20">
+      </label>
+      {% endfor %}
+      <datalist id="models-list-{{ p.id }}">
+        {% for m in p.cfg.models %}<option value="{{ m }}">{% endfor %}
+      </datalist>
+    </div>
+
+    {% if p.id == 'claude_cli' %}
+    <input type="hidden" name="budget_mode" value="weighted_window">
+    <p style="margin-top:0.6rem"><label>Model weights (JSON: how fast each model burns the window)</label><br>
+      <textarea name="weights" rows="2" class="mono" style="width:22rem">{{ p.weights_text }}</textarea></p>
+    {% elif p.id == 'agent_cli' %}
+    <input type="hidden" name="budget_mode" value="none">
+    {% else %}
+    <p style="margin-top:0.6rem"><label>Budget
+      <select name="budget_mode">
+        <option value="dollars" {{ 'selected' if p.cfg.budget_mode == 'dollars' }}>estimate dollars (pricing below)</option>
+        <option value="none" {{ 'selected' if p.cfg.budget_mode == 'none' }}>unmetered (local / free tier)</option>
+      </select></label>
+      <label>Dollar cap per window <span class="muted">(0 = meter only)</span>
+        <input type="number" name="dollar_cap" value="{{ p.cfg.dollar_cap }}" step="0.5" style="width:6rem"></label></p>
+    <p><label>Pricing (JSON: model → {"in": $, "out": $} per 1M tokens)</label><br>
+      <textarea name="pricing" rows="3" class="mono" style="width:100%">{{ p.pricing_text }}</textarea></p>
+    {% endif %}
+
+    <button style="margin-top:0.5rem">Save {{ p.label }}</button>
+  </form>
+</details>
+{% endfor %}
+
+<script>
+const AGENT_PRESETS = {
+  codex: ["codex", "exec", "--sandbox", "read-only", "--skip-git-repo-check", "--model", "{model}", "-"],
+  gemini: ["gemini", "-m", "{model}"],
+};
+function agentPreset(sel) {
+  const argv = AGENT_PRESETS[sel.value];
+  if (argv) document.getElementById('agent-argv').value = argv.join("\n");
+}
+async function testSpeed(btn, pid) {
+  const note = btn.parentElement.querySelector('.speed-note');
+  // Time whatever model the card's prose-model field currently names.
+  const prose = btn.closest('form') &&
+    btn.closest('form').querySelector('[name=prose_model]');
+  btn.disabled = true;
+  note.textContent = 'timing one short generation…';
+  try {
+    const r = await fetch('/settings/test_speed', {
+      method: 'POST', body: new URLSearchParams(
+        { provider_id: pid, model: prose ? prose.value : '' }) });
+    const data = await r.json();
+    note.textContent = data.detail || (data.ok ? data.tps + ' tok/s' : 'failed');
+  } catch (e) { note.textContent = 'failed: ' + e; }
+  btn.disabled = false;
+}
+
+async function fetchModels(pid) {
+  const note = document.getElementById('fetch-note-' + pid);
+  note.textContent = 'asking server…';
+  try {
+    const r = await fetch('/settings/models.json?provider=' + encodeURIComponent(pid));
+    const data = await r.json();
+    if (!data.models || !data.models.length) { note.textContent = 'server offered nothing (check URL/key)'; return; }
+    const ta = document.getElementById('models-' + pid);
+    const have = new Set(ta.value.split(/\n/).map(s => s.trim()).filter(Boolean));
+    data.models.forEach(m => have.add(m));
+    ta.value = Array.from(have).join("\n");
+    note.textContent = data.models.length + ' model(s) found — save to apply';
+  } catch (e) { note.textContent = 'failed: ' + e; }
+}
+async function detectLocal(btn) {
+  const form = btn.closest('form');
+  const note = form.querySelector('.detect-note');
+  note.textContent = 'probing default ports…';
+  try {
+    const r = await fetch('/api/local_servers.json');
+    const data = await r.json();
+    if (!data.servers.length) {
+      // Nothing answering — but an installed app can be started right here.
+      if (data.installed && data.installed.length) {
+        note.textContent = '';
+        note.innerHTML = data.installed.map(app =>
+          'found <strong>' + app.label + '</strong> installed but not running ' +
+          '<button type="button" class="quiet" onclick="startFromSettings(this, \'' +
+          app.kind + '\')">Start it</button>').join(' · ');
+      } else {
+        note.textContent = 'nothing running or installed at the usual spots — ' +
+          'start your server manually and retry';
+      }
+      return;
+    }
+    const s = data.servers[0];
+    form.querySelector('input[name="base_url"]').value = s.base_url;
+    if (s.models.length) {
+      const ta = form.querySelector('textarea[name="models"]');
+      const have = new Set(ta.value.split(/\n/).map(x => x.trim()).filter(Boolean));
+      s.models.forEach(m => have.add(m));
+      ta.value = Array.from(have).join("\n");
+      ['scan_model', 'prose_model', 'utility_model'].forEach(k => {
+        const inp = form.querySelector('input[name="' + k + '"]');
+        if (inp && !have.has(inp.value.trim())) inp.value = s.models[0];
+      });
+    }
+    note.textContent = 'found ' + s.label + (s.models.length ? ' with ' + s.models.length +
+      ' model(s)' : ' (no models loaded)') +
+      (data.servers.length > 1 ? ' (+' + (data.servers.length - 1) + ' more running)' : '') +
+      ' — review and Save';
+  } catch (e) { note.textContent = 'detection failed: ' + e; }
+}
+async function startFromSettings(btn, kind) {
+  const note = btn.closest('.detect-note');
+  btn.disabled = true;
+  btn.textContent = 'starting… (~25s max)';
+  try {
+    const r = await fetch('/api/launch_local', {
+      method: 'POST', body: new URLSearchParams({ kind }) });
+    const data = await r.json();
+    if (data.ok) {
+      // Re-run detection so the form fills from the now-running server.
+      detectLocal(note.closest('form').querySelector('button'));
+      return;
+    }
+    btn.textContent = data.detail || 'failed';
+  } catch (e) { btn.textContent = 'failed: ' + e; }
+}
+async function healthRefresh(live) {
+  const busy = document.getElementById('health-busy');
+  busy.style.display = '';
+  try {
+    const r = await fetch('/settings/health.json?live=' + live);
+    const data = await r.json();
+    document.getElementById('health-panel').innerHTML = data.checks.map(c =>
+      '<p style="margin:0.25rem 0">' + (c.ok ? '✓' : '✗') + ' <strong>' +
+      c.check.replace(/_/g, ' ') + '</strong> — ' + esc(c.detail) +
+      (c.fix ? ' <span class="muted">→ ' + esc(c.fix) + '</span>' : '') + '</p>').join('');
+  } catch (e) {
+    document.getElementById('health-panel').innerHTML = '<p>✗ health check failed: ' + esc(String(e)) + '</p>';
+  }
+  busy.style.display = 'none';
+}
+function esc(s) { const d = document.createElement('span'); d.textContent = s; return d.innerHTML; }
+</script>
+{% endblock %}

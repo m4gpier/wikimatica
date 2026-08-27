@@ -1,0 +1,35 @@
+{
+ "name": "Parchment",
+ "vars": {
+  "paper": "#F7F8F6", "surface": "#FFFFFF", "ink": "#1E2630",
+  "ink-soft": "#4C5763", "line": "#D8DDDA", "code-bg": "#EEF1EF",
+  "side-bg": "#EFF2F0",
+  "accent": "#3E7C74", "accent-ink": "#2C5A54", "on-accent": "#FFFFFF",
+  "stale": "#A8802F", "danger": "#9C3B32",
+  "scrim-1": "#00000022", "scrim-2": "#00000033", "scrim-3": "#00000055",
+  "backdrop": "#00000066",
+  "type-character": "#3E7C74", "type-location": "#A8802F",
+  "type-faction": "#9C3B32", "type-concept": "#4C5763", "type-item": "#6B5B95",
+  "rel-family": "#4A7FB5", "rel-enemy": "#C05A50", "rel-romantic": "#C2588F",
+  "rel-ally": "#4F9C92", "rel-other": "#888888",
+  "evc-combat": "#C4564D", "evc-travel": "#C89B3C", "evc-politics": "#5B8DC9",
+  "evc-romance": "#C2588F", "evc-discovery": "#4FA394", "evc-plans": "#8B7BC7",
+  "evc-other": "#7D8A91"
+ },
+ "dark": {
+  "paper": "#14181A", "surface": "#1C2225", "ink": "#E4E8E6",
+  "ink-soft": "#9AA6A2", "line": "#333C3E", "code-bg": "#20282A",
+  "side-bg": "#181E20",
+  "accent": "#6BB3A9", "accent-ink": "#86C7BD", "on-accent": "#10201D",
+  "stale": "#CBA24E", "danger": "#D4756B",
+  "scrim-1": "#00000055", "scrim-2": "#00000077", "scrim-3": "#000000AA",
+  "backdrop": "#000000AA",
+  "type-character": "#6BB3A9", "type-location": "#CBA24E",
+  "type-faction": "#D4756B", "type-concept": "#9AA6A2", "type-item": "#9D8BC7",
+  "rel-family": "#7BA6D6", "rel-enemy": "#D98B82", "rel-romantic": "#D687B0",
+  "rel-ally": "#78BDB2", "rel-other": "#8E9A9B",
+  "evc-combat": "#D9827A", "evc-travel": "#D6B366", "evc-politics": "#84AEDF",
+  "evc-romance": "#D687B0", "evc-discovery": "#74BDAE", "evc-plans": "#A79ADB",
+  "evc-other": "#93A0A7"
+ }
+}

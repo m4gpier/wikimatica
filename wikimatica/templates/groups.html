@@ -1,0 +1,50 @@
+{% extends "base.html" %}
+{% block title %}Groups · {{ world.name }}{% endblock %}
+{% block content %}
+<p class="breadcrumb"><a href="/world/{{ world.id }}/wiki">{{ world.name }} wiki</a> › Groups</p>
+<h1 style="margin-bottom:0.25rem">Groups</h1>
+<p class="muted" style="margin-top:0">{{ group_list | length }} group(s) — families and
+clusters found automatically from relationships, plus any you create by hand.</p>
+
+<div class="cat-grid" style="margin-bottom:1rem">
+  {% for g in group_list %}
+  <div class="cat-card">
+    <strong><a href="/world/{{ world.id }}/group/{{ g.id }}">{{ g.name }}</a></strong>
+    <span class="pill {{ 'warn' if g.kind == 'variant' else ('ok' if g.kind in ('family','manual') else '') }}">{{ g.kind }}</span>
+    {% if g.page_kind == 'prose' %}<span class="pill ok">article</span>{% endif %}
+    {% if g.summary %}<div class="muted" style="font-size:0.85rem; margin-top:0.2rem">{{ g.summary }}</div>{% endif %}
+    <div style="font-size:0.88rem; margin-top:0.3rem">
+      {% for m in g.members[:10] %}<a href="/world/{{ world.id }}/entity/{{ m.id }}">{{ m.name }}</a>{{ ", " if not loop.last }}{% endfor %}
+      {%- if g.members | length > 10 %} +{{ g.members | length - 10 }} more{% endif %}
+    </div>
+  </div>
+  {% else %}
+  <p class="muted">No groups yet; they appear as relationships accumulate.</p>
+  {% endfor %}
+</div>
+
+<div class="edit-ui">
+<h2>New manual group</h2>
+<form method="post" action="/world/{{ world.id }}/groups/new" class="row card">
+  <input type="text" name="name" placeholder="Group name" required>
+  <input type="text" name="summary" placeholder="One-line summary" size="40">
+  <button>Create</button>
+</form>
+
+{% if dismissed_groups %}
+<h2>Dismissed groups</h2>
+<p class="muted">Automatic groups you marked as not apt. They stay hidden and are
+never re-created; restore one to bring it back.</p>
+<div class="card">
+  {% for g in dismissed_groups %}
+  <div class="row" style="margin:0.25rem 0">
+    <span>{{ g.name }} <span class="pill">{{ g.kind }}</span></span>
+    <form method="post" action="/world/{{ world.id }}/group/{{ g.id }}/restore" class="inline">
+      <button class="quiet">Restore</button>
+    </form>
+  </div>
+  {% endfor %}
+</div>
+{% endif %}
+</div>
+{% endblock %}

@@ -1,0 +1,131 @@
+"""Google Gemini API provider (generateContent). The key travels in the
+x-goog-api-key HEADER, never in the URL, so it can't leak into logs or
+error strings. Thought parts are filtered from responses; JSON mode maps to
+responseMimeType."""
+import time
+
+from . import base
+
+
+class GeminiApiProvider(base.Provider):
+    id = "gemini_api"
+    label = "Google Gemini API (key)"
+
+    def _base_url(self) -> str:
+        return (self.config.get("base_url")
+                or "https://generativelanguage.googleapis.com").rstrip("/")
+
+    def _headers(self) -> dict:
+        return {"content-type": "application/json",
+                "x-goog-api-key": (self.config.get("api_key") or "").strip()}
+
+    def complete(self, prompt: str, model: str, timeout: int = 600,
+                 run_id: int | None = None) -> dict:
+        gen_cfg: dict = {
+            "maxOutputTokens": int(self.config.get("max_output_tokens") or 16000)}
+        if self.config.get("json_mode"):
+            gen_cfg["responseMimeType"] = "application/json"
+        body = {"contents": [{"role": "user", "parts": [{"text": prompt}]}],
+                "generationConfig": gen_cfg}
+        url = f"{self._base_url()}/v1beta/models/{model}:generateContent"
+        start = time.time()
+        error = text = ""
+        usage = {"input_tokens": 0, "output_tokens": 0, "estimated": False}
+        status, data = base.http_request(
+            "POST", url, self._headers(), body, timeout, run_id,
+            transport=self.config.get("_transport"))
+        duration = time.time() - start
+        if status != 200:
+            error = base.error_message(status, data)
+        elif not isinstance(data, dict):
+            error = f"unexpected response: {str(data)[:200]}"
+        else:
+            candidates = data.get("candidates") or []
+            if not candidates:
+                block = (data.get("promptFeedback") or {}).get("blockReason")
+                error = (f"request blocked by safety filters ({block})"
+                         if block else "no candidates in response")
+            else:
+                cand = candidates[0]
+                finish = cand.get("finishReason", "")
+                parts = ((cand.get("content") or {}).get("parts")) or []
+                text = "".join(p.get("text", "") for p in parts
+                               if isinstance(p, dict) and "text" in p
+                               and not p.get("thought"))
+                if not text:
+                    error = (f"response blocked by safety filters"
+                             if finish == "SAFETY"
+                             else f"empty response (finishReason: {finish or 'unknown'})")
+            u = data.get("usageMetadata") or {}
+            if u.get("promptTokenCount") is not None:
+                usage["input_tokens"] = int(u.get("promptTokenCount") or 0)
+                usage["output_tokens"] = (int(u.get("candidatesTokenCount") or 0)
+                                          + int(u.get("thoughtsTokenCount") or 0))
+            elif text:
+                from .. import budget
+                usage = {"input_tokens": budget.estimate_tokens(prompt),
+                         "output_tokens": budget.estimate_tokens(text),
+                         "estimated": True}
+        log_name = base.log_call(
+            self.id, model, prompt, text, usage,
+            raw=str(data)[:base.RAW_CAP], error=error or None,
+            endpoint=url, duration_s=duration)
+        if error:
+            raise base.ClaudeError(error)
+        return {"text": text, **usage, "log_name": log_name}
+
+    def list_models(self) -> list[str] | None:
+        try:
+            status, data = base.http_request(
+                "GET", f"{self._base_url()}/v1beta/models", self._headers(),
+                None, 30, transport=self.config.get("_transport"))
+        except base.ClaudeError:
+            return None
+        if status != 200 or not isinstance(data, dict):
+            return None
+        return [m.get("name", "").split("/")[-1]
+                for m in data.get("models", []) if m.get("name")]
+
+    def health(self, live: bool = False) -> list[dict]:
+        checks = []
+        key = (self.config.get("api_key") or "").strip()
+        checks.append(self._check(
+            "api_key_present", bool(key),
+            "set" if key else "no API key configured",
+            "" if key else "create a key at aistudio.google.com and paste it in Settings"))
+        if key:
+            try:
+                status, data = base.http_request(
+                    "GET", f"{self._base_url()}/v1beta/models", self._headers(),
+                    None, 15, transport=self.config.get("_transport"))
+                checks.append(self._check(
+                    "auth_valid", status == 200,
+                    f"GET /v1beta/models → HTTP {status}",
+                    "" if status == 200 else "the key was rejected — check it"))
+                if status == 200:
+                    served = [m.get("name", "").split("/")[-1]
+                              for m in data.get("models", [])]
+                    configured = [m for m in (self.config.get("models") or []) if m]
+                    missing = [m for m in configured if served and m not in served]
+                    checks.append(self._check(
+                        "models_available", not missing,
+                        "all configured models available" if not missing
+                        else f"not available: {', '.join(missing)}",
+                        "" if not missing else "update the model ids in Settings "
+                        "(the health page lists what your key can use)"))
+            except base.ClaudeError as e:
+                checks.append(self._check("auth_valid", False, str(e)[:200],
+                                          "check your network connection"))
+        if self.config.get("budget_mode") == "dollars":
+            priced = set((self.config.get("pricing") or {}).keys())
+            unpriced = [m for m in (self.config.get("models") or [])
+                        if m and m not in priced]
+            checks.append(self._check(
+                "pricing_configured", not unpriced,
+                "all models priced" if not unpriced
+                else f"no $/Mtok pricing for: {', '.join(unpriced)}",
+                "" if not unpriced else "add pricing in Settings, or leave it and "
+                "the meter shows token counts for unpriced models"))
+        if live:
+            checks.append(self._live_test())
+        return checks
