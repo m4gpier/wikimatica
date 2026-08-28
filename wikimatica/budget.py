@@ -13,6 +13,7 @@ budget_mode:
 import json
 import sqlite3
 import time
+from datetime import date
 
 from . import ai, db
 
@@ -65,19 +66,71 @@ def _match_weight(weights: dict, model: str) -> float:
     return 1.0
 
 
+# Crude tier speeds relative to Sonnet, the LAST resort for an article ETA:
+# used only when this model has never been speed-tested AND history exists to
+# scale. Keyed by substring for the same reason weights are — the exact-match
+# dict this replaced only ever matched the Claude CLI's bare aliases, so
+# "claude-haiku-4-5", every Gemini id and every local model silently took
+# Sonnet's 1.0 and their ETAs were wrong by the width of the tier.
+SPEED_FACTORS = {"haiku": 0.6, "flash-lite": 0.5, "flash": 0.7,
+                 "sonnet": 1.0, "opus": 1.8, "pro": 1.8}
+
+
+def _speed_factor(model: str) -> float:
+    mid = (model or "").lower()
+    for key in sorted(SPEED_FACTORS, key=len, reverse=True):
+        if key in mid:
+            return SPEED_FACTORS[key]
+    return 1.0
+
+
 def weight_for(con: sqlite3.Connection, model: str,
                task: str | None = None) -> float:
     _pid, cfg, bare = _cfg_for_model(con, model, task)
     return _match_weight(cfg.get("weights") or {}, bare)
 
 
+def scheduled_price(entry: dict, today: str | None = None) -> dict:
+    """Apply a price entry's scheduled successor, if its date has arrived.
+
+    A published price can be promotional, and the promotion ends on a date the
+    vendor announced months ahead. Without this, the meter keeps quoting the
+    old rate after the change and under-reports spend until someone notices and
+    edits a constant. An entry may therefore carry
+    `"then": {"from": "YYYY-MM-DD", "in": X, "out": Y}` and switch itself over.
+    Dates are ISO, so a string compare is a date compare."""
+    nxt = entry.get("then")
+    if not isinstance(nxt, dict) or not nxt.get("from"):
+        return entry
+    if (today or date.today().isoformat()) < str(nxt["from"]):
+        return entry
+    return {"in": nxt.get("in", entry.get("in", 0)),
+            "out": nxt.get("out", entry.get("out", 0))}
+
+
+def price_changes(cfg: dict, today: str | None = None) -> list[dict]:
+    """Scheduled price changes in this provider's pricing, for the settings
+    card to say out loud. [{model, from, in, out, pending}]."""
+    now = today or date.today().isoformat()
+    out = []
+    for model, entry in (cfg.get("pricing") or {}).items():
+        nxt = entry.get("then") if isinstance(entry, dict) else None
+        if isinstance(nxt, dict) and nxt.get("from"):
+            out.append({"model": model, "date": str(nxt["from"]),
+                        # not "in"/"out": those are Jinja keywords and a
+                        # template could only reach them by subscript.
+                        "price_in": nxt.get("in"), "price_out": nxt.get("out"),
+                        "pending": now < str(nxt["from"])})
+    return sorted(out, key=lambda c: (c["date"], c["model"]))
+
+
 def _price(cfg: dict, model: str) -> dict | None:
     pricing = cfg.get("pricing") or {}
     if model in pricing:
-        return pricing[model]
+        return scheduled_price(pricing[model])
     for key, p in pricing.items():
         if key and key in model:
-            return p
+            return scheduled_price(p)
     return None
 
 
@@ -240,9 +293,7 @@ def page_eta_seconds(con: sqlite3.Connection, model: str) -> int:
         "SELECT AVG(e.seconds) s FROM run_events e JOIN runs r ON e.run_id=r.id "
         "WHERE r.kind='generate' AND e.status='ok'").fetchone()
     base = row["s"] if row and row["s"] else 60.0
-    factor = {"haiku": 0.6, "sonnet": 1.0, "opus": 1.8}.get(
-        ai.parse_selector(model)[1], 1.0)
-    return max(15, int(base * factor))
+    return max(15, int(base * _speed_factor(ai.parse_selector(model)[1])))
 
 
 def group_estimate(con: sqlite3.Connection, group_id: int) -> int:

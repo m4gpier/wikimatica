@@ -194,13 +194,63 @@ setTimeout(() => {
       <strong>{{ c.check.replace('_',' ') }}</strong> — {{ c.detail }}
       {% if c.fix %}<br><span class="muted" style="margin-left:1.2rem">→ {{ c.fix }}</span>{% endif %}</p>
     {% endfor %}
+    <div id="probe-rows"><p style="margin:0.3rem 0" class="muted">⋯ asking each
+      model to answer one short prompt…</p></div>
   </div>
   <div class="row" style="margin-top:0.7rem">
-    <a href="/setup?step=3"><button type="button" class="quiet">Re-check</button></a>
+    <a href="/setup?step=3&amp;reprobe=1"><button type="button" class="quiet">Re-check</button></a>
     <a href="/settings#backends"><button type="button" class="quiet">Open full backend settings</button></a>
     <a href="/setup?step=2"><button type="button" class="quiet">← Pick a different backend</button></a>
   </div>
 </div>
+<script>
+// A backend can list a model id it then refuses to serve, so the checks above
+// aren't proof — only a real generation is. This runs after the page renders
+// (it spends tokens) and the server caches each verdict, so returning to this
+// step is free; Re-check passes reprobe=1 to spend it again.
+(async function () {
+  const rows = document.getElementById('probe-rows');
+  if (!rows) return;
+  const reprobe = new URLSearchParams(location.search).get('reprobe') === '1';
+  try {
+    const r = await fetch('/setup/probe.json' + (reprobe ? '?reprobe=1' : ''));
+    const data = await r.json();
+    rows.innerHTML = '';
+    data.checks.forEach(function (c) {
+      const p = document.createElement('p');
+      p.style.margin = '0.3rem 0';
+      const mark = document.createTextNode((c.ok ? '✓' : '✗') + ' ');
+      const name = document.createElement('strong');
+      name.textContent = c.check.replace(/_/g, ' ');
+      p.appendChild(mark); p.appendChild(name);
+      p.appendChild(document.createTextNode(' — ' + (c.detail || '')));
+      if (c.fix) {
+        const fix = document.createElement('span');
+        fix.className = 'muted';
+        fix.style.marginLeft = '1.2rem';
+        fix.textContent = '→ ' + c.fix;
+        p.appendChild(document.createElement('br'));
+        p.appendChild(fix);
+      }
+      rows.appendChild(p);
+    });
+    if (!data.ok) {
+      // The header pill was rendered before this answer came back.
+      const pill = document.querySelector('#health-panel');
+      const head = pill && pill.previousElementSibling;
+      const badge = head && head.querySelector('.pill');
+      if (badge) { badge.className = 'pill bad'; badge.textContent = 'needs attention'; }
+    }
+  } catch (e) {
+    rows.innerHTML = '';
+    const p = document.createElement('p');
+    p.className = 'muted';
+    p.style.margin = '0.3rem 0';
+    p.textContent = 'could not test the models: ' + e;
+    rows.appendChild(p);
+  }
+})();
+</script>
 <div class="row">
   <a href="/setup?step=4"><button>{{ 'Continue →' if health.ok else 'Continue anyway →' }}</button></a>
   {% if not health.ok %}<span class="muted">You can fix this later in Settings — scans

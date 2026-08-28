@@ -115,13 +115,13 @@ tri = next(p for p in authority.pending(con, 1) if p["target_id"] == t1)
 assert [m["id"] for m in tri["members"]] == [t1, t2, t3], tri["members"]
 # Keeping TWO of the three: the untouched one retires, both picks survive —
 # a group can hold genuinely distinct facts alongside restatements.
-assert authority.resolve(con, tri["id"], accept=True, keep=[t1, t3]) \
+assert authority.resolve(con, tri["id"], ruling="accept", keep=[t1, t3]) \
     == "Proposal accepted."
 assert fstatus(t1) == "canon" and fstatus(t3) == "canon"
 assert fstatus(t2) == "obsolete"
 # Ticking nothing falls back to the computed keeper rather than retiring all.
 gmv = next(p for p in authority.pending(con, 1) if p["target_id"] == g2)
-assert authority.resolve(con, gmv["id"], accept=True, keep=[]) == "Proposal accepted."
+assert authority.resolve(con, gmv["id"], ruling="accept", keep=[]) == "Proposal accepted."
 assert fstatus(g2) == "canon" and fstatus(g1) == "obsolete"
 # Through the route, multi-valued: both ticks arrive, not just the last.
 # (A fresh entity: a group whose members already have a pending proposal is
@@ -164,7 +164,7 @@ con.commit()
 extraction.file_duplicate_proposals(con, 1, [julia])
 rmv = next(p for p in authority.pending(con, 1)
            if r2 in [m["id"] for m in p["members"]])
-assert authority.resolve(con, rmv["id"], accept=False) == "Proposal rejected."
+assert authority.resolve(con, rmv["id"], ruling="reject") == "Proposal rejected."
 assert fstatus(r1) == "canon" and fstatus(r2) == "canon", "reject changes nothing"
 assert extraction.file_duplicate_proposals(con, 1, [julia]) == 0, \
     "a rejected group must not come back"
@@ -221,7 +221,7 @@ con.commit()
 extraction.file_duplicate_proposals(con, 1, [julia])
 pmv = next(p for p in authority.pending(con, 1)
            if n2 in [m["id"] for m in p["members"]])
-assert authority.resolve(con, pmv["id"], accept=True, keep=n1,
+assert authority.resolve(con, pmv["id"], ruling="accept", keep=n1,
                          send_to=999999) == "Proposal accepted."
 assert fstatus(n2) == "obsolete"
 assert con.execute("SELECT entity_id FROM facts WHERE id=?", (n1,)).fetchone()[

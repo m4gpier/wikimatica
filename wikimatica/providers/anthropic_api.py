@@ -8,6 +8,28 @@ from . import base
 
 API_VERSION = "2023-06-01"
 
+# Input context window per model, in tokens, from Anthropic's published model
+# table. Only Haiku 4.5 is small enough for a real article prompt to threaten,
+# which is exactly why the number has to be here: the fit ladder was dead code
+# on this provider while it answered None.
+#
+# These are INPUT windows; the output cap is a separate budget on this API. The
+# fit ladder reserves answer room out of the same number, so treating the input
+# window as the whole allowance under-counts the room available and never
+# over-counts it. Wrong in the safe direction, deliberately.
+CONTEXT_WINDOWS = {
+    "claude-haiku-4-5": 200_000,
+    "claude-sonnet-5": 1_000_000,
+    "claude-sonnet-4-6": 1_000_000,
+    "claude-opus-5": 1_000_000,
+    "claude-opus-4-6": 1_000_000,
+}
+# An id we have never seen. Guessing low costs tokens; guessing high truncates
+# the prompt silently. Anthropic's own floor is Haiku's 200K, and no first-party
+# model has shipped under 200K in this generation, so 128K leaves headroom
+# without ever exceeding a real window.
+DEFAULT_WINDOW = 128_000
+
 
 class AnthropicApiProvider(base.Provider):
     id = "anthropic_api"
@@ -21,6 +43,10 @@ class AnthropicApiProvider(base.Provider):
         return {"content-type": "application/json",
                 "anthropic-version": API_VERSION,
                 "x-api-key": (self.config.get("api_key") or "").strip()}
+
+    def context_limit(self, model: str = "") -> int | None:
+        return base.window_for(model, CONTEXT_WINDOWS, DEFAULT_WINDOW,
+                               self.config.get("context_limits"))
 
     def complete(self, prompt: str, model: str, timeout: int = 600,
                  run_id: int | None = None) -> dict:

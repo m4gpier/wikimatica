@@ -4,6 +4,7 @@ Minor entities get Python-templated stubs straight from the database: zero
 tokens. Claude prose is reserved for entities above the mention threshold or
 explicit request, and every prose page passes the style linter before landing.
 """
+import hashlib
 import html
 import json
 import re
@@ -28,22 +29,171 @@ def _lint_fix_prompt(article: str, violations: list[str]) -> str:
     regenerate from scratch — and 'fix the style' came back as a completely
     different article. Withholding the source makes regeneration impossible;
     a minimal edit is the only move left."""
+    # A chronology violation can ONLY be fixed by moving things, so the usual
+    # "change nothing but the wording" instruction would make the fix
+    # impossible. Detect that case and swap in an instruction that permits
+    # exactly the restructuring needed, and nothing else.
+    reorder = any(("cut by topic" in v or "History subheading" in v
+                   or "belongs under a later chapter" in v
+                   or "cites no chapters" in v
+                   or "the chapters run" in v) for v in violations)
+    how = (
+        '{"article_html": "..."}, keeping EVERY fact, sentence and chapter '
+        "citation that is already there. Rebuild History so it is divided BY "
+        "CHAPTER: every subheading is a chapter or a run of chapters and says "
+        "only that (<h3>Ch 1-5</h3>, <h3>Ch 12</h3>), the headings run forward "
+        "without overlapping, and each event is told once under the chapter it "
+        "happens in AND carries its own inline '(Ch N)' citation. The heading "
+        "does not replace those citations. Merge any topic sections into that "
+        "order. Do not add, invent or drop any content while reordering it."
+        if reorder else
+        '{"article_html": "..."}, reproducing the article EXACTLY — same '
+        "sections, same sentences — changed only where required to fix "
+        "every violation. Do not restructure, retitle, add, or remove content.")
     return (
         "You wrote this wiki-article JSON:\n"
         + json.dumps({"article_html": article})
         + "\n\nIt violates these style rules:\n"
         + "\n".join(f"- {v}" for v in violations)
-        + "\n\nRespond with ONLY the same JSON object "
-          '{"article_html": "..."}, reproducing the article EXACTLY — same '
-          "sections, same sentences — changed only where required to fix "
-          "every violation. Do not restructure, retitle, add, or remove "
-          "content.")
+        + "\n\nRespond with ONLY the same JSON object " + how)
+
+
+def _clean_article(html_body: str, title: str) -> str:
+    """Every mechanical fix a fresh draft gets before the linter sees it:
+    heading scale, then the dash rewrite. Dashes are handled here as well as
+    in ai.call_json so the article path holds even when a call site is stubbed
+    or an article is reassembled rather than generated."""
+    return linter.fix_dashes(normalize_article_headings(html_body, title))
+
+
+def _phase_split(facts: list, n: int) -> list[list]:
+    """Split an entity's facts into n contiguous phases of roughly equal
+    WEIGHT, cutting only at chapter boundaries. Weight rather than chapter
+    span, because a chapter carrying six facts is six times as much story as
+    one carrying a single fact."""
+    groups: dict = {}
+    for f in facts:
+        groups.setdefault(f["ordinal"], []).append(f)
+    keys = sorted(groups, key=lambda o: (o is None, o))
+    if n <= 1 or len(keys) <= 1:
+        return [list(facts)]
+    target = len(facts) / n
+    phases: list[list] = []
+    cur: list = []
+    for i, key in enumerate(keys):
+        cur.extend(groups[key])
+        left = len(keys) - i - 1
+        if len(phases) < n - 1 and len(cur) >= target and left >= n - len(phases) - 1:
+            phases.append(cur)
+            cur = []
+    if cur:
+        phases.append(cur)
+    return phases
+
+
+def _stratify(ranked: list, facts: list, k: int) -> list:
+    """Spread the k key facts across the whole arc instead of trusting a flat
+    top-k.
+
+    A model handed 124 facts as one chapter-ordered list reaches for the
+    opening. On the run that exposed this, all ten picks came from chapters
+    1, 2, 3, 4, 5, 15, 26 and 32: 62% of the article's scene grounding went to
+    16% of the material, and the eleven chapters where the character's arc
+    actually turns got NONE. The article then narrated the wrong character into
+    that turning point, because the right one had no scene anywhere in the
+    prompt, and the consolidation pass retired the unnarrated half of the
+    record as redundant.
+
+    So each phase of the arc gets a share of the slots proportional to the
+    facts it holds, and never fewer than one. Inside a phase the ranker's own
+    judgement still decides; a phase the ranker ignored contributes its densest
+    chapters. Purely mechanical, so it costs nothing and cannot drift."""
+    n = 1 if k < 4 else max(2, min(6, k // 3))
+    phases = _phase_split(facts, n)
+    total = sum(len(p) for p in phases) or 1
+    exact = [len(p) * k / total for p in phases]
+    slots = [max(1, int(x)) for x in exact]
+    while sum(slots) > k and max(slots) > 1:
+        slots[slots.index(max(slots))] -= 1
+    by_remainder = sorted(range(len(phases)),
+                          key=lambda i: exact[i] - int(exact[i]), reverse=True)
+    i = 0
+    while sum(slots) < k and by_remainder:
+        slots[by_remainder[i % len(by_remainder)]] += 1
+        i += 1
+    rank_of = {f["id"]: i for i, f in enumerate(ranked)}
+    out: list = []
+    for phase, quota in zip(phases, slots):
+        density: dict = {}
+        for f in phase:
+            density[f["ordinal"]] = density.get(f["ordinal"], 0) + 1
+        # The ranker's order first; whatever it ignored, densest chapter first.
+        pool = sorted(phase, key=lambda f: (rank_of.get(f["id"], 1 << 30),
+                                            -density.get(f["ordinal"], 0)))
+        # Spend the slots on distinct chapters first. gather_scenes dedupes by
+        # chapter, so a second pick inside a chapter already represented buys
+        # little grounding while a new chapter buys a whole scene.
+        take: list = []
+        seen_ch: set = set()
+        for f in pool:
+            if len(take) == quota:
+                break
+            if f["ordinal"] not in seen_ch:
+                take.append(f)
+                seen_ch.add(f["ordinal"])
+        for f in pool:
+            if len(take) == quota:
+                break
+            if f not in take:
+                take.append(f)
+        # A phase's densest chapter is where the most happened in it, so it is
+        # never squeezed out by a ranker that liked several thin ones instead.
+        # This is the guard that the failing run needed: chapter 22 held six of
+        # Utarou's facts, more than any other, and got no scene at all.
+        if quota >= 2:
+            densest = max(density, key=lambda o: (density[o], o is not None))
+            if not any(f["ordinal"] == densest for f in take):
+                take[-1] = min((f for f in phase if f["ordinal"] == densest),
+                               key=lambda f: rank_of.get(f["id"], 1 << 30))
+        out.extend(take)
+    # A phase thinner than its quota leaves slots free; the ranker's remaining
+    # picks take them before anything unranked does.
+    if len(out) < k:
+        have = {f["id"] for f in out}
+        for f in ranked + list(facts):
+            if f["id"] not in have:
+                out.append(f)
+                have.add(f["id"])
+                if len(out) == k:
+                    break
+    return sorted(out, key=lambda f: (f["ordinal"] is None, f["ordinal"]))
+
+
+# The Generation tab's length control. Scales the article's word target AND
+# the grounding that supports it together: a longer article asked for from the
+# same ten scenes just pads, so depth moves both or neither.
+DEPTHS = {"brief": 0.6, "standard": 1.0, "full": 1.5, "exhaustive": 2.0}
+
+
+def key_fact_count(facts: list, depth: float = 1.0) -> int:
+    """How many facts are marked [key], and so how much manuscript comes back
+    as grounding. Scales with the material: one per ten recorded facts plus one
+    per four chapters the entity appears in, because scene diversity is bounded
+    by chapters rather than by fact count (124 facts inside five chapters can
+    still only yield five scenes). Floor 10, so nothing is grounded worse than
+    the old fixed number, and a ceiling so a protagonist's digest pass stays
+    affordable."""
+    chapters = len({f["ordinal"] for f in facts if f["ordinal"] is not None})
+    base = max(10, min(24, len(facts) // 10 + chapters // 4))
+    return max(4, min(40, round(base * depth)))
 
 
 def rank_facts(con: sqlite3.Connection, run_id: int | None, e, facts: list,
                k: int = 10, overridden: bool = False) -> list:
     """Cheap utility-model pre-call: pick the k facts that define the
-    character. Falls back to the k most recent facts if the call misbehaves."""
+    character, then spread them across the arc (see _stratify). If the call
+    misbehaves the spread runs on its own, which beats the old fallback of the
+    k most recent facts: that just swapped one end of the story for the other."""
     if len(facts) <= k:
         return list(facts)
     prompt = RANK_PROMPT.format(
@@ -56,21 +206,34 @@ def rank_facts(con: sqlite3.Connection, run_id: int | None, e, facts: list,
                                    run_id=run_id, task="fact-rank")
         budget.record(con, run_id, "fact-rank", model, e["world_id"],
                       usage["input_tokens"], usage["output_tokens"], overridden)
-        ids = {int(i) for i in data if isinstance(i, (int, str)) and str(i).isdigit()} \
-            if isinstance(data, list) else set()
-        chosen = [f for f in facts if f["id"] in ids]
-        if chosen:
-            return chosen[:k]
+        # The reply's ORDER is the ranking and has to survive: reading it into
+        # a set and re-filtering in chapter order threw the judgement away and
+        # then truncated to the earliest k, compounding the same bias.
+        by_id = {f["id"]: f for f in facts}
+        ranked = []
+        if isinstance(data, list):
+            for i in data:
+                if isinstance(i, (int, str)) and str(i).isdigit():
+                    f = by_id.get(int(i))
+                    if f is not None and f not in ranked:
+                        ranked.append(f)
+        if ranked:
+            return _stratify(ranked, facts, k)
     except (ai.ClaudeError, ValueError, TypeError):
         pass
-    return list(facts)[-k:]
+    return _stratify([], facts, k)
 
 
 def gather_scenes(con: sqlite3.Connection, e, top_facts: list,
                   aliases: list[str], cap: int = SCENE_CHAR_CAP) -> list[dict]:
     """For each key fact, find the scene (ellipsis-split chapter section) that
     backs it: the scene mentioning the entity with the most keyword overlap
-    with the fact statement. Deduped; longest scenes trimmed to fit the cap."""
+    with the fact statement. Deduped; longest scenes trimmed to fit the cap.
+
+    Each scene also carries the ids and statements of the facts it backs. One
+    scene commonly backs several key facts (10 key facts collapse to 6 scenes
+    on a well-covered protagonist), and the digest pass writes one digest per
+    SCENE rather than per fact so shared source text is only ever sent once."""
     names = [n for n in {e["name"], *aliases} if len(n) >= 3]
     chosen: dict[tuple[int, int], dict] = {}
     for f in top_facts:
@@ -94,7 +257,10 @@ def gather_scenes(con: sqlite3.Connection, e, top_facts: list,
                 best_i, best_score = i, score
         key = (ch["id"], best_i)
         if key not in chosen:
-            chosen[key] = {"ordinal": ch["ordinal"], "text": scenes[best_i]}
+            chosen[key] = {"ordinal": ch["ordinal"], "text": scenes[best_i],
+                           "chapter_id": ch["id"], "scene_ix": best_i,
+                           "facts": []}
+        chosen[key]["facts"].append({"id": f["id"], "statement": f["statement"]})
 
     picked = sorted(chosen.values(), key=lambda s: s["ordinal"] or 0)
     # Trim the longest scene by 20% at a time until the whole set fits the cap.
@@ -104,6 +270,308 @@ def gather_scenes(con: sqlite3.Connection, e, top_facts: list,
             break
         longest["text"] = longest["text"][: int(len(longest["text"]) * 0.8)] + " [trimmed]"
     return picked
+
+
+DIGEST_PROMPT = """You are compressing ONE scene of an author's manuscript into the
+narrative it supports, so that a later pass can write a wiki article from it
+without re-reading the source.
+
+Respond with ONLY a JSON object: {{"digest": "<the compressed narrative>"}}
+
+The digest REPLACES the scene: anything the article might need has to survive
+it. Keep what happens and in what order, what causes it, what it leads to, who
+is present, where it happens, and the concrete particulars: names, numbers,
+outcomes. Record the register honestly. If the scene is comedic, say so plainly
+and keep the joke; never inflate a comic beat into a grave one.
+
+Add nothing the scene does not contain. Where a cause is not shown, do not
+supply one. Do not analyse, interpret, rate, or admire. State what is on the
+page and stop.
+
+LENGTH: at most {word_hi} words. Blunt declarative sentences, plain prose. No
+headings, no lists, no HTML, no em-dashes.
+
+ENTITY THIS SERVES: {name} ({etype}), in chapter {ordinal}.
+
+The recorded facts this scene backs. The digest must support every one of them:
+{facts}
+
+SCENE (verbatim manuscript):
+{scene}
+"""
+
+
+def _digest_key(scene: dict) -> str:
+    """Cache identity of a scene digest: the source text AND the facts it was
+    asked to support. Edit either and the key changes, so the stale digest is
+    simply not found and a fresh one is written over it."""
+    h = hashlib.sha256(scene["text"].encode("utf-8"))
+    for f in sorted(scene["facts"], key=lambda f: f["id"]):
+        h.update(f"|{f['id']}|{f['statement']}".encode("utf-8"))
+    return h.hexdigest()
+
+
+def scene_digest(con: sqlite3.Connection, run_id: int | None, e, scene: dict,
+                 model: str, overridden: bool = False) -> tuple[str, bool]:
+    """One scene, compressed to the narrative it supports. Returns
+    (digest, from_cache).
+
+    Deliberately the PROSE model rather than the utility one: the article is
+    written from this text and never sees the manuscript again, so detail lost
+    here is lost from the page with nothing left to catch it."""
+    key = _digest_key(scene)
+    row = con.execute(
+        "SELECT digest FROM scene_digests WHERE entity_id=? AND chapter_id=? "
+        "AND scene_ix=? AND source_hash=?",
+        (e["id"], scene["chapter_id"], scene["scene_ix"], key)).fetchone()
+    if row:
+        return row["digest"], True
+    prompt = DIGEST_PROMPT.format(
+        word_hi=max(120, min(400, len(scene["text"]) // 20)),
+        name=e["name"], etype=e["type"], ordinal=scene["ordinal"] or "?",
+        facts="\n".join(f"- {f['statement']}" for f in scene["facts"]) or "- none",
+        scene=scene["text"])
+    data, usage = ai.call_json(prompt, model, run_id=run_id, task="scene-digest")
+    budget.record(con, run_id, "scene-digest", model, e["world_id"],
+                  usage["input_tokens"], usage["output_tokens"], overridden)
+    text = (data.get("digest") or "").strip() if isinstance(data, dict) else ""
+    if not text:
+        raise ai.ClaudeError(
+            "the scene digest pass returned no digest (its full reply is "
+            "under Call logs)")
+    con.execute(
+        "INSERT INTO scene_digests (entity_id, chapter_id, scene_ix, "
+        "source_hash, digest, model, created_at) VALUES (?, ?, ?, ?, ?, ?, ?) "
+        "ON CONFLICT(entity_id, chapter_id, scene_ix) DO UPDATE SET "
+        "source_hash=excluded.source_hash, digest=excluded.digest, "
+        "model=excluded.model, created_at=excluded.created_at",
+        (e["id"], scene["chapter_id"], scene["scene_ix"], key, text, model,
+         time.time()))
+    con.commit()
+    return text, False
+
+
+FACT_DIGEST_PROMPT = """You are compressing part of a wiki's RECORDED FACT LIST for
+one entity into a compact background note, so that a later pass can write the
+article on a machine whose context window cannot hold the full list.
+
+Respond with ONLY a JSON object: {{"digest": "<the compressed background>"}}
+
+Keep every distinct thing the facts assert. Merge restatements of the same
+event into one sentence, and keep the chapter numbers: the article cites them.
+Names, numbers, outcomes and relationships must all survive. Where two facts
+disagree, record BOTH and say they disagree; never resolve a contradiction.
+
+Add nothing. Infer nothing. Do not explain, interpret or rate anything. If a
+fact is vague, keep it vague rather than sharpening it.
+
+LENGTH: at most {word_hi} words. Blunt declarative sentences, plain prose, no
+headings, no lists, no HTML, no em-dashes.
+
+ENTITY: {name} ({etype})
+
+RECORDED FACTS:
+{facts}
+"""
+
+
+def fact_digest(con: sqlite3.Connection, run_id: int | None, e, batch: list,
+                model: str, overridden: bool = False) -> tuple[str, bool]:
+    """One batch of appendix facts, compressed to a background note. Returns
+    (digest, from_cache).
+
+    This is the lossiest thing the generator does and it is used only when the
+    window leaves no alternative: the compressed facts keep their content but
+    lose their ids, so the consolidation pass can no longer mark any of them
+    obsolete, and a second compression hop is a second chance to drift. The
+    caller flags the page accordingly. It is still strictly better than
+    dropping the facts, which loses the content as well."""
+    h = hashlib.sha256()
+    for f in batch:
+        h.update(f"|{f['id']}|{f['statement']}".encode("utf-8"))
+    key = h.hexdigest()
+    row = con.execute(
+        "SELECT digest FROM fact_digests WHERE entity_id=? AND source_hash=?",
+        (e["id"], key)).fetchone()
+    if row:
+        return row["digest"], True
+    prompt = FACT_DIGEST_PROMPT.format(
+        word_hi=max(80, min(500, len(batch) * 12)),
+        name=e["name"], etype=e["type"],
+        facts="\n".join(f"- (Ch {f['ordinal'] or '?'}) {f['statement']}"
+                        for f in batch))
+    data, usage = ai.call_json(prompt, model, run_id=run_id, task="fact-digest")
+    budget.record(con, run_id, "fact-digest", model, e["world_id"],
+                  usage["input_tokens"], usage["output_tokens"], overridden)
+    text = (data.get("digest") or "").strip() if isinstance(data, dict) else ""
+    if not text:
+        raise ai.ClaudeError("the fact digest pass returned no digest")
+    con.execute(
+        "INSERT INTO fact_digests (entity_id, source_hash, digest, model, "
+        "created_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(entity_id, source_hash) "
+        "DO UPDATE SET digest=excluded.digest, model=excluded.model, "
+        "created_at=excluded.created_at",
+        (e["id"], key, text, model, time.time()))
+    con.commit()
+    return text, False
+
+
+def chapter_timeline(con: sqlite3.Connection, entity_id: int) -> str:
+    """The chapters this entity appears in, with their titles and story day.
+
+    The author already dated the chapters and named them, so the article should
+    group by the story's own clock rather than by arbitrary runs of ten. Day
+    numbers make the arc boundaries obvious: Ch 1-2 on day 0, Ch 3 on day 380
+    and Ch 4-6 on day 387 is three arcs, not one, and no amount of counting
+    chapters would show that. Titles then give each heading a real name."""
+    rows = con.execute(
+        "SELECT DISTINCT c.ordinal, c.title, c.story_day FROM chapters c "
+        "JOIN mentions m ON m.chapter_id = c.id WHERE m.entity_id = ? "
+        "ORDER BY c.ordinal", (entity_id,)).fetchall()
+    out = []
+    for r in rows:
+        day = "" if r["story_day"] is None else f" (day {int(r['story_day'])})"
+        out.append(f"- Ch {r['ordinal']}{day} {r['title'] or ''}".rstrip())
+    return "\n".join(out)
+
+
+OUTLINE_PROMPT = """Plan the section headings for one character's wiki article. You
+are ONLY choosing headings here: no prose, no facts, no judgement about the
+record.
+
+Respond with ONLY a JSON object:
+{{"sections": [{{"from": <first chapter>, "to": <last chapter>, "title": "<short name>"}}]}}
+
+Divide the character's chapters into {lo}-{hi} consecutive stretches. Go by the
+STORY CLOCK below, not by counting chapters: chapters sharing a day, or a few
+days apart, belong together, and a big jump in day is where one stretch ends
+and the next begins. A stretch may be one chapter or many.
+
+Sections run FORWARD and never overlap. The first starts at the first chapter
+listed and the last ends at the last one; together they cover every chapter
+with no gaps.
+
+"title" NAMES that stretch in 2-5 words, taken from what actually happens in
+it. The chapter titles below are the author's own words and are the best source
+for them. Do not write "Chapter 1 to 5" or "Early period" or "Part One": those
+name nothing. Never use an em-dash or a colon in a title.
+
+CHARACTER: {name}
+
+THE STORY CLOCK, the chapters this character appears in:
+{timeline}
+
+WHAT HAPPENS IN THEM:
+{facts}
+"""
+
+
+def _fallback_sections(rows: list, lo: int, hi: int) -> list[dict]:
+    """Group chapters without asking anyone: split where the story day jumps
+    most. Used when the outline call fails or answers off-contract, so an
+    article always has a valid structure to fill."""
+    if not rows:
+        return []
+    want = max(1, min(hi, len(rows)))
+    gaps = []
+    for i in range(1, len(rows)):
+        a, b = rows[i - 1]["story_day"], rows[i]["story_day"]
+        gaps.append(((b - a) if a is not None and b is not None else 0, i))
+    # Cut only where the clock genuinely jumps. Taking the top N gaps outright
+    # would split at zero-day boundaries too, chopping one continuous arc into
+    # a section per chapter just to reach a section count.
+    biggest = max((g for g, _ in gaps), default=0)
+    if biggest > 0:
+        real = [(g, i) for g, i in gaps if g >= biggest * 0.2]
+        cuts = sorted(i for _, i in sorted(real, reverse=True)[:max(0, want - 1)])
+    else:
+        # No story days recorded: nothing to group by, so even chunks.
+        n = max(1, min(want, max(lo, 1)))
+        step = len(rows) / n
+        cuts = sorted({int(round(step * k)) for k in range(1, n)}
+                      & set(range(1, len(rows))))
+    out, start = [], 0
+    for cut in cuts + [len(rows)]:
+        chunk = rows[start:cut]
+        if chunk:
+            out.append({"from": chunk[0]["ordinal"], "to": chunk[-1]["ordinal"],
+                        "title": (chunk[0]["title"] or "").strip()
+                        or f"Ch {chunk[0]['ordinal']}"})
+        start = cut
+    return out
+
+
+def plan_sections(con: sqlite3.Connection, run_id: int | None, e, facts: list,
+                  model: str, overridden: bool = False,
+                  target_sections: tuple[int, int] = (4, 8)) -> list[dict]:
+    """One small call that chooses the article's headings, then Python checks
+    them. Structure is decided BEFORE any prose exists, so the writing call
+    fills a shape it does not get to invent: that is what stopped a 24B from
+    carving the article into topics that each restarted the story."""
+    rows = con.execute(
+        "SELECT DISTINCT c.ordinal, c.title, c.story_day FROM chapters c "
+        "JOIN mentions m ON m.chapter_id = c.id WHERE m.entity_id = ? "
+        "ORDER BY c.ordinal", (e["id"],)).fetchall()
+    if not rows:
+        return []
+    lo, hi = target_sections
+    planned: list[dict] = []
+    try:
+        prompt = OUTLINE_PROMPT.format(
+            lo=lo, hi=hi, name=e["name"],
+            timeline=chapter_timeline(con, e["id"]),
+            facts="\n".join(f"- (Ch {f['ordinal'] or '?'}) {f['statement']}"
+                            for f in facts) or "- none recorded")
+        data, usage = ai.call_json(prompt, model, timeout=180, run_id=run_id,
+                                   task="outline")
+        budget.record(con, run_id, "outline", model, e["world_id"],
+                      usage["input_tokens"], usage["output_tokens"], overridden)
+        raw = data.get("sections") if isinstance(data, dict) else None
+        for s in raw or []:
+            if not isinstance(s, dict):
+                continue
+            try:
+                a, b = int(s["from"]), int(s["to"])
+            except (KeyError, TypeError, ValueError):
+                continue
+            title = re.sub(r"\s+", " ", str(s.get("title") or "")).strip()
+            title = linter.fix_dashes(title).replace(":", "").strip()
+            if a > b:
+                a, b = b, a
+            planned.append({"from": a, "to": b, "title": title})
+    except (ai.ClaudeError, ValueError, TypeError, KeyError):
+        planned = []
+
+    # Now the mechanical part. Anything the model got wrong is repaired here
+    # rather than argued about: sorted, clamped to real chapters, overlaps
+    # pushed apart, gaps closed, and a title that names nothing replaced by the
+    # author's own chapter title.
+    first, last = rows[0]["ordinal"], rows[-1]["ordinal"]
+    titles = {r["ordinal"]: (r["title"] or "").strip() for r in rows}
+    planned = [s for s in planned if s["to"] >= first and s["from"] <= last]
+    planned.sort(key=lambda s: (s["from"], s["to"]))
+    clean: list[dict] = []
+    for s in planned:
+        start = max(s["from"], first, (clean[-1]["to"] + 1) if clean else first)
+        end = min(s["to"], last)
+        if end < start:
+            continue
+        title = s["title"]
+        if not title or _CH_ONLY.match(title) or len(title) < 3:
+            title = titles.get(start) or f"Ch {start}"
+        clean.append({"from": start, "to": end, "title": title[:60]})
+    if not clean:
+        return _fallback_sections([dict(r) for r in rows], lo, hi)
+    clean[0]["from"] = first
+    clean[-1]["to"] = last
+    for i in range(1, len(clean)):          # close any gap left between them
+        if clean[i]["from"] > clean[i - 1]["to"] + 1:
+            clean[i]["from"] = clean[i - 1]["to"] + 1
+    return clean
+
+
+_CH_ONLY = re.compile(r"^(?:ch(?:apter)?s?\.?\s*\d+\s*(?:[-–—to]+\s*\d+)?|part\s+\w+|"
+                      r"early|middle|late|beginning|end)\b\s*$", re.I)
 
 
 def link_map(con: sqlite3.Connection, world_id: int) -> dict:
@@ -199,9 +667,9 @@ def linkify(con: sqlite3.Connection, world_id: int, html_body: str,
     """One-shot convenience wrapper around link_map + linkify_text."""
     return linkify_text(link_map(con, world_id), html_body, exclude_id)
 
-PROSE_PROMPT = """You are performing the FINAL REFINEMENT PASS on one entity of an
-author's private story wiki: you write the full article AND consolidate the
-entity's structured records, since this is the moment the whole picture is visible.
+PROSE_PROMPT = """You are WRITING THE ARTICLE for one entity of an author's private
+story wiki. You are not editing the author's records: take the facts below
+exactly as they are, and write.
 
 Respond with ONLY a JSON object:
 {{
@@ -209,46 +677,14 @@ Respond with ONLY a JSON object:
   "summary": "<one blunt sentence for the wiki index>",
   "clarifier": "<1-2 blunt sentences: this entity's primary purpose in the story,
 plus any commonly-misunderstood point about it stated plainly (e.g. 'Legacy Skills
-are the skill someone is BORN with; they are never selectable.')>",
-  "relationships": [
-    {{"with": "<other entity's name exactly as listed>",
-      "type": "ally|family|rival|romantic|enemy|other",
-      "note": "<optional 3-6 word qualifier, e.g. 'formerly enemy', 'one-sided'>",
-      "direction": "mutual|outgoing|incoming",
-      "overview": "<ONE broad sentence summarizing the two's relationship, e.g.
-'Dryholm is the village where Henrek grew up and still guards.'>"}}
-  ],
-  "obsolete_fact_ids": [<ids of facts below that are duplicates or superseded.
-Facts tagged [LOCKED] are the author's ground truth: never contradict them in the
-article and never list them here. Facts tagged [GUARDED] are author-blessed: prefer
-not to contradict them; listing one here files a proposal the author must approve>],
-  "spinoff_articles": [
-    {{"name": "<the distinct thing's name>", "type": "character|location|faction|concept|item",
-      "aliases": [], "summary": "<one blunt sentence>",
-      "reason": "<one sentence: why this deserves its own article>",
-      "fact_ids": [<ids of facts below that belong to the spin-off, not to {name}>]}}
-  ]
+are the skill someone is BORN with; they are never selectable.')>"
 }}
 
-SPIN-OFF ARTICLES: while consolidating you may notice that some of the facts
-describe a DISTINCT identity, variant, faction, or concept that has accumulated
-enough independent material to deserve its own article (a split-off self, an
-organization the entity founded, a signature ability that grew into lore).
-Propose it in spinoff_articles with the facts that should move to it. Be
-conservative: most entities need no spin-offs, and the author approves or
-rejects every proposal. Never propose something already in the known-entities
-context.
-
-RELATIONSHIPS: output the FINAL consolidated list, replacing the raw accumulated
-one. ONE entry per other entity: pick the type describing the current state and
-put history or nuance in the note. Omit incidental single-scene contacts entirely.
-direction captures who drives the dynamic: "outgoing" = {name} directs it at the
-other (their one-sided love, their vendetta), "incoming" = the other directs it
-at {name}. Use "mutual" (or omit) whenever the dynamic runs both ways or the
-text leaves it unclear. Most relationships are mutual; direct only clear cases.
-
-OBSOLETE FACTS: list the ids of facts that restate another fact or that a later
-fact supersedes (e.g. "is ill" superseded by "was healed"). Judge conservatively.
+Facts tagged [LOCKED] are the author's ground truth and must never be
+contradicted. [GUARDED] facts are author-blessed: prefer not to contradict them.
+Where two facts disagree, say so in the article rather than picking a winner.
+Judging which facts are redundant, rewriting the relationship list, and
+proposing spin-off articles are all a SEPARATE pass. Do none of them here.
 
 LENGTH: roughly {word_lo}-{word_hi} words. This target reflects how much material
 exists; do not pad past it. Never restate a point in different words, and state a
@@ -278,14 +714,55 @@ STYLE RULES, STRICT:
 - JSON SAFETY: inside article_html use single quotes for any quoted phrase or
   spoken line (e.g. 'the new Julia'); a literal double quote breaks the JSON.
 
-Sections, scaled to the length target: short articles are Overview plus a single
-History paragraph; full articles use Overview (a standalone lead), History
-(chronological, <h3> subheadings for phases, chapters cited inline like "(Ch 12)"),
-and Relationships (significant connections only; incidental ones get one sentence
-inside History instead of a section entry). Add a "Narrative function" section
-ONLY if authorial notes describe what the entity is for in the story (comic
-relief, lore vehicle, foreshadowing); state that function plainly. Add an
-"Author's layer" section ONLY if other authorial notes reveal hidden intent.
+SECTIONS. The <h2> headings are a FIXED LIST. You may use these and no others:
+
+  Overview          (a standalone lead; always)
+  History           (the narrative; always, unless the article is a few lines)
+  Relationships     (significant connections only; optional)
+  Narrative function(ONLY if authorial notes say what the entity is FOR in the
+                     story: comic relief, lore vehicle, foreshadowing)
+  Author's layer    (ONLY if other authorial notes reveal hidden intent)
+
+Do NOT invent <h2> headings of your own. "Monster Girl Experiments", "Military
+Actions", "Governance": every one of those is a TOPIC, and topics are exactly
+what this article must not be cut into. Incidental connections get a sentence
+inside History rather than a section of their own.
+
+HISTORY IS DIVIDED BY CHAPTER, and this is the single rule that keeps the
+article from lying. The chapters are the author's own unit, so the article is
+organised the way the manuscript is.
+
+The <h3> headings inside History are ALREADY CHOSEN for you, below. Use them
+exactly as given, in that order, all of them and no others. Each is a name for
+its stretch of the story followed by its chapters:
+
+  <h3>A Woman Called Hope (Ch 3-6)</h3>
+
+HISTORY SECTIONS TO WRITE, in this order:
+{outline}
+
+Under a heading, write only what happens in THOSE chapters, in order, and give
+EVERY event its own inline citation: "(Ch 12)". The heading does NOT replace
+them. A heading covering Ch 11-20 tells the reader roughly where they are; the
+inline "(Ch 17)" tells them exactly, and lets the author find the scene. An
+event from Ch 40 must never appear under an earlier heading. Referring BACK to
+something already covered is fine when the sentence says so ("as in Ch 4"), but
+the event itself is told once, under its own chapters.
+
+THE STORY CLOCK. These are the chapters this entity appears in, with the day
+each falls on and the author's own title. Use the days to judge what is close
+together in time and what is separated by a gap, and say a real gap out loud
+("nearly a year later, in Ch 20"):
+{timeline}
+An event from Ch 40 must never appear under Ch 1-5. Referring BACK to something
+already covered is fine when the sentence says so ("as in Ch 4"), but the
+event itself is told once, under its own chapter.
+
+Two events written next to each other read as connected, in time and usually in
+cause. So an event from chapter 40 must never sit beside one from chapter 12.
+Where two things really are connected across a gap, say the gap out loud:
+"years later, in Ch 40". Where you do not know that two events are related,
+never place them together, and never imply a link the facts do not state.
 
 ENTITY: {name} ({etype})
 Known aliases: {aliases}
@@ -400,7 +877,7 @@ def generate_group_prose(con: sqlite3.Connection, run_id: int | None, group_id: 
                   usage["input_tokens"], usage["output_tokens"], overridden)
     if not isinstance(data, dict) or not data.get("article_html"):
         raise ai.ClaudeError("group page pass returned no article_html")
-    article = normalize_article_headings(data["article_html"], g["name"])
+    article = _clean_article(data["article_html"], g["name"])
     data["article_html"] = article
     violations = linter.lint(con, article)
     if violations:
@@ -411,7 +888,7 @@ def generate_group_prose(con: sqlite3.Connection, run_id: int | None, group_id: 
         if isinstance(data2, dict) and data2.get("article_html"):
             # Only the fixed article merges back; the first pass's summary
             # and any other consolidation data survive.
-            article = normalize_article_headings(data2["article_html"], g["name"])
+            article = _clean_article(data2["article_html"], g["name"])
             data["article_html"] = article
         violations = linter.lint(con, article)
     con.execute(
@@ -630,16 +1107,192 @@ def save_page(con: sqlite3.Connection, entity_id: int, html_body: str,
     con.commit()
 
 
-def word_target(facts_n: int, chapters_n: int, mentions_n: int) -> int:
+def word_target(facts_n: int, chapters_n: int, mentions_n: int,
+                depth: float = 1.0) -> int:
     """Article length scales with how much recorded material exists.
-    A one-scene extra lands near 100-200 words; a protagonist near 3,000-5,000."""
+    A one-scene extra lands near 100-200 words; a protagonist near 3,000-5,000.
+    `depth` is the Generation tab's length control; the 5,000 ceiling holds at
+    every setting, so the answer stays bounded however deep the author asks."""
     t = 40 + 15 * facts_n + 35 * chapters_n + 3 * (mentions_n ** 0.5)
-    return max(100, min(5000, int(t)))
+    return max(100, min(5000, int(t * depth)))
+
+
+# A digested scene measured ~161 tokens across the first real run; budget 180
+# so the plan below never under-estimates what it is about to spend.
+DIGEST_TOKENS = 180
+# Enough room for a short but real article. Below this a window cannot produce
+# a page at all, and the caller says so rather than sending a doomed request.
+MIN_ANSWER_TOKENS = 500
+# Tried in order. 1.0 is what the author asked for; the rest are how far the
+# request bends before any of the record is thrown away.
+FIT_SCALES = (1.0, 0.85, 0.7, 0.55, 0.4, 0.3, 0.2, 0.12)
+
+
+def _spread(items: list, n: int) -> list:
+    """n items taken evenly across the list, so trimming a scene set thins the
+    arc uniformly instead of lopping off its end."""
+    if n >= len(items):
+        return list(items)
+    if n <= 0:
+        return []
+    step = len(items) / n
+    return [items[min(len(items) - 1, int(i * step))] for i in range(n)]
+
+
+def _fit_prompt(con, run_id, e, build, scenes, facts_used, top_ids, target,
+                model, overridden, note):
+    """Make one prose page work inside whatever window the backend has, however
+    small. Returns (prompt, target, scenes_used, facts_dropped, digested).
+
+    The order is chosen so the cheapest thing degrades first, and the author's
+    RECORD is the last thing touched:
+
+    1. It already fits. Nothing happens, and that is most entities.
+    2. Digest the scenes. Every scene is still read by a model, just compressed;
+       nothing is lost and the digests are cached against their source.
+    3. Ask for less. The word target and the scene count come down together,
+       because a long article demanded on thin grounding only pads. This is the
+       step that makes a small window WORK rather than fail: the page gets
+       shorter and less deeply grounded, and it is still a real page.
+    4. Only then drop non-key facts, oldest chapter first. This is the one step
+       that loses something the author owns, so it is flagged, not just warned:
+       a fact the model cannot see is a fact consolidation cannot rule on.
+
+    Steps 2 and 3 are planned by arithmetic BEFORE any digest call is made, so
+    a small window pays for the scenes it will actually keep rather than
+    digesting twenty and then discarding fifteen."""
+    limit = ai.context_limit(con, model, "page")
+    verbatim = "\n\n".join(f"--- Scene (Ch {s['ordinal']}) ---\n{s['text']}"
+                           for s in scenes)
+    prompt = build(verbatim, facts_used, target)
+
+    def out_tokens(t: int) -> int:
+        return int(t * 1.2 * 1.35)      # words -> tokens, HTML and JSON on top
+
+    forced = db.get_setting(con, "length_ignores_window") == "1"
+
+    def need(body: str, t: int) -> int:
+        # Forcing length trades the ANSWER's room away, never the prompt's: the
+        # prompt overflowing is silent truncation and unrecoverable, while a
+        # cut-off answer is merely bad. So once forced, the steps below stop as
+        # soon as the PROMPT fits rather than chasing room that cannot exist.
+        return int(budget.estimate_tokens(body) * 1.15) + (
+            MIN_ANSWER_TOKENS if forced else out_tokens(t))
+
+    if not limit or need(prompt, target) <= limit:
+        return prompt, target, scenes, 0, 0, False
+
+    # Plan first, on arithmetic alone: pick the largest scale whose digested
+    # form fits. fixed() is everything that is not scenes, measured rather than
+    # guessed, because the fact list dominates it on a long-lived entity.
+    def fixed(t: int) -> int:
+        return budget.estimate_tokens(build("", facts_used, t))
+
+    # With length_ignores_window on, the requested length is not negotiable:
+    # only the PROMPT shrinks, and the answer is allowed to run past what the
+    # window can return.
+    chosen = None
+    for scale in FIT_SCALES:
+        t = target if forced else max(100, int(target * scale))
+        keep = max(1, round(len(scenes) * scale))
+        reserve = MIN_ANSWER_TOKENS if forced else out_tokens(t) * 0.88
+        if fixed(t) + keep * DIGEST_TOKENS + reserve <= limit / 1.15:
+            chosen = (scale, t, keep)
+            break
+    if chosen is None:
+        chosen = (FIT_SCALES[-1],
+                  target if forced else max(100, int(target * FIT_SCALES[-1])), 1)
+    scale, target, keep_n = chosen
+    kept = _spread(scenes, keep_n)
+
+    note(f"Prompt plus answer will not fit this backend's {limit:,} token "
+         f"window; digesting {len(kept)} manuscript scene(s)"
+         + ("" if len(kept) == len(scenes) else f" of {len(scenes)}"))
+    digests, reused = [], 0
+    for s in kept:
+        text, cached = scene_digest(con, run_id, e, s, model, overridden)
+        reused += cached
+        digests.append(f"--- Scene (Ch {s['ordinal']}), digested ---\n{text}")
+    digest_block = "\n\n".join(digests)
+    prompt = build(digest_block, facts_used, target)
+    note(f"Scenes digested to ~{budget.estimate_tokens(digest_block):,} tokens "
+         f"from ~{budget.estimate_tokens(verbatim):,} ({reused} reused from "
+         "cache). The article is grounded on the digests; the verbatim text is "
+         "not sent.")
+    if forced:
+        room = limit - int(budget.estimate_tokens(prompt) * 1.15)
+        if out_tokens(target) > room:
+            note(f"WARNING, length forced past the window: 'Let length ignore "
+                 f"the context window' is on, so this asks for ~{target:,} "
+                 f"words (~{out_tokens(target):,} tokens) with only ~{room:,} "
+                 f"tokens of answer room. The article will very likely be cut "
+                 f"off mid-sentence, and writing long from "
+                 f"{len(kept)} digested scene(s) invites invented detail. "
+                 f"Turn the setting off to get a shorter but complete page.")
+    elif scale < 1.0:
+        note(f"WARNING, reduced for the context window: this page is written "
+             f"to ~{target:,} words on {len(kept)} of {len(scenes)} scene(s) "
+             f"rather than the full request. It is a shorter, less deeply "
+             f"grounded article, not a broken one. Raising 'Context window' "
+             f"for this backend restores the full version.")
+
+    # Still over: compress the fact appendix as well. Key facts keep their full
+    # text and their ids, so consolidation still rules on the ones that matter;
+    # the rest become a background note in as many batches as the window needs.
+    # Several extra calls and real compression drift, both flagged.
+    summarised = 0
+    if need(prompt, target) > limit:
+        appendix = [f for f in facts_used if f["id"] not in top_ids]
+        if appendix:
+            room = max(400, (limit - fixed(target)) // 3)
+            batches, cur, cur_n = [], [], 0
+            for f in appendix:
+                n = budget.estimate_tokens(f["statement"]) + 12
+                if cur and cur_n + n > room:
+                    batches.append(cur)
+                    cur, cur_n = [], 0
+                cur.append(f)
+                cur_n += n
+            if cur:
+                batches.append(cur)
+            note(f"Fact list still over the window: summarising "
+                 f"{len(appendix)} non-key fact(s) in {len(batches)} batch(es). "
+                 f"This takes extra calls and is the lossiest step here.")
+            notes_out, reused_f = [], 0
+            for b in batches:
+                text, cached = fact_digest(con, run_id, e, b, model, overridden)
+                reused_f += cached
+                notes_out.append(text)
+            keyed = [f for f in facts_used if f["id"] in top_ids]
+            summarised = len(appendix)
+            prompt = build(digest_block, keyed, target,
+                           background="\n\n".join(notes_out))
+            facts_used[:] = keyed
+            note(f"WARNING, information drift: {summarised} fact(s) reached the "
+                 f"model as a summary rather than as themselves. They keep "
+                 f"their content but lose their ids, so the consolidation pass "
+                 f"cannot mark any of them obsolete, and a second compression "
+                 f"hop can blur detail. The {len(keyed)} key facts are "
+                 f"unchanged. Raise 'Context window' and regenerate for the "
+                 f"full-fidelity version.")
+
+    # True last resort: the record itself, only if even summarising fell short.
+    droppable = [f for f in facts_used if f["id"] not in top_ids]
+    dropped = 0
+    while droppable and need(prompt, target) > limit:
+        facts_used.remove(droppable.pop(0))
+        dropped += 1
+        prompt = build(digest_block, facts_used, target)
+    if dropped:
+        note(f"WARNING: {dropped} non-key fact(s) still had to be left out "
+             f"entirely. The article cannot cover them at all. Raise the "
+             f"context window and regenerate to restore full coverage.")
+    return prompt, target, kept, dropped, summarised, True
 
 
 def generate_prose(con: sqlite3.Connection, run_id: int | None, entity_id: int,
                    model: str, overridden: bool = False,
-                   progress=None) -> tuple[str, list[str]]:
+                   progress=None, depth: float = 1.0) -> tuple[str, list[str]]:
     """Claude-drafted page with lint enforcement: one retry with violations
     quoted back, then flag for manual attention. Returns (html, violations).
     `progress` is an optional callback(str) narrating each stage for the UI."""
@@ -651,12 +1304,18 @@ def generate_prose(con: sqlite3.Connection, run_id: int | None, entity_id: int,
     e = ctx["entity"]
     note(f"Assembling context for {e['name']}: {len(ctx['facts'])} facts, "
          f"{len(ctx['rels'])} relationships, {len(ctx['notes'])} authorial notes")
-    if len(ctx["facts"]) > 10:
+    k = key_fact_count(ctx["facts"], depth)
+    if len(ctx["facts"]) > k:
         util = ai.display_model(con, ai.utility_model(con))
-        note(f"Ranking {len(ctx['facts'])} facts with {util} to pick the 10 defining ones…")
-    top_facts = rank_facts(con, run_id, e, ctx["facts"], overridden=overridden)
+        note(f"Ranking {len(ctx['facts'])} facts with {util} to pick the {k} "
+             f"defining ones, spread across the arc…")
+    top_facts = rank_facts(con, run_id, e, ctx["facts"], k=k, overridden=overridden)
     top_ids = {f["id"] for f in top_facts}
-    scenes = gather_scenes(con, e, top_facts, ctx["aliases"])
+    # The cap scales with how many scenes were asked for, or raising the key
+    # fact count would just slice each scene thinner and digest stubs. Going
+    # over the window is now the digest pass's job, not the cap's.
+    scenes = gather_scenes(con, e, top_facts, ctx["aliases"],
+                           cap=max(SCENE_CHAR_CAP, k * 3000))
     note(f"{len(top_facts)} key facts; {len(scenes)} manuscript scenes gathered "
          f"({sum(len(s['text']) for s in scenes):,} chars) from chapters "
          + (", ".join(str(s['ordinal']) for s in scenes) or "none"))
@@ -666,7 +1325,7 @@ def generate_prose(con: sqlite3.Connection, run_id: int | None, entity_id: int,
     chapters_n = con.execute(
         "SELECT COUNT(*) n FROM mentions WHERE entity_id=?",
         (entity_id,)).fetchone()["n"]
-    target = word_target(len(ctx["facts"]), chapters_n, mentions_n)
+    target = word_target(len(ctx["facts"]), chapters_n, mentions_n, depth)
     tone = con.execute("SELECT tone FROM worlds WHERE id=?",
                        (e["world_id"],)).fetchone()["tone"]
 
@@ -691,34 +1350,86 @@ def generate_prose(con: sqlite3.Connection, run_id: int | None, entity_id: int,
         if e2 and (e2["clarifier"] or e2["summary"]):
             ref_lines.append(f"- {e2['name']}: {e2['clarifier'] or e2['summary']}")
     note(f"{len(ref_lines)} referenced entries' clarifiers included")
-    prompt = PROSE_PROMPT.format(
-        word_lo=max(80, int(target * 0.7)), word_hi=int(target * 1.2),
-        tone=tone or "not specified; infer register from the events themselves",
-        name=e["name"], etype=e["type"],
-        aliases=", ".join(ctx["aliases"]) or "none",
-        narrative_status=e["narrative_status"] or "not specified",
-        facts="\n".join(
+
+    # Structure first, in its own small call, and checked in Python before a
+    # word of prose exists. Asked to invent headings while writing, a 24B cut
+    # the article into topics that each restarted the story; handed a validated
+    # outline, it fills a shape it cannot invent.
+    timeline = chapter_timeline(con, entity_id)
+    outline = plan_sections(con, run_id, e, ctx["facts"], model, overridden)
+    if outline:
+        note(f"Outline: {len(outline)} section(s) planned from the story clock "
+             + "; ".join(f"{s['title']} (Ch {s['from']}"
+                         + (f"-{s['to']}" if s['to'] != s['from'] else "") + ")"
+                         for s in outline))
+
+    def build(scenes_block: str, facts_used: list, target: int,
+              background: str = "") -> str:
+        facts_text = "\n".join(
             f"- [id {f['id']}]{'[key]' if f['id'] in top_ids else ''}"
             f"{'[LOCKED]' if f['authority'] == 'authorial' else ''}"
             f"{'[GUARDED]' if f['authority'] == 'semi' else ''} "
             f"(Ch {f['ordinal'] or '?'}) {f['statement']}"
-            for f in ctx["facts"]) or "- none recorded",
-        scenes="\n\n".join(f"--- Scene (Ch {s['ordinal']}) ---\n{s['text']}"
-                           for s in scenes) or "- none available",
-        rels="\n".join(
-            f"- {r['a_name']} "
-            + ("→" if r["directed_from"] == r["entity_a"]
-               else ("←" if r["directed_from"] == r["entity_b"] else "↔"))
-            + f" {r['b_name']}: {r['type'] or 'unlabeled'}"
-            + (f" ({r['note']})" if r["note"] else "")
-            + (f" — {r['overview']}" if r["overview"] else "")
-            for r in ctx["rels"]) or "- none",
-        referenced="\n".join(ref_lines) or "- none",
-        notes="\n".join(f"- [{n['type']}] {n['body']}" for n in ctx["notes"]) or "- none",
-    )
+            for f in facts_used) or "- none recorded"
+        if background:
+            # Labelled so the model knows these are canon but unciteable: it
+            # must not contradict them and must not try to retire them either.
+            facts_text += (
+                "\n\nEARLIER RECORD, SUMMARISED (this backend's context window "
+                "could not hold these individually. They are canon and must not "
+                "be contradicted, but they have no ids, so never list them "
+                "under obsolete_fact_ids):\n" + background)
+        return PROSE_PROMPT.format(
+            word_lo=max(80, int(target * 0.7)), word_hi=int(target * 1.2),
+            tone=tone or "not specified; infer register from the events themselves",
+            name=e["name"], etype=e["type"],
+            aliases=", ".join(ctx["aliases"]) or "none",
+            narrative_status=e["narrative_status"] or "not specified",
+            facts=facts_text,
+            scenes=scenes_block or "- none available",
+            rels="\n".join(
+                f"- {r['a_name']} "
+                + ("→" if r["directed_from"] == r["entity_a"]
+                   else ("←" if r["directed_from"] == r["entity_b"] else "↔"))
+                + f" {r['b_name']}: {r['type'] or 'unlabeled'}"
+                + (f" ({r['note']})" if r["note"] else "")
+                + (f" — {r['overview']}" if r["overview"] else "")
+                for r in ctx["rels"]) or "- none",
+            referenced="\n".join(ref_lines) or "- none",
+            notes="\n".join(f"- [{n['type']}] {n['body']}"
+                            for n in ctx["notes"]) or "- none",
+            outline="\n".join(
+                f"  <h3>{s['title']} (Ch {s['from']}"
+                + (f"-{s['to']}" if s['to'] != s['from'] else "") + ")</h3>"
+                for s in outline) or "  (one History section, no subheadings)",
+            timeline=timeline or "- not recorded",
+        )
+
+    facts_used = list(ctx["facts"])
+    # A stale 'context' flag describes the page we are about to replace.
+    con.execute("DELETE FROM flags WHERE kind='context' AND entity_id=?",
+                (entity_id,))
+    prompt, target, scenes, dropped, summarised, digested = _fit_prompt(
+        con, run_id, e, build, scenes, facts_used, top_ids, target,
+        model, overridden, note)
+    if dropped or summarised:
+        bits = []
+        if summarised:
+            bits.append(f"{summarised} fact(s) reached the model as a summary "
+                        f"rather than individually, carrying compression drift, "
+                        f"and consolidation could not rule on them")
+        if dropped:
+            bits.append(f"{dropped} fact(s) did not reach it at all")
+        con.execute(
+            "INSERT INTO flags (kind, detail, entity_id, world_id) "
+            "VALUES ('context', ?, ?, ?)",
+            ("written under a tight context window: " + "; ".join(bits)
+             + ". Raise 'Context window' for this backend and regenerate for "
+               "the full-fidelity version.", entity_id, e["world_id"]))
+    con.commit()
     note(f"Word target {max(80, int(target * 0.7))}-{int(target * 1.2)} words; "
          f"sending ~{budget.estimate_tokens(prompt):,} tokens to {model}")
-    note(f"{model} is writing the article and consolidating records…")
+    note(f"{model} is writing the article.")
     data, usage = ai.call_json(prompt, model, run_id=run_id, task="page")
     budget.record(con, run_id, "page", model, e["world_id"],
                   usage["input_tokens"], usage["output_tokens"], overridden)
@@ -727,7 +1438,7 @@ def generate_prose(con: sqlite3.Connection, run_id: int | None, entity_id: int,
             "the model's reply had no article_html — it did not follow the "
             "JSON contract (its full reply is under Call logs)")
 
-    article = normalize_article_headings(data["article_html"], e["name"])
+    article = _clean_article(data["article_html"], e["name"])
     data["article_html"] = article
     note(f"Draft received ({usage['output_tokens']:,} tokens out); running style linter")
     violations = linter.lint(con, article)
@@ -740,7 +1451,7 @@ def generate_prose(con: sqlite3.Connection, run_id: int | None, entity_id: int,
         if isinstance(data2, dict) and data2.get("article_html"):
             # Only the fixed article merges back; the first pass's
             # consolidation (summary, relationships, obsolete facts…) is kept.
-            article = normalize_article_headings(data2["article_html"], e["name"])
+            article = _clean_article(data2["article_html"], e["name"])
             data["article_html"] = article
         violations = linter.lint(con, article)
         if violations:
@@ -751,25 +1462,26 @@ def generate_prose(con: sqlite3.Connection, run_id: int | None, entity_id: int,
                  entity_id, e["world_id"]))
             con.commit()
 
-    rels_n = len(data.get("relationships") or [])
-    obs_n = len(data.get("obsolete_fact_ids") or [])
-    sp_n = len(data.get("spinoff_articles") or [])
-    note(f"Applying refinement: {rels_n} consolidated relationships, "
-         f"{obs_n} facts marked obsolete"
-         + (f", {sp_n} spin-off article(s) proposed to the queue" if sp_n else "")
-         + "; saving page")
-    _apply_refinement(con, e, ctx, data)
+    note("Saving the page. No fact was retired and no relationship rewritten: "
+         "that is the Consolidate pass, and it rules through the Queue.")
+    _apply_page_meta(con, e, ctx, data)
     save_page(con, entity_id, article, "prose", model)
     note("Done")
     return article, violations
 
 
-def _apply_refinement(con: sqlite3.Connection, e, ctx, data: dict) -> None:
-    """Fold the refinement pass's consolidated data back into the database,
-    honoring authority: ai items update freely, guarded (semi) items get
-    proposals in the Queue, authorial items are never touched (contradictions
-    become flags)."""
-    from . import authority, extraction
+def _apply_page_meta(con: sqlite3.Connection, e, ctx, data: dict) -> None:
+    """Fold back the only two things the writing pass is allowed to change: the
+    entity's own one-line summary and its clarifier, both authority-gated.
+
+    It used to do far more. The same call wrote the article AND rebuilt the
+    relationship list AND judged which facts were redundant AND proposed
+    spin-offs, and a 24B model asked to do four jobs at once did the
+    destructive one worst: one run retired 90 of Utarou's 101 facts, keeping
+    almost nothing past chapter 5. Consolidation is now its own pass with its
+    own conservative machinery, and nothing it decides is applied without a
+    ruling in the Queue."""
+    from . import authority
 
     entity_id, world_id = e["id"], e["world_id"]
     summary = (data.get("summary") or "").strip()
@@ -782,98 +1494,12 @@ def _apply_refinement(con: sqlite3.Connection, e, ctx, data: dict) -> None:
         elif erow["authority"] == "semi":
             authority.propose(con, world_id, "summary", entity_id, "update",
                               proposed=summary,
-                              reason="refinement pass rewrote the summary")
-    # Clarifier: refinement keeps it fresh unless the author took it over.
+                              reason="the writing pass rewrote the summary")
+    # Clarifier: kept fresh unless the author took it over.
     clarifier = (data.get("clarifier") or "").strip()
     if clarifier:
         con.execute("UPDATE entities SET clarifier=? WHERE id=? AND clarifier_curated=0",
                     (clarifier, entity_id))
-
-    latest = con.execute(
-        "SELECT MAX(c.ordinal) o FROM chapters c JOIN works w ON c.work_id=w.id "
-        "JOIN stories s ON w.story_id=s.id WHERE s.world_id=?",
-        (world_id,)).fetchone()["o"]
-    rels = data.get("relationships")
-    if isinstance(rels, list):
-        # Only AI-authored relationship rows are rebuilt; guarded and
-        # authorial ones survive (re-inserts collide on the UNIQUE key).
-        con.execute("DELETE FROM relationships WHERE (entity_a=? OR entity_b=?) "
-                    "AND authority='ai'", (entity_id, entity_id))
-        seen_pairs: set[tuple[int, int]] = set()
-        for r in rels:
-            other = extraction.find_entity(con, world_id, (r.get("with") or "").strip())
-            if other is None or other == entity_id:
-                continue
-            pair = (min(entity_id, other), max(entity_id, other))
-            # One row per pair, even inside a single response: a model that
-            # lists the same counterpart twice used to plant two rows.
-            if pair in seen_pairs or con.execute(
-                    "SELECT 1 FROM relationships WHERE entity_a=? AND entity_b=?",
-                    pair).fetchone():
-                continue
-            seen_pairs.add(pair)
-            # Direction: 'outgoing' = this entity drives the dynamic; 'incoming' =
-            # the other does; anything else (mutual, missing, junk) = undirected.
-            direction = (r.get("direction") or "").strip().lower()
-            directed_from = (entity_id if direction == "outgoing"
-                             else other if direction == "incoming" else None)
-            overview = (r.get("overview") or "").strip()
-            rtype, leftover = extraction.normalize_rel_type(r.get("type", "other"))
-            note = (r.get("note") or "").strip() or leftover
-            con.execute(
-                "INSERT INTO relationships (entity_a, entity_b, type, note, "
-                "directed_from, overview, as_of_chapter) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (*pair, rtype, note, directed_from,
-                 overview, latest if overview else None))
-
-    valid_ids = {f["id"] for f in ctx["facts"]}
-    obsolete = [i for i in data.get("obsolete_fact_ids", [])
-                if isinstance(i, int) and i in valid_ids]
-    if obsolete:
-        q = ",".join("?" * len(obsolete))
-        for row in con.execute(
-                f"SELECT id, statement, authority FROM facts "
-                f"WHERE id IN ({q}) AND entity_id=?",
-                (*obsolete, entity_id)).fetchall():
-            if row["authority"] == "authorial":
-                # Locked: never touched, never proposed — flag it for a ruling.
-                con.execute(
-                    "INSERT INTO flags (kind, detail, entity_id, world_id) "
-                    "VALUES ('curated-fact', ?, ?, ?)",
-                    (f"Refinement judged your authorial fact duplicated or "
-                     f"superseded: \"{row['statement']}\"", entity_id, world_id))
-            elif row["authority"] == "semi":
-                authority.propose(
-                    con, world_id, "fact", row["id"], "obsolete",
-                    reason="refinement judged it duplicated or superseded")
-            else:
-                con.execute("UPDATE facts SET status='obsolete' WHERE id=?",
-                            (row["id"],))
-
-    # Spin-off proposals: pending entities the author approves in the queue.
-    for sp in data.get("spinoff_articles") or []:
-        name = (sp.get("name") or "").strip()
-        if not name or extraction.find_entity(con, world_id, name) is not None:
-            continue
-        if extraction._tombstoned(con, world_id, "entity", name):
-            continue
-        etype = sp.get("type") if sp.get("type") in (
-            "character", "location", "faction", "concept", "item") else "concept"
-        cur = con.execute(
-            "INSERT INTO entities (world_id, type, name, status, summary) "
-            "VALUES (?, ?, ?, 'pending_approval', ?)",
-            (world_id, etype, name, (sp.get("summary") or "").strip()))
-        sid = cur.lastrowid
-        for a in sp.get("aliases") or []:
-            if a.strip():
-                con.execute("INSERT OR IGNORE INTO aliases (entity_id, alias) VALUES (?, ?)",
-                            (sid, a.strip()))
-        fact_ids = [i for i in (sp.get("fact_ids") or [])
-                    if isinstance(i, int) and i in valid_ids]
-        con.execute(
-            "INSERT OR REPLACE INTO spinoff_proposals (entity_id, source_entity_id, "
-            "reason, fact_ids) VALUES (?, ?, ?, ?)",
-            (sid, entity_id, (sp.get("reason") or "").strip(), json.dumps(fact_ids)))
     con.commit()
 
 

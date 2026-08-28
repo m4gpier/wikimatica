@@ -10,10 +10,27 @@ from . import base
 
 MODEL_IDS = {"haiku": "haiku", "sonnet": "sonnet", "opus": "opus"}
 
+# The CLI takes aliases as well as full ids, so both are keyed here. Windows
+# match the API's for the same underlying models; see anthropic_api for why an
+# input window is used as the whole allowance.
+CONTEXT_WINDOWS = {
+    "haiku": 200_000, "claude-haiku-4-5": 200_000,
+    "sonnet": 1_000_000, "claude-sonnet-5": 1_000_000,
+    "claude-sonnet-4-6": 1_000_000,
+    "opus": 1_000_000, "claude-opus-5": 1_000_000,
+    "claude-opus-4-6": 1_000_000,
+}
+DEFAULT_WINDOW = 128_000
+
 
 class ClaudeCliProvider(base.Provider):
     id = "claude_cli"
     label = "Claude Code CLI (subscription)"
+
+    def context_limit(self, model: str = "") -> int | None:
+        return base.window_for(MODEL_IDS.get(model, model), CONTEXT_WINDOWS,
+                               DEFAULT_WINDOW,
+                               self.config.get("context_limits"))
 
     def complete(self, prompt: str, model: str, timeout: int = 600,
                  run_id: int | None = None) -> dict:

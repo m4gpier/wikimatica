@@ -1,5 +1,227 @@
 # Changelog
 
+## 0.2.0 — every backend gets the window, the prices get honest
+
+The first update after the public release. It closes the two things an
+outside user hit immediately (Gemini's shipped models refusing to answer
+on a new key; article generation that ignored the context window on every
+backend but a local one), splits writing an article from judging the
+record so a small model can no longer delete your work while writing about
+it, and gives the Queue the delete button it was missing.
+
+- **New: Delete, beside Accept and Reject in the Queue.** Rejecting a proposed
+  fact change keeps the original, which is the wrong answer when the original
+  is what is wrong: the only way out was to leave the Queue and hunt the fact
+  down on the entity page. There is now a third button on fact cards that
+  throws the fact away instead, singly or over a selection. It does not appear
+  on duplicate groups, which are already ruled by choosing which one survives.
+  It cannot be undone, so it asks first, and a database backup is the only way
+  back until Restore is built.
+- **Fixed: article generation ignored the context window on every backend
+  except a local one.** Fitting a page to a small window, digesting scenes to
+  make room, asking for a shorter article rather than failing: all of it was
+  switched off unless you were running Ollama, because only that backend
+  reported the size of its own window. The Anthropic API, the Claude CLI and
+  the Gemini API now report a window per model, so a long-lived character
+  writes a real page instead of overflowing. An unfamiliar model gets a safe
+  floor rather than nothing, and a model with an unusual window can be given
+  its real size in the provider's settings without waiting for an update.
+- Fixed: the Claude subscription cost meter charged Haiku half of what it
+  costs and Opus double. Weights are a proxy for a plan with no dollar figure,
+  so they should at least track the real price ratios against Sonnet: 0.5, 1.0
+  and 2.5. If you had tuned yours, they are left exactly as you set them, and
+  only the shipped defaults are corrected.
+- Fixed: run time estimates put every Gemini model and every local model in
+  Sonnet's speed tier, and did the same for any Claude model written out in
+  full rather than as a short name. The estimate had no idea it was guessing.
+- The Gemini Flash price is promotional and doubles on 1 January 2027. Rather
+  than quietly under-reporting spend from that day, the rate now carries its
+  own end date, the meter switches over on the day, and the settings card says
+  the change is coming.
+- The two agent CLI presets are now labelled "unverified" where you pick them.
+  They are written from each tool's documented flags but have never been run
+  against the real command, and it is better to say so than to have one fail
+  looking official.
+
+- **Fixed: the Gemini models Wikimatica shipped with did not work on a new
+  API key.** Google retires model ids on its own schedule, and a retired id is
+  refused for any key that never called it ("no longer available to new
+  users") while continuing to work for keys that did. So `gemini-2.5-flash`
+  worked here and failed for the first person who tried it, and no amount of
+  checking config against Google's own model list would have caught it:
+  ListModels still lists ids the key cannot call. The defaults are now
+  `gemini-3.5-flash-lite` for scanning and utility work and `gemini-3.7-flash`
+  for prose, both free-tier safe, both priced so the meter works. There is
+  deliberately no Pro option: the one Gemini 3 pro id Google serves is
+  paid-tier only and would fail on a free key exactly where it hurts most,
+  writing the articles. If your database was already set up with the old ids,
+  run `python fix_gemini_models.py` once from the Wikimatica folder; new
+  installs need nothing.
+- **New: setup checks that each model actually answers, not just that it is
+  listed.** A backend can advertise a model id and then refuse to serve it, so
+  a configuration that looks perfectly valid can still fail on your first real
+  run. The check step now makes one tiny generation against each of your three
+  task models and tells you which ones replied, with the fix beside anything
+  that didn't. It costs a few tokens once per model per install; the answer is
+  remembered, and it re-checks by itself when you change your key. "Re-check"
+  spends it again on purpose.
+- Fixed: a default Anthropic setup reported missing pricing for two models you
+  never chose. The pricing check reads the whole model list, and the older
+  generation kept for compatibility had no rates against it.
+
+- **New: 🔁 Complete Recheck**, the big button at the bottom of an entity's
+  Audit tab. One click for a record that has been knocked about, by a split, a
+  merge, an approved spin-off, or by the manuscript moving underneath it. It
+  re-reads EVERY chapter the entity appears in, deliberately uncapped where
+  Refine settles for the densest fifteen, because a chapter left unread is
+  exactly where that damage hides. Each re-read is seeded with what is already
+  recorded from that chapter, so it corrects and completes rather than
+  re-deriving. The record is then sorted out in the same run.
+- **New: "Sort out this entity"** on the entity's Audit tab. One click that
+  repairs a record damaged by database manipulation (splits, merges, deletes,
+  approved spin-offs) or by the manuscript changing underneath it. In one pass:
+  duplicate facts found mechanically and judged one small question at a time;
+  clearer wording proposed for facts that read badly (pronoun-led and never
+  naming the entity, very short, or hedged); the relationship list rebuilt
+  against the entities its facts actually name; chapters that mention the
+  entity heavily but recorded almost nothing flagged for a re-scan; chapters
+  rewritten since they were last read flagged as stale sources; and orphaned
+  rows from past manipulation cleared. Everything that needs a judgement lands
+  in the Queue. Nothing is applied on its own.
+  Health's world cleanup runs the same routine over every entity with the
+  judged steps switched off, so a world sweep stays mechanical and free rather
+  than making one call per duplicate candidate across a hundred entities.
+- A refine pass is now seeded with the facts already recorded from the chapter
+  it is re-reading, so it corrects and completes instead of re-deriving the
+  same ground and handing the Queue a pile of restatements to rule on.
+- Fixed: consolidating relationships DELETED every AI-authored row and
+  re-inserted only what came back, so a relationship the model simply failed to
+  mention was destroyed. That silently removed the most important connection in
+  a protagonist's story while sixteen of his facts still described it. An
+  omission can now only remove a row when nothing in the record supports it,
+  and the model is handed the entities the facts name rather than asked to
+  recall them.
+- Article history: paragraphs must run forward within a section too. A Ch 45
+  paragraph after a Ch 46 one reads as a sequence and misleads; judged on each
+  paragraph's first citation, so a callback mid-paragraph stays legal.
+
+- Article structure is now planned in its own small call, from the story clock
+  you already recorded, and checked in Python before a word of prose exists.
+  Chapter days and titles go in; a list of sections comes back; whatever is
+  wrong with it is repaired mechanically rather than argued with (sorted,
+  clamped to real chapters, overlaps pushed apart, gaps closed, and a title
+  that names nothing replaced by your own chapter title). If the call fails
+  entirely the sections are derived from the day jumps alone, so an article
+  always has a valid structure to fill.
+  History headings now NAME their stretch as well as bounding it: "A Woman
+  Called Hope (Ch 3-6)" instead of "Ch 11-20". A bare range, a heading that
+  names no chapters, headings that go backwards or overlap, an event cited from
+  a later chapter than its heading covers, and a section that cites nothing at
+  all are all lint violations. That last one matters: given chapter headings a
+  model drops the inline citations as redundant, and then nothing can prove the
+  paragraph under "Ch 1-5" is not describing Ch 40.
+- Fixed: with "let length ignore the context window" on, the fit ladder kept
+  stripping facts trying to make room for an answer that could never fit. It
+  now stops as soon as the PROMPT fits, which was always the real invariant.
+
+- Articles must now be chronological, and it is checked rather than requested.
+  The prompt asked for chronological history and a model simply emitted
+  free-form topic headings and no History section, so the rule never bound: one
+  real article put a chapter 40 event beside a chapter 12 one and implied they
+  happened together. History is now divided BY CHAPTER, which is the author's
+  own unit and the only division that can be checked exactly: every subheading
+  reads "Ch 12" or "Ch 1-5", headings run forward without overlapping, and an
+  event cited from a later chapter may not sit under an earlier heading.
+  Referring back to something already covered stays normal prose. The h2
+  vocabulary is a fixed list too, and a section that restarts the story more
+  than eight chapters behind the previous one is flagged. Because these can
+  only be fixed by moving things, the lint retry drops its usual "change
+  nothing but the wording" rule for them and is told to rebuild History by
+  chapter without adding or dropping content.
+
+- **Writing an article and judging the record are now separate passes.** They
+  used to be one call, and a 24B model asked to write prose AND rewrite the
+  relationship list AND decide which facts were redundant AND propose spin-offs
+  did the destructive job worst: one real run retired 90 of a 101-fact
+  protagonist, keeping almost nothing past chapter 5. Generation now writes the
+  page, its summary and its clarifier, and touches nothing else; it cannot
+  retire a fact even if the model volunteers one.
+  Judging moved to a new Consolidate pass on the entity's Audit tab, built the
+  other way round. Candidates come from the mechanical comparer first, so no
+  model is ever handed "here are 101 facts, pick the redundant ones". Each
+  candidate group gets its own small call asking one question about a handful
+  of statements. Nothing is applied: confident duplicates and unsure ones alike
+  become Queue proposals, groups ruled genuinely distinct are remembered so the
+  sweep stops re-asking, and a judge that fails or answers off-contract counts
+  as unsure. There is no path from that pass to a retired fact without your
+  ruling. Relationships and spin-off proposals moved there too, each as its own
+  focused call.
+- Article history is now explicitly chronological. Topic headings that gather
+  events from across the story ("Monster Girl Experiments") are forbidden,
+  because putting a chapter 40 event beside a chapter 12 one silently tells the
+  reader they happened together. h3 headings inside History mark spans of time,
+  and a real gap has to be said out loud.
+
+- Generation now works on any context window, however small, and says what it
+  gave up. The ladder degrades the cheapest thing first and your record last:
+  fit as-is (free, and what almost every entity does), else digest the
+  manuscript scenes, else ask for less (a shorter page, still complete), else
+  summarise the fact appendix in as many batches as the window needs, and only
+  then drop anything. On a 124-fact protagonist across 44 chapters, a 4,096
+  window now produces a real 273-word page with every fact still accounted for
+  and two warnings, where it previously failed outright. Key facts always keep
+  their full text and their ids, so consolidation still rules on the ones that
+  matter. Summarised facts carry compression drift and cannot be marked
+  obsolete, so pages that needed it are flagged as well as warned. Fact digests
+  are cached against the exact statements they cover.
+- New setting, off by default: **let article length ignore the context window**.
+  On, the length you asked for is kept and the window gives way, so the answer
+  can be cut off mid-article and a model writing long from thin grounding will
+  invent detail. The prompt itself is still never allowed to overflow, because
+  an oversized prompt is truncated silently and the model then never sees its
+  instructions at all.
+
+- Key facts now scale with the material and spread across the arc, and the
+  Generation tab has a Length control (Brief / Standard / Full / Exhaustive)
+  that moves the word target and the grounding together. The old fixed ten key
+  facts, chosen by handing a model every fact as one chapter-ordered list,
+  collapsed onto the opening: a 124-fact protagonist got every scene from
+  chapters 1-5, 15, 26 and 32, nothing from the eleven chapters where his arc
+  turns, and the article then narrated the wrong character into the turning
+  point while the consolidation pass retired the unnarrated half of the record
+  as redundant. Selection is now stratified in Python over the ranker's output:
+  each phase of the arc gets slots proportional to the facts it holds, the
+  densest chapter of each phase is never squeezed out, and slots go to distinct
+  chapters before doubling up. The ranker's reply order is also preserved
+  rather than being re-sorted by chapter and truncated to the earliest k. The
+  scene cap scales with the count, so asking for more scenes no longer just
+  slices each one thinner.
+
+- Prose generation now fits itself to the backend's context window instead of
+  failing at send time. Providers report a `context_limit()`, so assembly knows
+  the number before it builds anything. A prompt that fits is untouched (all
+  but one entity in a 103-entity world). One that doesn't gets its manuscript
+  scenes digested first: each scene is compressed, once, to the narrative it
+  supports, and the article is written from the digests while every recorded
+  fact stays visible so consolidation still works. Digests are cached against
+  their source text and facts, so regenerating a page reuses them and costs
+  nothing; editing a fact or re-ingesting a chapter invalidates them on its
+  own. Only if a page still doesn't fit after that do non-key facts get
+  dropped, oldest first, and that case is warned in the run log and flagged on
+  the entity.
+
+- Em-dashes are now fixed, not flagged. A dash needs no judgement to remove,
+  so it no longer buys a second full-article LLM call and can no longer leave
+  a page standing with a "failed lint after retry" flag. The punctuation is
+  chosen by what the dash was doing: a range becomes a hyphen, an aside
+  becomes a comma pair, a joint between two full clauses becomes a semicolon,
+  anything else becomes a comma, and a dash at the edge of a paragraph is
+  dropped. It runs on every string a model returns, so summaries, clarifiers,
+  fact statements and relationship notes are covered too, not just article
+  HTML. Health's cleanup applies it to a world's existing entries and clears
+  the flags the old retry left behind. Text you wrote or took authority over
+  is never rewritten.
+
 ## 0.1.0 — first public release
 
 Everything. Highlights of what shipped in the box:

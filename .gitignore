@@ -22,3 +22,11 @@ portraits/
 tools/
 # Local dev-preview config (carries an absolute local path)
 .claude/
+
+# Agent/assistant config kept OUT of the published branch. .claude/ is already
+# ignored above; these two are the ones that do not exist yet and so would be
+# picked up by a `git add -A` and shipped by the publish recipe, which copies
+# whatever is tracked on main. .mcp.json in particular is where a server token
+# would sit. If a CLAUDE.md is ever meant to ship, `git add -f` it deliberately.
+CLAUDE.md
+.mcp.json

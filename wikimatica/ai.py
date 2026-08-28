@@ -10,7 +10,7 @@ premium model writes prose.
 import json
 import re
 
-from . import db
+from . import db, linter
 from .providers import base
 from .providers.agent_cli import AgentCliProvider
 from .providers.anthropic_api import AnthropicApiProvider
@@ -27,10 +27,13 @@ PROVIDERS = {p.id: p for p in (
 # task strings budget.record() has always received.
 TASK_CATEGORY = {
     "extract": "scan",
-    "page": "prose", "page-lint-retry": "prose",
+    "page": "prose", "page-lint-retry": "prose", "scene-digest": "prose",
     "group-page": "prose", "group-page-lint-retry": "prose",
     "reader-model": "prose",
     "continuity": "utility", "fact-rank": "utility",
+    "dedup-judge": "utility", "consolidate-rels": "utility",
+    "outline": "utility",
+    "consolidate-spinoff": "utility",
     "summaries": "utility", "date-events": "utility",
 }
 
@@ -119,15 +122,39 @@ def call(prompt: str, model: str, timeout: int = 600,
     return provider.complete(prompt, bare, timeout=timeout, run_id=run_id)
 
 
+def context_limit(con, model: str, task: str | None = None) -> int | None:
+    """The window a call(model, task) would have to fit inside, resolved the
+    same way call() picks its provider — and for the same MODEL, because on
+    every backend but Ollama the window is a property of the model rather than
+    of the server. None means 'do not restructure the prompt': the backend
+    manages its own window, or it could be proxying to anything.
+
+    The bare id is what goes down, not the selector: a task model may be
+    written "anthropic_api:claude-haiku-4-5" to pin a provider, and the
+    provider's own table is keyed on the model alone."""
+    pid, bare = parse_selector(model)
+    if not bare:
+        return None
+    if pid:
+        provider = PROVIDERS[pid](provider_config(con, pid))
+    else:
+        provider = _load(TASK_CATEGORY.get(task or "", task), con=con)
+    return provider.context_limit(bare)
+
+
 def call_json(prompt: str, model: str, timeout: int = 600,
               run_id: int | None = None,
               task: str | None = None) -> tuple[dict | list, dict]:
     """Call expecting a JSON body in the response. Returns (parsed, usage_result).
-    One retry with the parse error quoted back; then raises."""
+    One retry with the parse error quoted back; then raises. Every string in
+    the reply goes through the linter's mechanical dash fix on the way out:
+    the article linter only ever sees article HTML, so this is the one place
+    that reaches the summaries, clarifiers, fact statements and relationship
+    notes riding along in the same reply."""
     result = call(prompt, model, timeout, run_id=run_id, task=task)
     parsed = _extract_json(result["text"])
     if parsed is not None:
-        return parsed, result
+        return linter.scrub(parsed), result
     retry_prompt = (
         prompt
         + "\n\nYour previous response was not valid JSON. Respond with ONLY the JSON object, "
@@ -140,7 +167,7 @@ def call_json(prompt: str, model: str, timeout: int = 600,
     parsed = _extract_json(result2["text"])
     if parsed is None:
         raise ClaudeError("response was not valid JSON after one retry")
-    return parsed, result2
+    return linter.scrub(parsed), result2
 
 
 def kill_active(run_id: int | None = None) -> int:

@@ -224,9 +224,39 @@ def prune_moot(con: sqlite3.Connection, world_id: int) -> int:
     return len(dead)
 
 
-def resolve(con: sqlite3.Connection, proposal_id: int, accept: bool,
+def delete_fact(con: sqlite3.Connection, fact_id: int) -> None:
+    """Remove a fact ROW, not a status. The dedup rulings that name it go
+    first: dedup_ok has a foreign key onto facts(id) both ways round, and it is
+    the ONLY table that references a fact, so clearing those two columns is the
+    whole of the cleanup.
+
+    A soft delete would be the HARDER option here, not the safer one —
+    facts.status is constrained by CHECK(status IN ('canon','obsolete',
+    'flagged')) and SQLite cannot alter a CHECK without rebuilding the table.
+
+    IRREVERSIBLE, like merge, split and entity delete already are: Undo and
+    Restore are not built yet, so a database backup is the only net. When Undo
+    lands this action inherits it — do not grow a second undo here."""
+    con.execute("DELETE FROM dedup_ok WHERE fact_a=? OR fact_b=?",
+                (fact_id, fact_id))
+    con.execute("DELETE FROM facts WHERE id=?", (fact_id,))
+
+
+def resolve(con: sqlite3.Connection, proposal_id: int, ruling: str = "accept",
             keep: int | None = None, send_to: int | None = None) -> str:
-    """Accept or reject one proposal. Returns a flash message. `keep` matters
+    """Rule on one proposal: accept, reject, or delete. Returns a flash
+    message.
+
+    DELETE is a third ruling on the same proposal, not a third kind of
+    proposal. Accept and reject were the only two, so refusing a bad fact
+    update KEPT THE WRONG ORIGINAL and left the author no way out of the Queue
+    — the fact had to be hunted down on the entity page afterwards. Delete
+    throws the fact away instead, and is offered only where it means something:
+    a fact proposal that is not a dedup group. A dedup group's members are
+    ruled on by which one SURVIVES, so "delete" there would be a modifier on
+    accept rather than a ruling, and it is deliberately not offered.
+
+    `keep` matters
     for 'dedup' groups: the fact id — or LIST of ids — that survive, since a
     group of five can hold two genuinely distinct facts and three restatements.
     Everything else in the group retires; an empty pick falls back to the
@@ -239,6 +269,18 @@ def resolve(con: sqlite3.Connection, proposal_id: int, accept: bool,
                     (proposal_id,)).fetchone()
     if not p:
         return "That proposal is gone."
+    if ruling == "delete":
+        if p["target_kind"] != "fact" or p["action"] == "dedup":
+            return "That proposal cannot be deleted."
+        delete_fact(con, p["target_id"])
+        # Any other pending proposal about that fact is now unrulable, so it is
+        # closed here rather than left in the Queue pointing at nothing.
+        con.execute(
+            "UPDATE proposals SET status='rejected' WHERE status='pending' "
+            "AND target_kind='fact' AND target_id=?", (p["target_id"],))
+        con.commit()
+        return "Fact deleted."
+    accept = ruling == "accept"
     if accept:
         if p["target_kind"] == "fact" and p["action"] == "obsolete":
             con.execute("UPDATE facts SET status='obsolete' WHERE id=?",
@@ -341,17 +383,23 @@ def resolve(con: sqlite3.Connection, proposal_id: int, accept: bool,
     return "Proposal accepted." if accept else "Proposal rejected."
 
 
-def resolve_many(con: sqlite3.Connection, ids: list[int], accept: bool,
+def resolve_many(con: sqlite3.Connection, ids: list[int],
+                 ruling: str = "accept",
                  keeps: dict[int, list[int]] | None = None,
                  sendtos: dict[int, int] | None = None) -> str:
-    """Bulk accept/reject from the Queue's checkboxes. `keeps` carries each
-    dedup group's picked survivors ({proposal_id: [fact_id, ...]}) and
-    `sendtos` its optional destination entity — those fields post with the
-    bulk form, so a hand-picked ruling holds in bulk too."""
+    """Bulk ruling from the Queue's checkboxes. `keeps` carries each dedup
+    group's picked survivors ({proposal_id: [fact_id, ...]}) and `sendtos` its
+    optional destination entity — those fields post with the bulk form, so a
+    hand-picked ruling holds in bulk too.
+
+    A bulk DELETE skips anything it cannot delete rather than failing the
+    batch, and the count says how many it actually took, so a mixed selection
+    reports honestly instead of implying it threw away more than it did."""
     done = sum(1 for pid in ids
-               if not resolve(con, pid, accept,
-                              keep=(keeps or {}).get(pid),
-                              send_to=(sendtos or {}).get(pid))
-               .startswith("That proposal"))
-    verb = "accepted" if accept else "rejected"
-    return f"{done} proposal{'' if done == 1 else 's'} {verb}."
+               if resolve(con, pid, ruling,
+                          keep=(keeps or {}).get(pid),
+                          send_to=(sendtos or {}).get(pid))
+               in ("Proposal accepted.", "Proposal rejected.", "Fact deleted."))
+    verb = {"accept": "accepted", "reject": "rejected"}.get(ruling, "deleted")
+    noun = "fact" if ruling == "delete" else "proposal"
+    return f"{done} {noun}{'' if done == 1 else 's'} {verb}."

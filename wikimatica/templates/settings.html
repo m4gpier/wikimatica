@@ -29,6 +29,13 @@
     <input type="number" name="llm_concurrency" value="{{ settings.llm_concurrency }}" min="1" max="6" style="width:5rem"></label></p>
   <p><label>Max thinking tokens per call <span class="muted">(Claude CLI only; lower = cheaper, faster scans; 1024–4096 sensible)</span>
     <input type="number" name="max_thinking_tokens" value="{{ settings.max_thinking_tokens }}" style="width:6rem"></label></p>
+  <p><label title="Off, a small window shortens the article so the page always comes out complete. On, the length you asked for is kept and the window gives way: the answer can be cut off mid-sentence and a model writing long from thin grounding invents detail. The prompt is never allowed to overflow either way.">
+    <input type="checkbox" name="length_ignores_window" value="1"
+      {% if settings.length_ignores_window == '1' %}checked{% endif %}>
+    Let article length ignore the context window</label>
+    <span class="muted" style="font-size:0.85rem">&mdash; forces the requested
+      length on a small window. Expect truncated articles and invented detail;
+      every affected page says so in its run log and gets flagged.</span></p>
   <p><label>Banned phrases (JSON list, enforced by the article linter)</label><br>
     <textarea name="banned_phrases" rows="3" style="width:100%">{{ settings.banned_phrases }}</textarea></p>
   <p><label>Local server start command <span class="muted">(optional — when set, the
@@ -119,10 +126,16 @@ single-user and local-only.</p>
       call. Token usage is estimated.</p>
     <p><label>Preset
       <select name="preset" onchange="agentPreset(this)">
-        <option value="codex" {{ 'selected' if p.cfg.preset == 'codex' }}>Codex CLI</option>
-        <option value="gemini" {{ 'selected' if p.cfg.preset == 'gemini' }}>Gemini CLI</option>
+        <option value="codex" {{ 'selected' if p.cfg.preset == 'codex' }}>Codex CLI (unverified)</option>
+        <option value="gemini" {{ 'selected' if p.cfg.preset == 'gemini' }}>Gemini CLI (unverified)</option>
         <option value="custom" {{ 'selected' if p.cfg.preset == 'custom' }}>Custom</option>
-      </select></label></p>
+      </select></label>
+      <span class="muted" style="font-size:0.85rem">&mdash; the two presets are
+        written from each CLI's documented flags but have never been run
+        against the real thing, because neither is installed where Wikimatica
+        is developed. If a preset fails, the command below is the thing to fix,
+        and the flags your CLI actually wants are in its own
+        <span class="mono">--help</span>.</span></p>
     <p><label>Command (one argument per line)</label><br>
       <textarea name="argv" id="agent-argv" rows="4" class="mono" style="width:22rem">{{ p.argv_text }}</textarea></p>
     <p><label>Prompt delivery
@@ -210,7 +223,16 @@ single-user and local-only.</p>
       <label>Dollar cap per window <span class="muted">(0 = meter only)</span>
         <input type="number" name="dollar_cap" value="{{ p.cfg.dollar_cap }}" step="0.5" style="width:6rem"></label></p>
     <p><label>Pricing (JSON: model → {"in": $, "out": $} per 1M tokens)</label><br>
-      <textarea name="pricing" rows="3" class="mono" style="width:100%">{{ p.pricing_text }}</textarea></p>
+      <textarea name="pricing" rows="3" class="mono" style="width:100%">{{ p.pricing_text }}</textarea>
+      {% for c in p.price_changes %}
+      <span class="muted" style="font-size:0.85rem">{% if c.pending %}<strong>{{ c.model }}</strong>
+        is on a promotional rate that ends {{ c.date }}, when it goes to
+        ${{ c.price_in }} in / ${{ c.price_out }} out per 1M tokens. The cost
+        meter switches over on the day by itself; you do not have to edit
+        anything.{% else %}<strong>{{ c.model }}</strong> changed price on
+        {{ c.date }} and the meter is using the current rate,
+        ${{ c.price_in }} in / ${{ c.price_out }} out per 1M tokens.{% endif %}</span><br>
+      {% endfor %}</p>
     {% endif %}
 
     <button style="margin-top:0.5rem">Save {{ p.label }}</button>

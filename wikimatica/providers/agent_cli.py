@@ -12,6 +12,12 @@ import time
 
 from . import base
 
+# UNVERIFIED. Both argv lines come from the CLIs' documented flags and neither
+# has ever been executed against the real command — Codex CLI and Gemini CLI are
+# not installed on the development machine, so there is no way to prove them
+# here. The settings UI says so beside the picker rather than presenting them as
+# tested configuration. A preset that turns out to be wrong is a one-line edit in
+# the command box; a preset that silently looks official is a support problem.
 PRESETS = {
     "codex": {
         "argv": ["codex", "exec", "--sandbox", "read-only",

@@ -214,7 +214,7 @@ assert "<del>Julia bought petunias" not in qpage \
 # Accepting the guess is the manual sort: one click, fact lands.
 mv = next(p for p in authority.pending(con, 1)
           if p["action"] == "move" and p["target_id"] == stray2)
-assert authority.resolve(con, mv["id"], accept=True) == "Proposal accepted."
+assert authority.resolve(con, mv["id"], ruling="accept") == "Proposal accepted."
 assert owner(stray2) == pinklia
 # And the guess is ONLY a guess: the author's pick from the picker wins.
 con.execute("INSERT INTO entities (world_id, type, name, status, created_at) "

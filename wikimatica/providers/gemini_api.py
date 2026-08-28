@@ -6,6 +6,23 @@ import time
 
 from . import base
 
+# Input context window per model, in tokens. Google publishes an
+# inputTokenLimit per model on /v1beta/models, which is the mechanical answer
+# and beats this table; harvesting it belongs with the backend-unification work
+# rather than here, because list_models() returns bare id strings today and
+# every caller expects that. Until then these are declared constants, and the
+# config's `context_limits` map overrides any of them without a code change.
+CONTEXT_WINDOWS = {
+    "gemini-3.5-flash-lite": 1_000_000,
+    "gemini-3.7-flash": 1_000_000,
+    "gemini-3.1-pro": 1_000_000,
+}
+# Google's catalogue changes faster than this file does and the older 1.x
+# models were 32K, so an unrecognised id gets a floor rather than the flash
+# family's million. Guessing low costs tokens; guessing high truncates the
+# prompt silently and the model never sees its instructions.
+DEFAULT_WINDOW = 128_000
+
 
 class GeminiApiProvider(base.Provider):
     id = "gemini_api"
@@ -18,6 +35,10 @@ class GeminiApiProvider(base.Provider):
     def _headers(self) -> dict:
         return {"content-type": "application/json",
                 "x-goog-api-key": (self.config.get("api_key") or "").strip()}
+
+    def context_limit(self, model: str = "") -> int | None:
+        return base.window_for(model, CONTEXT_WINDOWS, DEFAULT_WINDOW,
+                               self.config.get("context_limits"))
 
     def complete(self, prompt: str, model: str, timeout: int = 600,
                  run_id: int | None = None) -> dict:

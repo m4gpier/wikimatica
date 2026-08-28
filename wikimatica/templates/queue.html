@@ -51,6 +51,11 @@ approve it.</p>
   <span class="row" style="margin-left:auto; gap:0.5rem">
     <button name="action" value="accept">Accept selected</button>
     <button name="action" value="reject" class="quiet">Reject selected</button>
+    <button name="action" value="delete" class="danger"
+            title="Delete the underlying fact for every selected fact proposal. Duplicate groups are skipped. This cannot be undone."
+            onclick="return confirm('Delete the facts behind the selected proposals?
+
+Duplicate groups are skipped. This cannot be undone.')">Delete facts</button>
   </span>
 </div>
 {% for p in proposals %}
@@ -125,6 +130,19 @@ approve it.</p>
     <button name="action" value="accept" formaction="/world/{{ world.id }}/proposals/{{ p.id }}">Accept</button>
     <button name="action" value="reject" class="quiet"
             formaction="/world/{{ world.id }}/proposals/{{ p.id }}">Reject</button>
+    {# Rejecting keeps the original, which is the wrong answer when the
+       original is what is wrong. Not offered on a dedup group: those are
+       ruled by which member SURVIVES, so deleting has no meaning there. #}
+    {% if p.target_kind == 'fact' and p.action != 'dedup' %}
+    <button name="action" value="delete" class="danger"
+            formaction="/world/{{ world.id }}/proposals/{{ p.id }}"
+            title="Throw the fact away entirely, instead of keeping the original. This cannot be undone."
+            onclick="return confirm('Delete this fact outright?
+
+{{ p.current|truncate(120)|e }}
+
+Rejecting keeps it as it is; deleting removes it for good and cannot be undone.')">Delete fact</button>
+    {% endif %}
   </div>
 </div>
 {% endfor %}

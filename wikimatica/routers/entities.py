@@ -10,8 +10,8 @@ from fastapi import APIRouter, File, Form, Request, UploadFile
 from fastapi.responses import (FileResponse, HTMLResponse, JSONResponse,
                                RedirectResponse)
 
-from .. import (ai, asof, authority, budget, db, extraction, grouping,
-                mentions, pages, runner, web)
+from .. import (ai, asof, authority, budget, consolidate, db, extraction,
+                grouping, mentions, pages, runner, web)
 from ..web import (PORTRAIT_EXTS, TYPE_ORDER, db_conn, get_or_404,
                    portrait_file, render)
 
@@ -237,6 +237,21 @@ def entity_page(request: Request, world_id: int, entity_id: int):
             gen_raw = budget.prose_estimate(con, entity_id)
             gen_est = budget.estimate_run(con, [], task="prose",
                                           raw_tokens=gen_raw, calls=1)
+        # What each Length setting actually buys for THIS entity, so the
+        # control names real numbers instead of describing itself.
+        gen_lengths = {}
+        if not asof_state:
+            gctx = pages._entity_context(con, entity_id)
+            gfacts = gctx["facts"]
+            n_ch = con.execute("SELECT COUNT(*) n FROM mentions WHERE entity_id=?",
+                               (entity_id,)).fetchone()["n"]
+            n_m = con.execute("SELECT COALESCE(SUM(count),0) n FROM mentions "
+                              "WHERE entity_id=?", (entity_id,)).fetchone()["n"]
+            for name, d in pages.DEPTHS.items():
+                gen_lengths[name] = {
+                    "words": pages.word_target(len(gfacts), n_ch, n_m, d),
+                    "scenes": pages.key_fact_count(gfacts, d),
+                }
         # Retirement select: the world reading order, labeled by ordinal.
         order = mentions.reading_order(con, world_id)
         q_ord = ",".join("?" * len(order)) or "0"
@@ -248,6 +263,7 @@ def entity_page(request: Request, world_id: int, entity_id: int):
                   prose_model=prose_model, others=others, my_groups=my_groups,
                   obsolete_facts=obsolete_facts, asof=asof_state,
                   gen_est=gen_est, chapter_options=chapter_options,
+                  gen_lengths=gen_lengths,
                   portrait=portrait_file(entity_id) is not None)
 
 
@@ -340,7 +356,8 @@ def _estimate_page_seconds(con, model: str) -> int:
 
 @router.post("/world/{world_id}/entity/{entity_id}/generate")
 def entity_generate(request: Request, world_id: int, entity_id: int,
-                    model: str = Form(...), override: bool = Form(False)):
+                    model: str = Form(...), override: bool = Form(False),
+                    length: str = Form("standard")):
     wants_json = "application/json" in request.headers.get("accept", "")
     with db_conn() as con:
         # Same estimate the Generation tab previewed, so what it showed as
@@ -352,10 +369,51 @@ def entity_generate(request: Request, world_id: int, entity_id: int,
                 return JSONResponse({"error": reason}, status_code=409)
             return HTMLResponse(f"<p>Blocked: {html_mod.escape(reason)}</p>", status_code=409)
         est = _estimate_page_seconds(con, model)
-    run_id = runner.start_generate(world_id, [entity_id], model, override)
+    depth = pages.DEPTHS.get(length, 1.0)
+    run_id = runner.start_generate(world_id, [entity_id], model, override, depth)
     if wants_json:
         return JSONResponse({"run_id": run_id, "est_seconds": est})
     return RedirectResponse(f"/world/{world_id}/entity/{entity_id}", status_code=303)
+
+
+@router.post("/world/{world_id}/entity/{entity_id}/consolidate")
+def entity_consolidate(request: Request, world_id: int, entity_id: int,
+                       model: str = Form(""), override: bool = Form(False)):
+    """The record-judging pass, deliberately NOT part of writing the article:
+    mechanical detection picks the candidates, one small call rules on each,
+    and every ruling lands in the Queue rather than in the facts table."""
+    with db_conn() as con:
+        get_or_404(con.execute("SELECT id FROM entities WHERE id=? AND world_id=?",
+                               (entity_id, world_id)).fetchone(), "entity")
+        picked = model.strip() or ai.utility_model(con)
+        s = consolidate.sort_out_entity(con, None, entity_id, picked, override)
+    bits = []
+    if s["duplicates"]:
+        bits.append(f"{s['duplicates']} duplicate group(s) queued")
+    if s["debatable"]:
+        bits.append(f"{s['debatable']} debatable group(s) queued")
+    if s["distinct"]:
+        bits.append(f"{s['distinct']} group(s) ruled distinct and remembered")
+    if s.get("clarified"):
+        bits.append(f"{s['clarified']} clearer wording(s) proposed")
+    if s.get("clarify_skipped"):
+        bits.append(f"{s['clarify_skipped']} more await the next run")
+    if s.get("relationships"):
+        bits.append(f"{s['relationships']} relationship(s) rebuilt")
+    if s.get("spinoffs"):
+        bits.append(f"{s['spinoffs']} spin-off(s) proposed")
+    if s.get("stale_chapters"):
+        bits.append(f"{s['stale_chapters']} rewritten chapter(s) flagged")
+    if s.get("extraction_holes"):
+        bits.append(f"{s['extraction_holes']} under-scanned chapter(s) flagged")
+    if s.get("orphans"):
+        bits.append(f"{s['orphans']} orphaned row(s) cleared")
+    msg = ("Consolidation: " + "; ".join(bits) + ". Nothing was retired."
+           if bits else "Consolidation found nothing to rule on.")
+    if "application/json" in request.headers.get("accept", ""):
+        return JSONResponse({"ok": True, "msg": msg, **s})
+    return RedirectResponse(
+        f"/world/{world_id}/entity/{entity_id}?msg={quote(msg)}", status_code=303)
 
 
 @router.post("/world/{world_id}/entity/{entity_id}/edit")
@@ -1072,8 +1130,7 @@ async def proposals_bulk(request: Request, world_id: int,
             status_code=303)
     keeps, sendtos = _dedup_fields(await request.form())
     with db_conn() as con:
-        msg = authority.resolve_many(con, proposal_ids,
-                                     accept=(action == "accept"),
+        msg = authority.resolve_many(con, proposal_ids, ruling=action,
                                      keeps=keeps, sendtos=sendtos)
     return RedirectResponse(f"/world/{world_id}/queue?msg={quote(msg)}",
                             status_code=303)
@@ -1084,7 +1141,7 @@ async def proposal_resolve(request: Request, world_id: int, proposal_id: int,
                            action: str = Form(...)):
     keeps, sendtos = _dedup_fields(await request.form())
     with db_conn() as con:
-        msg = authority.resolve(con, proposal_id, accept=(action == "accept"),
+        msg = authority.resolve(con, proposal_id, ruling=action,
                                 keep=keeps.get(proposal_id),
                                 send_to=sendtos.get(proposal_id))
     from urllib.parse import quote

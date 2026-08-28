@@ -27,6 +27,25 @@ class OpenAICompatProvider(base.Provider):
     def _is_ollama(self) -> bool:
         return ":11434" in self._base_url()
 
+    def context_limit(self, model: str = "") -> int | None:
+        """The window complete() will actually enforce below. num_ctx is a
+        server-wide setting here rather than a property of the model, so the
+        model argument only matters for a per-model override; Ollama gets the
+        16,384 default because that is the num_ctx we send when nothing is
+        configured. A remote OpenAI-compatible server manages its own window
+        and could be fronting anything, so it stays None (the ladder off)
+        unless the author has told us a number."""
+        override = (self.config.get("context_limits") or {}).get(model)
+        if override:
+            try:
+                return int(override)
+            except (TypeError, ValueError):
+                pass
+        configured = self.config.get("num_ctx")
+        if self._is_ollama():
+            return int(configured or 16384)
+        return int(configured) if configured else None
+
     def complete(self, prompt: str, model: str, timeout: int = 600,
                  run_id: int | None = None) -> dict:
         from .. import budget
@@ -39,7 +58,7 @@ class OpenAICompatProvider(base.Provider):
             # the field: an ~11.5k-token article prompt reached the model as
             # 2,051 tokens, so it never saw the instructions. The native API
             # accepts num_ctx per request; a stable value avoids reloads.
-            num_ctx = int(self.config.get("num_ctx") or 16384)
+            num_ctx = self.context_limit(model) or 16384
             # Ollama truncates the PROMPT to num_ctx - num_predict, so ask
             # for the output room the prompt actually leaves free (with a
             # 15% margin on the estimate) instead of demanding the full

@@ -168,6 +168,37 @@ def log_call(provider: str, model: str, prompt: str, response_text: str,
     return path.name
 
 
+# ---------- context windows ----------
+
+def window_for(model: str, table: dict, default: int, overrides=None) -> int:
+    """Resolve a model id to a context window, in three steps: an override the
+    author configured, then the provider's own table, then a floor.
+
+    Every number in a table is a hardcoded fact about someone else's product on
+    someone else's release schedule, so `overrides` comes first and is the
+    escape hatch when a vendor ships a model we have never heard of: the
+    provider config's `context_limits` map, {model id: tokens}. The table
+    itself matches on PREFIX, because vendors version by suffix and a
+    gemini-3.7-flash-preview-something has the window of its family.
+
+    The floor matters more than it looks. An unrecognised id resolving to a
+    number that is too SMALL costs tokens (the ladder digests material it did
+    not have to) and still produces a real page; one resolving too LARGE
+    overflows the window, and an overflowing prompt is truncated silently, so
+    the model never sees its instructions at all. Guess low."""
+    mid = (model or "").strip().lower()
+    for key, value in (overrides or {}).items():
+        if mid == str(key).strip().lower():
+            try:
+                return int(value)
+            except (TypeError, ValueError):
+                break
+    for prefix in sorted(table, key=len, reverse=True):
+        if mid.startswith(prefix):
+            return table[prefix]
+    return default
+
+
 # ---------- the provider interface ----------
 
 class Provider:
@@ -182,6 +213,18 @@ class Provider:
         """One prompt in, one response out. Returns {'text', 'input_tokens',
         'output_tokens', 'estimated', 'log_name'}. Raises ClaudeError."""
         raise NotImplementedError
+
+    def context_limit(self, model: str = "") -> int | None:
+        """Tokens one call must fit inside, PROMPT AND ANSWER TOGETHER, or None
+        when the window is genuinely unknowable. Prompt assembly asks for this
+        BEFORE it builds anything, so material that will not fit can be
+        digested down instead of discovered as an overflow at send time.
+
+        None is the honest answer for a backend that could be proxying to
+        anything (agent_cli), and it switches the fit ladder off entirely.
+        A provider that knows its own catalogue should answer with a number
+        even for an id it does not recognise: see window_for()."""
+        return None
 
     def health(self, live: bool = False) -> list[dict]:
         """Structured preflight checks: [{check, ok, detail, fix}].

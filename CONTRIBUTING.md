@@ -30,6 +30,29 @@ requirements.txt`, then `python run.py`. The app serves on 127.0.0.1:8377.
   must be added to `themes.VAR_GROUPS`, every bundled theme, and
   `themes.BLANK`.
 
+## Where things live
+
+- `wikimatica/ingest.py` — .docx/.txt/.md parsing, chapter split, hashing,
+  paragraph diff
+- `wikimatica/mentions.py` — alias scan, mention index, staleness (pure Python)
+- `wikimatica/candidates.py` — new-entity detection, type guessing (pure Python)
+- `wikimatica/extraction.py` — prompt assembly and reconciliation
+- `wikimatica/ai.py` — the one door to every backend; `wikimatica/providers/`
+  — one module per backend behind a shared `Provider` interface
+- `wikimatica/budget.py` — token log, rolling-window cap, per-model estimates
+- `wikimatica/linter.py` — deterministic house-style enforcement
+- `wikimatica/pages.py` — stub and prose page generation
+- `wikimatica/consolidate.py` — judging the record: duplicates, relationships,
+  spin-offs. Deliberately separate from writing, so generation can never
+  retire a fact
+- `wikimatica/authority.py` — who owns an edit, and the Queue's rulings
+- `wikimatica/runner.py` — background run execution
+- `wikimatica/app.py` — FastAPI app assembly; `wikimatica/routers/` — one route
+  module per GUI section; `wikimatica/web.py` — shared render/DB plumbing;
+  `templates/` — the GUI
+- `tests/` — offline checks, no LLM calls. Run everything with
+  `python tests/run_all.py`; one-off debug scripts live in `tests/scratch/`
+
 ## Pull requests
 
 Small and focused beats broad. Say what broke or what was missing, what the

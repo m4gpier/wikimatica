@@ -72,6 +72,28 @@ def _style_gone(con: sqlite3.Connection, flag) -> bool:
     return not linter.lint(con, row["html"] or "")
 
 
+_CH_IN_DETAIL = re.compile(r"^Ch (\d+) \(")
+
+
+def _extraction_gone(con: sqlite3.Connection, flag) -> bool:
+    """An under-extraction flag is settled once that chapter has been re-read
+    and actually yielded facts. Recomputed from the same rule that raised it,
+    so a re-scan clears it without the author touching anything."""
+    from . import consolidate
+    m = _CH_IN_DETAIL.match(flag["detail"] or "")
+    if not m or not flag["entity_id"]:
+        return False
+    row = con.execute(
+        "SELECT m.count, (SELECT COUNT(*) FROM facts f WHERE f.entity_id=m.entity_id "
+        "  AND f.chapter_id=c.id AND f.status='canon') AS facts "
+        "FROM mentions m JOIN chapters c ON m.chapter_id=c.id "
+        "WHERE m.entity_id=? AND c.ordinal=?",
+        (flag["entity_id"], int(m.group(1)))).fetchone()
+    if row is None:
+        return True                 # the chapter or the mention is gone
+    return not consolidate.is_hole(row["count"], row["facts"])
+
+
 def recheck(con: sqlite3.Connection, world_id: int) -> dict:
     """Delete every open flag whose condition no longer holds. Returns counts
     per kind, e.g. {"terminology": 12, "continuity": 1}."""
@@ -107,6 +129,8 @@ def recheck(con: sqlite3.Connection, world_id: int) -> dict:
                 gone = len(still) < 2 or spellings <= ignored
         elif f["kind"] == "style":
             gone = _style_gone(con, f)
+        elif f["kind"] == "extraction":
+            gone = _extraction_gone(con, f)
         elif f["kind"] == "continuity" and _STRAY.search(f["detail"] or ""):
             gone = _stray_gone(con, f)
         elif f["kind"] in ("continuity", "audit", "curated-fact"):

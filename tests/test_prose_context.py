@@ -48,7 +48,8 @@ prompt = pages.PROSE_PROMPT.format(
     narrative_status=e["narrative_status"] or "not specified",
     facts="\n".join(f"- (Ch {f['ordinal']}) {f['statement']}" for f in ctx["facts"]),
     scenes="\n\n".join(f"--- Scene (Ch {s['ordinal']}) ---\n{s['text']}" for s in scenes),
-    rels="- none", notes="- none", referenced="- none")
+    rels="- none", notes="- none", referenced="- none",
+    outline="  <h3>Early Days (Ch 1-5)</h3>", timeline="- Ch 1 (day 0) Start")
 assert "Mira dies at the gate." in prompt, "scene text must reach the prompt"
 assert "Deceased (Ch 26)" in prompt
 assert "100-200 words" in prompt

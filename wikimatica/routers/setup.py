@@ -52,7 +52,8 @@ BACKEND_CARDS = [
 
 
 @router.get("/setup")
-def setup_view(request: Request, step: int = 1, warming: str = ""):
+def setup_view(request: Request, step: int = 1, warming: str = "",
+               reprobe: int = 0):
     with db_conn() as con:
         active = ai.active_provider_id(con)
         cfg = ai.provider_config(con, active)
@@ -127,6 +128,31 @@ def use_local(base_url: str = Form(...), model: str = Form(""),
                          daemon=True).start()
         warming = f"&warming={quote_plus(chosen)}"
     return RedirectResponse(f"/setup?step=3{warming}", status_code=303)
+
+
+@router.get("/setup/probe.json")
+def setup_probe(reprobe: int = 0):
+    """Does each task model actually ANSWER? The wizard fetches this right
+    after the check step renders — a backend can list a model id it then
+    refuses to serve (Google keeps listing gemini-2.5-flash for keys that
+    can't call it), and a config that only looks valid fails on the user's
+    first real run instead of here.
+
+    It lives behind its own request, not in the page render, because it
+    spends tokens: the page stays free to load, and the verdicts are cached
+    per credential so the cost is one tiny generation per model per install.
+    Re-check passes reprobe=1 to spend it again."""
+    with db_conn() as con:
+        pid = ai.active_provider_id(con)
+        cfg = ai.provider_config(con, pid)
+        if pid == "claude_cli":
+            cfg["max_thinking_tokens"] = db.get_setting(con, "max_thinking_tokens")
+        provider = ai.PROVIDERS[pid](cfg)
+        checks = health.probe_task_models(con, pid, cfg, provider,
+                                          force=bool(reprobe))
+    from fastapi.responses import JSONResponse
+    return JSONResponse({"provider": pid, "ok": all(c["ok"] for c in checks),
+                         "checks": checks})
 
 
 @router.post("/setup/backend")

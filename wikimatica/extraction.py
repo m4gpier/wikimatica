@@ -297,11 +297,60 @@ def build_prompt(con: sqlite3.Connection, world_id: int, chapter_title: str,
                      + ". Extract only facts, aliases, relationships, and threads involving them. "
                        "The chapter is pre-split into numbered scenes; keep attribution "
                        "per-scene and never carry an identity across a scene break.")
+        # Seed the re-read with what is ALREADY recorded from this chapter, so
+        # it corrects and completes rather than re-deriving the same ground and
+        # handing the dedup queue a pile of restatements to rule on.
+        if chapter_id:
+            q = ",".join("?" * len(focus)) or "''"
+            known = [r["statement"] for r in con.execute(
+                f"SELECT f.statement FROM facts f JOIN entities e ON f.entity_id=e.id "
+                f"WHERE f.chapter_id=? AND f.status='canon' AND e.world_id=? "
+                f"AND e.name COLLATE NOCASE IN ({q}) ORDER BY f.id",
+                (chapter_id, world_id, *focus)).fetchall()]
+            parts.append(
+                "\nALREADY RECORDED FROM THIS CHAPTER"
+                + (":\n" + "\n".join(f"- {s}" for s in known) if known
+                   else ": nothing yet.")
+                + "\nTreat these as a starting point, not as the truth. Do not "
+                  "repeat one back in different words: that only makes a "
+                  "duplicate to rule on. Add what is MISSING, and where the "
+                  "chapter contradicts one of them, extract the correct version "
+                  "and say so plainly in the statement.")
     if is_excerpt:
         parts.append("\nNOTE: this is an excerpt of only the CHANGED paragraphs of a revised "
                      "chapter ([...] marks omissions). Extract only from what you see.")
     parts.append(f"\n--- CHAPTER: {chapter_title or 'untitled'} ---\n{text}")
     return "\n".join(parts)
+
+
+def same_type(con: sqlite3.Connection, a: int, b: int) -> bool:
+    """A relationship only ever joins two entities of the SAME type.
+
+    Without this a character accumulates "relationships" with every noun its
+    facts mention: one protagonist ended up with fifty, of which twenty-nine
+    were skills, places and concepts including the world he lives in and the
+    experience-point system. A character relates to characters, a faction to
+    factions. What a character DOES with a place or a skill is a fact, not a
+    relationship."""
+    rows = con.execute(
+        "SELECT id, type FROM entities WHERE id IN (?, ?)", (a, b)).fetchall()
+    return len(rows) == 2 and rows[0]["type"] == rows[1]["type"]
+
+
+def prune_cross_type_relationships(con: sqlite3.Connection, world_id: int) -> int:
+    """Delete AI-authored relationships that join two different entity types.
+    Author-made rows are left alone: if the author deliberately linked a
+    character to a place, that is their call to unmake."""
+    doomed = [r["id"] for r in con.execute(
+        "SELECT r.id FROM relationships r "
+        "JOIN entities ea ON r.entity_a = ea.id "
+        "JOIN entities eb ON r.entity_b = eb.id "
+        "WHERE ea.world_id = ? AND r.authority = 'ai' AND ea.type != eb.type",
+        (world_id,)).fetchall()]
+    for rid in doomed:
+        con.execute("DELETE FROM relationships WHERE id=?", (rid,))
+    con.commit()
+    return len(doomed)
 
 
 def find_entity(con: sqlite3.Connection, world_id: int, name: str) -> int | None:
@@ -580,7 +629,7 @@ def apply_extraction(con: sqlite3.Connection, world_id: int, story_id: int,
         a, b = find_entity_(rel.get("a", "")), find_entity_(rel.get("b", ""))
         if _retired(a) or _retired(b):
             continue
-        if a and b and a != b:
+        if a and b and a != b and same_type(con, a, b):
             # ONE row per pair, mechanically: a scan may plant a relationship
             # but never restate an existing one — every reworded type used to
             # become a fresh row (seven for one pair, in the field). Type
@@ -984,6 +1033,7 @@ def world_cleanup(con: sqlite3.Connection, world_id: int) -> dict:
     clean names; the mention index and stubs rebuild last."""
     from . import authority as authority_mod
     from . import grouping as grouping_mod
+    from . import linter as linter_mod
     from . import mentions as mentions_mod
     from . import pages as pages_mod
     from . import terminology as terminology_mod
@@ -994,6 +1044,7 @@ def world_cleanup(con: sqlite3.Connection, world_id: int) -> dict:
     stats["alias_dupes"] = db.dedupe_aliases(con)
     stats["aliases_auto"] = approve_safe_aliases(con, world_id)
     stats["rel_merged"] = consolidate_relationships(con, world_id)
+    stats["cross_type_rels"] = prune_cross_type_relationships(con, world_id)
     gstats = grouping_mod.consolidate_groups(con, world_id)
     stats["groups_merged"] = gstats["merged"]
     stats["groups_dropped"] = gstats["dropped"]
@@ -1004,6 +1055,22 @@ def world_cleanup(con: sqlite3.Connection, world_id: int) -> dict:
     stats["strays_queued"], stats["strays_flagged"] = \
         route_retirement_strays(con, world_id)
     stats["drift_flags"] = terminology_mod.flag_drift(con, world_id)
+    # House style on text this app wrote: dashes are mechanical, so pages
+    # written before the generator started fixing them get fixed here. Runs
+    # before the flag recheck so the 'page failed lint' flags it settles are
+    # cleared in the same sweep.
+    stats["dashes_fixed"] = linter_mod.sweep(con, world_id)
+    # The same per-entity routine the Sort out button uses, with ask=False so a
+    # world sweep stays mechanical and free: no call per duplicate candidate
+    # across a hundred entities. The button is where the judged checks live.
+    from . import consolidate as consolidate_mod
+    holes = orphans = 0
+    for eid in entity_ids:
+        s = consolidate_mod.sort_out_entity(con, None, eid, "", False, ask=False)
+        holes += s.get("extraction_holes", 0) + s.get("stale_chapters", 0)
+        orphans += s.get("orphans", 0)
+    stats["extraction_holes"] = holes
+    stats["orphans_cleared"] = orphans
     # Flags are conditions, not history: drop the ones whose condition the
     # passes above (or the author) already settled.
     from . import flagcheck

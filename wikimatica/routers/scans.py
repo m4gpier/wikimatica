@@ -196,6 +196,46 @@ def refine_run(request: Request, world_id: int, model: str = Form(...),
     return RedirectResponse(f"/world/{world_id}/runs", status_code=303)
 
 
+@router.post("/world/{world_id}/entity/{entity_id}/recheck")
+def entity_recheck(request: Request, world_id: int, entity_id: int,
+                   model: str = Form(...), override: bool = Form(False)):
+    """Complete Recheck: re-read EVERY chapter this entity appears in, seeded
+    with what is already recorded from each so the pass corrects and completes
+    rather than re-deriving, then sort the whole record out.
+
+    Deliberately uncapped, unlike Refine's densest-fifteen default. The point of
+    this button is that nothing is skipped: it is what you press after the
+    database has been manipulated or the manuscript has moved underneath the
+    record, and a chapter left unread is exactly where the damage hides."""
+    wants_json = "application/json" in request.headers.get("accept", "")
+    with db_conn() as con:
+        e = get_or_404(con.execute(
+            "SELECT id, name FROM entities WHERE id=? AND world_id=?",
+            (entity_id, world_id)).fetchone(), "entity")
+        chapter_ids = [r["chapter_id"] for r in con.execute(
+            "SELECT m.chapter_id, c.ordinal FROM mentions m "
+            "JOIN chapters c ON m.chapter_id = c.id "
+            "WHERE m.entity_id=? ORDER BY c.ordinal", (entity_id,)).fetchall()]
+        error = "" if chapter_ids else             f"No chapter mentions {e['name']} yet - run a scan first."
+        items = _chapter_items(con, chapter_ids)
+        raw = budget.with_output(
+            sum(budget.estimate_tokens(i["text"]) + 700 for i in items))
+        if not error:
+            allowed, reason = budget.check(con, raw, model, override)
+            error = "" if allowed else reason
+        est = budget.eta_seconds(con, model, raw, len(items))
+    if error:
+        if wants_json:
+            return JSONResponse({"error": error}, status_code=409)
+        return HTMLResponse(f"<p>Run blocked: {html_mod.escape(error)}</p>",
+                            status_code=409)
+    run_id = runner.start_run("refine", model, world_id, items, override,
+                              target_entities=[e["name"]], sort_out=True)
+    if wants_json:
+        return JSONResponse({"run_id": run_id, "est_seconds": est})
+    return RedirectResponse(f"/world/{world_id}/runs", status_code=303)
+
+
 @router.post("/world/{world_id}/entity/{entity_id}/refine")
 def entity_refine(request: Request, world_id: int, entity_id: int,
                   model: str = Form(...), override: bool = Form(False)):

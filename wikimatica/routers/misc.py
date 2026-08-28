@@ -1109,6 +1109,7 @@ def settings_view(request: Request):
                     for m in (cfg.get("models") or [])),
                 "weights_text": json.dumps(cfg.get("weights") or {}),
                 "pricing_text": json.dumps(cfg.get("pricing") or {}),
+                "price_changes": budget.price_changes(cfg),
                 "argv_text": "\n".join(cfg.get("argv") or []),
             })
         try:
@@ -1132,6 +1133,8 @@ async def settings_save(request: Request):
         # through the loop above — read it explicitly.
         db.set_setting(con, "local_autostart",
                        "1" if form.get("local_autostart") else "0")
+        db.set_setting(con, "length_ignores_window",
+                       "1" if form.get("length_ignores_window") else "0")
     msg = quote_plus("Settings saved.")
     return RedirectResponse(f"/settings?msg={msg}", status_code=303)
 

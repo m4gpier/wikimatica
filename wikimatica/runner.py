@@ -64,7 +64,8 @@ def _update(con, run_id: int, status: str | None = None, **detail) -> None:
 
 
 def start_run(kind: str, model: str, world_id: int, items: list[dict],
-              overridden: bool, target_entities: list[str] | None = None) -> int:
+              overridden: bool, target_entities: list[str] | None = None,
+              sort_out: bool = False) -> int:
     """items for scan/refine: [{chapter_id, story_id, title, text, is_excerpt}].
     Returns the run id immediately; work happens on a thread."""
     con = db.connect()
@@ -79,12 +80,13 @@ def start_run(kind: str, model: str, world_id: int, items: list[dict],
 
     t = threading.Thread(target=_execute, daemon=True,
                          args=(run_id, kind, model, world_id, items, overridden,
-                               target_entities))
+                               target_entities, sort_out))
     t.start()
     return run_id
 
 
-def _execute(run_id, kind, model, world_id, items, overridden, target_entities):
+def _execute(run_id, kind, model, world_id, items, overridden, target_entities,
+             sort_out=False):
     """Extract chapters on a small worker pool. Each worker holds its own SQLite
     connection; progress detail shows exactly which chapters are in flight."""
     con0 = db.connect()
@@ -299,6 +301,36 @@ def _execute(run_id, kind, model, world_id, items, overridden, target_entities):
                 f"UPDATE entities SET refined_model=? WHERE world_id=? AND name IN ({q})",
                 (model, world_id, *target_entities))
             con.commit()
+            # Complete Recheck: the re-read has just poured fresh facts in
+            # beside the old ones, so this is exactly the moment to sort them
+            # out. Runs only when the launcher asked for it, and never kills
+            # the run: a failed cleanup leaves the re-read's work intact.
+            if sort_out and not stop.is_set():
+                from . import consolidate
+                for name in target_entities:
+                    row = con.execute(
+                        "SELECT id FROM entities WHERE world_id=? AND name=?",
+                        (world_id, name)).fetchone()
+                    if not row:
+                        continue
+                    try:
+                        s = consolidate.sort_out_entity(
+                            con, run_id, row["id"], model, overridden,
+                            progress=lambda m: add_log(con, m))
+                        _record_event(con, run_id, f"sort out {name}", "ok", None,
+                                      stats=s, target=("entity", row["id"]))
+                        add_log(con, f"{name} sorted out: "
+                                     f"{s.get('duplicates', 0)} duplicate and "
+                                     f"{s.get('debatable', 0)} debatable group(s) "
+                                     f"queued, {s.get('clarified', 0)} wording "
+                                     f"proposal(s), {s.get('extraction_holes', 0)} "
+                                     f"under-scanned and {s.get('stale_chapters', 0)} "
+                                     f"rewritten chapter(s) flagged")
+                    except Exception as e:  # noqa: BLE001
+                        _record_event(con, run_id, f"sort out {name}", "failed",
+                                      None, error=str(e)[:500])
+                        add_log(con, f"sort out FAILED for {name}: "
+                                     f"{str(e)[:160]}", err=True)
         # One row per relationship pair, mechanically: pure Python, no LLM —
         # merge anything that still slipped through (or predates the limit).
         merged = extraction.consolidate_relationships(con, world_id)
@@ -733,7 +765,7 @@ def start_group_prose(world_id: int, group_id: int, model: str, overridden: bool
 
 
 def start_generate(world_id: int, entity_ids: list[int], model: str,
-                   overridden: bool) -> int:
+                   overridden: bool, depth: float = 1.0) -> int:
     con = db.connect()
     cur = con.execute(
         "INSERT INTO runs (kind, model, world_id, target_entities, status, detail, created_at) "
@@ -744,12 +776,14 @@ def start_generate(world_id: int, entity_ids: list[int], model: str,
     con.commit()
     con.close()
     t = threading.Thread(target=_execute_generate, daemon=True,
-                         args=(run_id, world_id, entity_ids, model, overridden))
+                         args=(run_id, world_id, entity_ids, model, overridden,
+                               depth))
     t.start()
     return run_id
 
 
-def _execute_generate(run_id, world_id, entity_ids, model, overridden):
+def _execute_generate(run_id, world_id, entity_ids, model, overridden,
+                      depth=1.0):
     stop = _STOP_EVENTS.setdefault(run_id, threading.Event())
     con = db.connect()
     done = failed = 0
@@ -777,7 +811,7 @@ def _execute_generate(run_id, world_id, entity_ids, model, overridden):
 
         try:
             _, violations = pages.generate_prose(con, run_id, eid, model, overridden,
-                                                 progress=progress)
+                                                 progress=progress, depth=depth)
             secs = time.time() - t0
             _record_event(con, run_id, label, "ok", secs,
                           stats={"lint_violations": len(violations)},

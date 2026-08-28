@@ -363,9 +363,9 @@ def world_health(request: Request, world_id: int):
 @router.post("/world/{world_id}/cleanup")
 def world_cleanup_run(world_id: int):
     """Health's one-button mechanical sweep: alias hygiene, relationship
-    consolidation, the duplicate-fact sweep, retirement-stray routing, and
-    the terminology check — pure Python, judgments to the Queue/Health,
-    index and stubs rebuilt."""
+    consolidation, the duplicate-fact sweep, retirement-stray routing, the
+    terminology check, and the em-dash rewrite — pure Python, judgments to
+    the Queue/Health, index and stubs rebuilt."""
     with db_conn() as con:
         get_or_404(con.execute("SELECT id FROM worlds WHERE id=?",
                                (world_id,)).fetchone(), "world")
@@ -389,6 +389,12 @@ def world_cleanup_run(world_id: int):
         bits.append(f"{s['alias_dupes']} duplicate alias(es) removed")
     if s["drift_flags"]:
         bits.append(f"{s['drift_flags']} spelling-drift flag(s) raised")
+    if s["dashes_fixed"]:
+        bits.append(f"{s['dashes_fixed']} em-dash rewrite(s) applied")
+    if s.get("extraction_holes"):
+        bits.append(f"{s['extraction_holes']} under-scanned chapter(s) flagged")
+    if s.get("orphans_cleared"):
+        bits.append(f"{s['orphans_cleared']} orphaned row(s) cleared")
     if s["flags_resolved"]:
         bits.append(f"{s['flags_resolved']} stale flag(s) cleared")
     if s["moot_proposals"]:
@@ -650,6 +656,8 @@ def _wipe_wiki_data(con, world_id: int) -> None:
     con.execute(f"DELETE FROM relationships WHERE entity_a IN ({q}) OR entity_b IN ({q})",
                 (*eids, *eids))
     con.execute(f"DELETE FROM pages WHERE entity_id IN ({q})", eids)
+    con.execute(f"DELETE FROM scene_digests WHERE entity_id IN ({q})", eids)
+    con.execute(f"DELETE FROM fact_digests WHERE entity_id IN ({q})", eids)
     con.execute(f"DELETE FROM spinoff_proposals WHERE entity_id IN ({q}) "
                 f"OR source_entity_id IN ({q})", (*eids, *eids))
     con.execute("DELETE FROM proposals WHERE world_id=?", (world_id,))

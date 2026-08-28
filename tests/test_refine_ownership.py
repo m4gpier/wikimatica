@@ -99,7 +99,7 @@ mv = next(p for p in props if p["action"] == "move")
 assert mv["target_label"] == "Julia" and mv["proposed"] == "belongs to Bluelia", mv
 page = c.get("/world/1/queue").text
 assert "move fact" in page and "belongs to Bluelia" in page
-assert authority.resolve(con, mv["id"], accept=True) == "Proposal accepted."
+assert authority.resolve(con, mv["id"], ruling="accept") == "Proposal accepted."
 assert owner(f_semi) == bluelia
 # A move whose destination has since vanished rejects instead of applying.
 f_semi2 = fact(julia, "Kept a diary of the grey one's rampages.", "semi")
@@ -108,7 +108,7 @@ authority.propose(con, 1, "fact", f_semi2, "move", proposed="424242", reason="x"
 con.commit()
 gone = next(p for p in authority.pending(con, 1) if p["action"] == "move")
 assert gone["proposed"] == "belongs to a deleted entity"
-assert "no longer exists" in authority.resolve(con, gone["id"], accept=True)
+assert "no longer exists" in authority.resolve(con, gone["id"], ruling="accept")
 assert owner(f_semi2) == julia
 print("move proposals in the Queue OK")
 

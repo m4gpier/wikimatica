@@ -42,44 +42,43 @@ c.post("/world/1/entity/1/fact/add",
 added = con.execute("SELECT * FROM facts WHERE statement='Henrek hates boats.'").fetchone()
 assert added["curated"] == 1 and added["chapter_id"] is not None
 
-# --- authority protection: refinement flags authorial facts, proposes for
-# guarded ones, obsoletes plain AI facts ---
+# --- authority protection: no pass may retire a fact on its own any more ---
+# The writing pass has no obsolete contract at all, and the consolidate pass
+# rules only through the Queue. So the guarantee is stronger than the old
+# per-authority routing it replaces: at NO authority does a fact leave canon
+# without the author, and an authorial fact is never even a candidate.
 assert con.execute("SELECT authority FROM facts WHERE id=?", (fid,)).fetchone()[
     "authority"] == "authorial", "author edit must apply the author default"
 e = con.execute("SELECT * FROM entities WHERE id=1").fetchone()
 ctx = pages._entity_context(con, 1)
-pages._apply_refinement(con, e, ctx, {"obsolete_fact_ids": [fid]})
-assert con.execute("SELECT status FROM facts WHERE id=?", (fid,)).fetchone()[
-    "status"] == "canon", "authorial fact must survive"
-flag = con.execute("SELECT detail FROM flags WHERE kind='curated-fact'").fetchone()
-assert flag and "authorial fact" in flag["detail"]
-
-con.execute("UPDATE facts SET authority='semi' WHERE id=?", (fid,))
+for auth in ("authorial", "semi", "ai"):
+    con.execute("UPDATE facts SET authority=? WHERE id=?", (auth, fid))
+    con.commit()
+    # Even handed the old destructive contract verbatim, the writing pass
+    # ignores it: those keys are not part of its job any more.
+    pages._apply_page_meta(con, e, pages._entity_context(con, 1),
+                           {"obsolete_fact_ids": [fid], "relationships": [],
+                            "spinoff_articles": [{"name": "Nope"}]})
+    assert con.execute("SELECT status FROM facts WHERE id=?", (fid,)).fetchone()[
+        "status"] == "canon", f"a {auth} fact must survive the writing pass"
+assert con.execute("SELECT COUNT(*) n FROM entities WHERE name='Nope'").fetchone()["n"] == 0
+# Mechanical candidate-finding excludes authorial facts outright, so the
+# consolidate pass cannot even ask about one.
+con.execute("UPDATE facts SET authority='authorial' WHERE id=?", (fid,))
 con.commit()
-ctx = pages._entity_context(con, 1)
-pages._apply_refinement(con, e, ctx, {"obsolete_fact_ids": [fid]})
-assert con.execute("SELECT status FROM facts WHERE id=?", (fid,)).fetchone()[
-    "status"] == "canon", "guarded fact must survive untouched"
-prop = con.execute("SELECT * FROM proposals WHERE target_kind='fact' AND target_id=? "
-                   "AND status='pending'", (fid,)).fetchone()
-assert prop and prop["action"] == "obsolete", "guarded fact should yield a proposal"
-
+from wikimatica import extraction as _ex
+for g in _ex.find_duplicate_facts(con, [1]):
+    assert fid not in g["members"], "an authorial fact must never be a dedup candidate"
 con.execute("UPDATE facts SET authority='ai' WHERE id=?", (fid,))
-con.commit()
-ctx = pages._entity_context(con, 1)
-pages._apply_refinement(con, e, ctx, {"obsolete_fact_ids": [fid]})
-assert con.execute("SELECT status FROM facts WHERE id=?", (fid,)).fetchone()[
-    "status"] == "obsolete", "plain AI fact obsoletes as before"
-con.execute("UPDATE facts SET status='canon' WHERE id=?", (fid,))
 con.commit()
 print("fact editor + authority routing OK")
 
-# --- clarifier: refinement writes when unlocked, skips when locked ---
-pages._apply_refinement(con, e, ctx, {"clarifier": "Henrek is the loyal-brother anchor."})
+# --- clarifier: the writing pass writes it when unlocked, skips when locked ---
+pages._apply_page_meta(con, e, ctx, {"clarifier": "Henrek is the loyal-brother anchor."})
 assert con.execute("SELECT clarifier FROM entities WHERE id=1").fetchone()[
     "clarifier"] == "Henrek is the loyal-brother anchor."
 c.post("/world/1/entity/1/clarifier", data={"clarifier": "My own words."})
-pages._apply_refinement(con, e, ctx, {"clarifier": "Should not overwrite."})
+pages._apply_page_meta(con, e, ctx, {"clarifier": "Should not overwrite."})
 assert con.execute("SELECT clarifier FROM entities WHERE id=1").fetchone()[
     "clarifier"] == "My own words."
 c.post("/world/1/entity/1/clarifier", data={"release": "1"})
@@ -87,12 +86,26 @@ assert con.execute("SELECT clarifier_curated FROM entities WHERE id=1").fetchone
     "clarifier_curated"] == 0
 print("clarifier lock/unlock OK")
 
-# --- relationship overview + as_of via refinement ---
-pages._apply_refinement(con, e, ctx, {"relationships": [
-    {"with": "Dryholm", "type": "other", "overview":
-     "Dryholm is the village where Henrek is from and still guards."}]})
-r = con.execute("SELECT overview, as_of_chapter FROM relationships").fetchone()
-assert "village where Henrek" in r["overview"] and r["as_of_chapter"] == 40, dict(r)
+# --- relationship overview + as_of, now from the consolidate pass ---
+# A relationship joins two entities of the SAME type, so the counterpart is a
+# character. Relating Henrek to Dryholm (a location) is refused outright now:
+# what a character does with a place is a fact about him, not a relationship.
+from wikimatica import consolidate as _cons
+con.execute("INSERT INTO entities (world_id, type, name, status) VALUES "
+            "(1, 'character', 'Mira', 'active')")
+con.commit()
+with patch("wikimatica.ai.call_json", side_effect=lambda *a, **k: (
+        {"relationships": [
+            {"with": "Mira", "type": "ally", "overview":
+             "Mira is the village friend Henrek still guards."},
+            {"with": "Dryholm", "type": "other", "overview":
+             "Dryholm is the village he is from."}]},   # cross-type: refused
+        {"input_tokens": 1, "output_tokens": 1, "log_name": None})):
+    _cons.rebuild_relationships(con, None, e, "m", False)
+rows = con.execute("SELECT overview, as_of_chapter FROM relationships").fetchall()
+assert len(rows) == 1, f"the location relationship must be refused: {[dict(x) for x in rows]}"
+r = rows[0]
+assert "village friend Henrek" in r["overview"] and r["as_of_chapter"] == 40, dict(r)
 
 # --- referenced entries reach the article prompt ---
 # Enough facts to cross the >10 ranking threshold: the ranking-note path
@@ -114,7 +127,7 @@ p = captured["prompt"]
 assert "REFERENCED ENTRIES" in p
 assert "born" in p and "never selectable" in p, "Legacy Skills clarifier must inject"
 assert "never expand a non-key fact" in p
-assert "village where Henrek" in p, "relationship overview must be in context"
+assert "village friend Henrek" in p, "relationship overview must be in context"
 print("referenced entries + weighting OK")
 
 # --- lint retry is a minimal in-place fix, not a regeneration: the fix call

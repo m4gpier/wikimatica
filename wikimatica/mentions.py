@@ -242,6 +242,8 @@ def merge_entities(con: sqlite3.Connection, world_id: int,
                 (target_id, source_id))
     con.execute("DELETE FROM mentions WHERE entity_id=?", (source_id,))
     con.execute("DELETE FROM pages WHERE entity_id=?", (source_id,))
+    con.execute("DELETE FROM scene_digests WHERE entity_id=?", (source_id,))
+    con.execute("DELETE FROM fact_digests WHERE entity_id=?", (source_id,))
     con.execute("DELETE FROM entities WHERE id=?", (source_id,))
     con.commit()
     reindex_world(con, world_id)

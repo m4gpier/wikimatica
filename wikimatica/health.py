@@ -1,15 +1,18 @@
 """Backend preflight: structured checks for the settings panel and the
 first-run wizard. The checks themselves live on each provider; this module
 adds config injection and a summary verdict."""
+import json
 from pathlib import Path
 
 from . import ai, db
 
 
-def run_checks(con, provider_id: str | None = None, live: bool = False) -> dict:
+def run_checks(con, provider_id: str | None = None, live: bool = False,
+               probe: bool = False, reprobe: bool = False) -> dict:
     """{provider, label, ok, checks: [{check, ok, detail, fix}]}. live=True
     additionally runs a tiny paid test call — only ever behind an explicit
-    button, never on page load."""
+    button, never on page load. probe=True adds the cached task-model probe
+    (see probe_task_models); reprobe=True makes it ignore the cache."""
     pid = provider_id or ai.active_provider_id(con)
     cfg = ai.provider_config(con, pid)
     if pid == "claude_cli":
@@ -20,10 +23,112 @@ def run_checks(con, provider_id: str | None = None, live: bool = False) -> dict:
     except Exception as e:  # noqa: BLE001 - a crash IS a failed health check
         checks = [{"check": "health_probe", "ok": False,
                    "detail": f"health check crashed: {e}", "fix": ""}]
+    if probe:
+        checks += probe_task_models(con, pid, cfg, provider, force=reprobe)
     # Informational rows (fix-less, ok=True notes) don't fail the verdict.
     ok = all(c["ok"] for c in checks)
     return {"provider": pid, "label": ai.provider_label(con, pid),
             "ok": ok, "checks": checks}
+
+
+PROBE_CACHE_SETTING = "model_probe_cache"
+PROBE_PROMPT = "Reply with exactly: OK"
+
+
+def _probe_fingerprint(cfg: dict) -> str:
+    """Changing the key or the endpoint invalidates every cached verdict:
+    which models answer is a property of the CREDENTIAL, not of the id."""
+    import hashlib
+    raw = f"{cfg.get('base_url') or ''}|{cfg.get('api_key') or ''}"
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:12]
+
+
+def task_models(cfg: dict) -> list[str]:
+    """The models a run actually reaches for, deduped and in task order."""
+    out = []
+    for key in ("scan_model", "prose_model", "utility_model"):
+        m = (cfg.get(key) or "").strip()
+        if m and m not in out:
+            out.append(m)
+    return out
+
+
+def probe_task_models(con, provider_id: str, cfg: dict, provider,
+                      force: bool = False) -> list[dict]:
+    """Call each task model once, tiny, and report whether it answers.
+
+    Listing a backend's models is not enough: Google's ListModels still
+    returns ids that a key created today cannot call ("no longer available
+    to new users"), so a config can look perfectly valid and 404 on every
+    real request. The only proof is a generation, so this makes the smallest
+    one there is.
+
+    Verdicts are cached per provider+model+credential and only re-taken when
+    `force` is set or something changed, so the wizard pays for this once per
+    install rather than on every page load."""
+    models = task_models(cfg)
+    if not models:
+        return [{"check": "models_callable", "ok": False,
+                 "detail": "no scan/prose/utility model set",
+                 "fix": "pick models in Settings → LLM backends"}]
+    fingerprint = _probe_fingerprint(cfg)
+    try:
+        cache = json.loads(db.get_setting(con, PROBE_CACHE_SETTING) or "{}")
+    except (ValueError, TypeError):
+        cache = {}
+    checks, dirty = [], False
+    for model in models:
+        key = f"{provider_id}:{model}:{fingerprint}"
+        hit = cache.get(key) if not force else None
+        if not isinstance(hit, dict):
+            hit = _probe_one(provider, model)
+            cache[key] = hit
+            dirty = True
+        checks.append({"check": f"model_callable:{model}", "ok": bool(hit.get("ok")),
+                       "detail": hit.get("detail", ""),
+                       "fix": "" if hit.get("ok") else hit.get("fix", "")})
+    if dirty:
+        # Only the current credential's verdicts are worth keeping; a rotated
+        # key leaves entries nothing will ever read again.
+        cache = {k: v for k, v in cache.items() if k.endswith(f":{fingerprint}")}
+        db.set_setting(con, PROBE_CACHE_SETTING, json.dumps(cache))
+    return checks
+
+
+def _probe_one(provider, model: str) -> dict:
+    """One minimal generation. Never raises — a failure IS the answer."""
+    from .providers import base as pbase
+    try:
+        r = provider.complete(PROBE_PROMPT, model, timeout=120)
+    except pbase.ClaudeError as e:
+        detail = str(e)[:300]
+        fix = ("this model id isn't usable with this key — replace it in "
+               "Settings → LLM backends (Fetch from server lists candidates)"
+               if _looks_retired(detail) else
+               "fix the failing check above, then Re-check")
+        return {"ok": False, "detail": detail, "fix": fix}
+    except Exception as e:  # noqa: BLE001 - a crash IS a failed probe
+        return {"ok": False, "detail": f"probe crashed: {e}"[:300],
+                "fix": "fix the failing check above, then Re-check"}
+    text = (r.get("text") or "").strip()
+    if not text:
+        return {"ok": False, "detail": "answered with no text",
+                "fix": "the backend accepted the call but returned nothing — "
+                       "check the model's output settings"}
+    return {"ok": True, "detail": f"replied: {text[:40]}"}
+
+
+RETIRED_HINTS = ("no longer available", "is not found", "not found for api version",
+                 "does not exist", "has been deprecated", "was retired",
+                 "not supported for generatecontent", "model_not_found",
+                 "unknown model", "invalid model")
+
+
+def _looks_retired(message: str) -> bool:
+    """Does this failure mean the MODEL ID is wrong, rather than the key,
+    the network, or a quota? Only changes which fix line is shown."""
+    low = message.lower()
+    return any(h in low for h in RETIRED_HINTS)
 
 
 def discover_models(con, provider_id: str) -> list[str]:

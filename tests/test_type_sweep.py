@@ -96,7 +96,7 @@ assert not authority.pending(con, 1)
 authority.propose(con, 1, "entity", 2, "retype", proposed="ghost", reason="x")
 con.commit()
 pid = authority.pending(con, 1)[0]["id"]
-msg = authority.resolve(con, pid, accept=True)
+msg = authority.resolve(con, pid, ruling="accept")
 assert "no longer exists" in msg, msg
 assert con.execute("SELECT type FROM entities WHERE id=2").fetchone()["type"] == "character"
 print("stale-type proposal refused OK")

@@ -212,6 +212,36 @@ CREATE TABLE IF NOT EXISTS pages (
     generated_at REAL,
     prior_html TEXT
 );
+-- One scene's manuscript text, digested down to the narrative it supports, so
+-- an entity with too much material to fit the context window can be written
+-- from digests instead of verbatim source. source_hash covers the scene text
+-- AND the fact statements it backs, so editing either simply misses the cache
+-- and a fresh digest is made; the writer keeps one digest per entity+chapter.
+CREATE TABLE IF NOT EXISTS scene_digests (
+    id INTEGER PRIMARY KEY,
+    entity_id INTEGER NOT NULL REFERENCES entities(id),
+    chapter_id INTEGER NOT NULL REFERENCES chapters(id),
+    scene_ix INTEGER NOT NULL,
+    source_hash TEXT NOT NULL,
+    digest TEXT NOT NULL,
+    model TEXT,
+    created_at REAL,
+    UNIQUE(entity_id, chapter_id, scene_ix)
+);
+-- The same trick applied to the fact appendix, for windows too small to hold
+-- it. Keyed on a hash of the exact statements in the batch, so any edit simply
+-- misses and a fresh digest is written. Lossier than the scene digests by
+-- nature: the compressed facts lose their ids, so consolidation can no longer
+-- rule on them, and the page is flagged saying so.
+CREATE TABLE IF NOT EXISTS fact_digests (
+    id INTEGER PRIMARY KEY,
+    entity_id INTEGER NOT NULL REFERENCES entities(id),
+    source_hash TEXT NOT NULL,
+    digest TEXT NOT NULL,
+    model TEXT,
+    created_at REAL,
+    UNIQUE(entity_id, source_hash)
+);
 CREATE TABLE IF NOT EXISTS flags (
     id INTEGER PRIMARY KEY,
     world_id INTEGER REFERENCES worlds(id),
@@ -332,10 +362,23 @@ DEFAULT_SETTINGS = {
     "cap_percent": "20",
     # Legacy pre-provider keys, kept so old settings posts and tests never
     # KeyError; live code reads the provider_* blobs below.
-    "model_weights": json.dumps({"haiku": 0.25, "sonnet": 1.0, "opus": 5.0}),
+    # Cost of a call relative to Sonnet, for the subscription backend where
+    # there are no dollars to meter. Sonnet 5 is $2/$10 per Mtok, Haiku 4.5
+    # $1/$5 and Opus 5 $5/$25, so the ratios are 0.5 / 1.0 / 2.5. The
+    # numbers this shipped with (0.25 / 1.0 / 5.0) charged Haiku half what
+    # it costs and Opus double. Legacy key: only read to seed the blob
+    # below on an install that predates providers.
+    "model_weights": json.dumps({"haiku": 0.5, "sonnet": 1.0, "opus": 2.5}),
     "default_scan_model": "haiku",
     "default_prose_model": "sonnet",
     "stub_mention_threshold": "5",
+    # Off: a small context window shortens the article to fit, which always
+    # produces a complete page. On: the requested length is kept and the WINDOW
+    # gives way instead, so the answer can be cut off mid-article and the model
+    # writes long from thin grounding. The prompt itself is still never allowed
+    # to overflow, because Ollama truncates an oversized prompt silently and
+    # the model then never sees its instructions at all.
+    "length_ignores_window": "0",
     "llm_concurrency": "2",
     "max_thinking_tokens": "2048",
     "banned_phrases": json.dumps([
@@ -362,6 +405,12 @@ DEFAULT_SETTINGS = {
     # Measured generation speeds per model selector: {"pid:model": {"tps": N,
     # "at": ts}} — filled by the Settings speed test, used for run ETAs.
     "model_speeds": "{}",
+    # {"<provider>:<model>:<credential fingerprint>": {ok, detail, fix}} —
+    # whether a task model actually ANSWERS a call. A backend can list a
+    # model id it then refuses to serve, so setup probes each task model
+    # once with a tiny generation and caches the verdict here; rotating the
+    # key changes the fingerprint and re-probes.
+    "model_probe_cache": "{}",
     # What the author's own edits become: authorial (locked) | semi (AI must
     # propose changes) | ai (freely updatable).
     "default_author_authority": "authorial",
@@ -376,8 +425,13 @@ DEFAULT_SETTINGS = {
         "nicknames": {"claude-sonnet-4-6": "Sonnet 4.6",
                       "claude-opus-4-6": "Opus 4.6"},
         "scan_model": "haiku", "prose_model": "sonnet", "utility_model": "haiku",
+        # Relative to Sonnet 5, from the published $/Mtok — see model_weights
+        # above. The older generation is listed explicitly because the
+        # matcher falls back to a SUBSTRING match, and "sonnet" would
+        # otherwise charge Sonnet 4.6 ($3/$15) at Sonnet 5's rate.
         "budget_mode": "weighted_window",
-        "weights": {"haiku": 0.25, "sonnet": 1.0, "opus": 5.0},
+        "weights": {"haiku": 0.5, "sonnet": 1.0, "opus": 2.5,
+                    "claude-sonnet-4-6": 1.5, "claude-opus-4-6": 2.5},
     }),
     "provider_agent_cli": json.dumps({
         "preset": "codex",
@@ -407,19 +461,48 @@ DEFAULT_SETTINGS = {
                       "claude-opus-4-6": "Opus 4.6"},
         "scan_model": "claude-haiku-4-5", "prose_model": "claude-sonnet-5",
         "utility_model": "claude-haiku-4-5",
+        # $/Mtok, first-party API rates. The hidden older generation is priced
+        # too: the pricing_configured health check reads the whole models list,
+        # so leaving them out failed that check on a default install for two
+        # models the user never chose.
         "budget_mode": "dollars", "weights": {},
         "pricing": {"claude-haiku-4-5": {"in": 1.0, "out": 5.0},
                     "claude-sonnet-5": {"in": 2.0, "out": 10.0},
-                    "claude-opus-5": {"in": 5.0, "out": 25.0}},
+                    "claude-opus-5": {"in": 5.0, "out": 25.0},
+                    "claude-sonnet-4-6": {"in": 3.0, "out": 15.0},
+                    "claude-opus-4-6": {"in": 5.0, "out": 25.0}},
         "dollar_cap": 5.0,
     }),
+    # Google retires model ids on its own schedule, and a retired id 404s on
+    # every call for a key that never used it ("no longer available to new
+    # users") — while STILL being listed by ListModels, so the served list
+    # can't detect it. Setup probes each task model with one real generation
+    # and flags what doesn't answer; Settings has "Fetch from server" and the
+    # models textarea for the repair.
     "provider_gemini_api": json.dumps({
         "base_url": "https://generativelanguage.googleapis.com", "api_key": "",
         "max_output_tokens": 16000, "json_mode": True,
-        "models": ["gemini-2.5-flash", "gemini-2.5-pro"],
-        "scan_model": "gemini-2.5-flash", "prose_model": "gemini-2.5-pro",
-        "utility_model": "gemini-2.5-flash",
-        "budget_mode": "dollars", "weights": {}, "pricing": {}, "dollar_cap": 0,
+        "models": ["gemini-3.5-flash-lite", "gemini-3.7-flash"],
+        "nicknames": {"gemini-3.5-flash-lite": "Flash-Lite",
+                      "gemini-3.7-flash": "Flash"},
+        "scan_model": "gemini-3.5-flash-lite",
+        "prose_model": "gemini-3.7-flash",
+        "utility_model": "gemini-3.5-flash-lite",
+        # No Pro tier on purpose: gemini-3.1-pro-preview is the only Gemini 3
+        # pro id Google serves and it is paid-tier only, so it would fail on a
+        # free key exactly where it hurts most — the article writing.
+        # $/Mtok on the paid tier. Free-tier keys are never charged either way.
+        # gemini-3.7-flash is on a PROMOTIONAL rate that ends on 2026-12-31, so
+        # it carries its own successor: "then" switches the meter over on the
+        # date rather than leaving it quoting half the real price into January
+        # until a human notices. Any pricing entry may do this.
+        "budget_mode": "dollars", "weights": {},
+        "pricing": {"gemini-3.5-flash-lite": {"in": 0.30, "out": 2.50},
+                    "gemini-3.7-flash": {
+                        "in": 0.75, "out": 3.75,
+                        "then": {"from": "2027-01-01",
+                                 "in": 1.50, "out": 7.50}}},
+        "dollar_cap": 0,
     }),
 }
 
@@ -765,12 +848,39 @@ def init() -> None:
     for k, v in DEFAULT_SETTINGS.items():
         con.execute("INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)", (k, v))
     _repair_relocated_paths(con)
+    _repair_claude_cli_weights(con)
     # Re-assert the alias uniqueness index last: the table rebuilds above can
     # recreate tables, and an index must survive every path through init.
     con.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_aliases_nocase "
                 "ON aliases(entity_id, alias COLLATE NOCASE)")
     con.commit()
     con.close()
+
+
+def _repair_claude_cli_weights(con) -> None:
+    """Correct the mispriced Claude CLI weights on a database seeded before
+    they were fixed. Haiku was charged 0.25 against Sonnet when it really costs
+    0.5, and Opus 5.0 when it costs 2.5, so the subscription meter read low on
+    cheap work and doubled the expensive kind.
+
+    ONLY the exact old defaults are replaced. Weighted-window is a proxy the
+    author is meant to tune, and silently overwriting a tuned number would be
+    worse than the wrong default: anything that is not the shipped mistake is
+    left exactly as it is."""
+    WRONG = {"haiku": 0.25, "sonnet": 1.0, "opus": 5.0}
+    row = con.execute("SELECT value FROM settings WHERE key='provider_claude_cli'"
+                      ).fetchone()
+    if not row:
+        return
+    try:
+        blob = json.loads(row["value"])
+    except (ValueError, TypeError):
+        return
+    if not isinstance(blob, dict) or blob.get("weights") != WRONG:
+        return
+    blob["weights"] = json.loads(DEFAULT_SETTINGS["provider_claude_cli"])["weights"]
+    con.execute("UPDATE settings SET value=? WHERE key='provider_claude_cli'",
+                (json.dumps(blob),))
 
 
 def _repair_relocated_paths(con: sqlite3.Connection) -> None:

@@ -293,11 +293,38 @@
           <label title="Run even when the meter says this exceeds the cap">
             <input type="checkbox" name="override" value="true"> override cap</label>
         </div>
+        <div class="row" style="justify-content:center; margin-top:0.5rem">
+          <label for="gen-length">Length</label>
+          <select name="length" id="gen-length"
+                  title="Moves the word target and the number of manuscript scenes together. Asking for a longer article on the same grounding only pads it.">
+            <option value="brief">Brief</option>
+            <option value="standard" selected>Standard</option>
+            <option value="full">Full</option>
+            <option value="exhaustive">Exhaustive</option>
+          </select>
+          <span class="muted" style="font-size:0.82rem" id="gen-length-note"></span>
+        </div>
         <p style="text-align:center; margin:0.7rem 0 0"><button>Generate prose page</button></p>
       </form>
       <p class="muted" style="font-size:0.82rem; text-align:center; margin:0.6rem 0 0">
         {{ v.entity.name }}'s {{ v.facts | length }} canon fact{{ 's' if v.facts | length != 1 }}
         plus ranked scenes go in; a full article comes back.</p>
+      <script>
+      // Both figures come from the server for THIS entity, so the note shows
+      // the real numbers rather than a generic description of the setting.
+      (function () {
+        var lens = {{ gen_lengths | tojson }},
+            sel = document.getElementById('gen-length'),
+            out = document.getElementById('gen-length-note');
+        function show() {
+          var d = lens[sel.value];
+          out.textContent = d ? ('~' + d.words.toLocaleString() + ' words, '
+                                 + d.scenes + ' scenes') : '';
+        }
+        sel.addEventListener('change', show);
+        show();
+      })();
+      </script>
     </div>
     {{ gen_weights(gen_est) }}
   </div>
@@ -320,6 +347,13 @@
           class="inline">
       <button class="quiet"
         title="Mechanical check, no LLM call: facts that restate each other become Queue proposals to mark the reworded copy obsolete — you rule on every one.">Find duplicate facts</button>
+    </form>
+    <form method="post" action="/world/{{ world.id }}/entity/{{ v.entity.id }}/consolidate"
+          class="inline"
+          onsubmit="wmProgress('Sorting out {{ v.entity.name | e }}',
+            'Python finds every candidate; one small question each. Everything lands in the Queue.')">
+      <button class="quiet"
+        title="One click, everything mechanically checkable about this entity: duplicate facts (each candidate group gets its own small question, confident and unsure alike go to the Queue), clearer wording proposed for facts that read badly, the relationship list rebuilt against the entities its facts actually name, chapters that mention it heavily but recorded almost nothing flagged for a re-scan, and orphaned rows from past splits and merges cleared. Nothing is applied without your ruling.">🧹 Sort out this entity</button>
     </form>
     <span class="muted" style="font-size:0.85rem">Audit finds contradictions
       (LLM); duplicates are caught mechanically. Both report to the Queue and
@@ -391,6 +425,29 @@
       attributing facts and mentions to this page — for cast that splits, dies,
       or becomes someone else. Shared names pass to the successors.</span>
   </div>
+  {# The one button for a record that has been knocked about: by a split, a
+     merge, an approved spin-off, or by the manuscript moving underneath it.
+     Re-reads every chapter this entity appears in (not the densest fifteen
+     that Refine settles for) and then sorts the whole record out. #}
+  <h3 id="tool-recheck" style="margin-top:1.4rem">Complete Recheck</h3>
+  <form method="post" action="/world/{{ world.id }}/entity/{{ v.entity.id }}/recheck"
+        data-run-modal="Rechecking {{ v.entity.name }} from scratch">
+    <div class="row" style="justify-content:center">
+      {{ model_select('model', prose_model) }}
+      <label title="Run even when the meter says this exceeds the cap">
+        <input type="checkbox" name="override" value="true"> override cap</label>
+    </div>
+    <p style="text-align:center; margin:0.8rem 0 0">
+      <button style="font-size:1.05rem; padding:0.7rem 1.6rem">
+        🔁 Complete Recheck</button></p>
+  </form>
+  <p class="muted" style="font-size:0.84rem; text-align:center; margin:0.6rem 0 0">
+    Re-reads all {{ v.chapters_present }} chapter{{ 's' if v.chapters_present != 1 }}
+    {{ v.entity.name }} appears in, seeded with what is already recorded from each,
+    then sorts the record out: duplicates judged one at a time, clearer wording
+    proposed, relationships rebuilt against the entities the facts actually name,
+    under-scanned and rewritten chapters flagged, orphaned rows cleared.
+    Everything needing a ruling lands in the Queue. This is the long one.</p>
   </div>
 
   <div class="tool-pane" id="pane-structure">
@@ -536,6 +593,7 @@
     </table></div>
   </details>
   {% endif %}
+
   </div>
 
   <div class="tool-pane" id="pane-notes">
