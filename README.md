@@ -6,7 +6,7 @@
 </p>
 
 <p align="center">
-  <strong>A wiki for the story you're still writing.</strong><br>
+  <strong> An automatic wiki generator for forgetful writers </strong><br>
   Wikimatica reads your manuscripts, remembers everything you wrote, and tells
   you what you've forgotten — all on your own machine.
 </p>
@@ -24,16 +24,16 @@ Point it at a folder of drafts. It extracts the characters, places, factions and
 events, writes spoiler-safe articles about them, tracks which ones have gone
 stale, and answers questions about your own world with citations back to the
 chapter they came from. Your manuscripts never leave your computer except as the
-text you choose to send to the LLM backend you configured — and that can be a
-model running on your own GPU.
+text you choose to send to the LLM backend you configured. Designed to use weaker models 
+running on your own GPU.
 
 ## Install
 
-**Windows, the easy way:** download the repo and double-click
+**Windows Install:** download the repo and double-click
 **`install.bat`**. It finds or fetches everything it needs — an existing
 Python 3.11+, or a portable one via [uv](https://github.com/astral-sh/uv)
-if the machine has none — builds a private `.venv`, offers a Desktop
-shortcut, and starts the app. No admin rights. Next time, `start.bat` (or
+if the machine has none, builds a private `.venv`, offers a Desktop
+shortcut, and starts the app. No admin rights required. Next time, `start.bat` (or
 the shortcut) is enough.
 
 **Anywhere else:**
@@ -45,11 +45,9 @@ python -m venv .venv
 ```
 
 Open http://127.0.0.1:8377 — it binds to localhost only. The first-run
-wizard walks through choosing an LLM backend: the Claude Code CLI on your
-subscription, a local server (Ollama, LM Studio, llama.cpp), or an API key
-for Anthropic, OpenAI-compatible services, or Gemini. There is a
-public-domain demo world (Alice in Wonderland) to scan before you trust it
-with your own drafts.
+wizard walks through choosing an LLM backend: A local server (Ollama, LM Studio, llama.cpp), 
+or an API key for Anthropic, OpenAI-compatible services, or Gemini. There is a
+public-domain demo world (Alice in Wonderland) to test the tool and learn workflow.
 
 ## A tour
 
@@ -61,27 +59,27 @@ with your own drafts.
    stories and works from the folder layout automatically; manual registration
    in the Library page still works for files living elsewhere.
 2. **Scan**: preview shows exactly which chapters changed, the token estimate per
-   model, and what your budget allows. Nothing is sent to Claude until you
+   model, and what your budget allows. Nothing is sent to an LLM until you
    confirm. Uncheck chapters to trim.
-3. **Queue**: approve, merge, or reject the new entities Claude found. This is
+3. **Queue**: approve, merge, or reject the new entities the LLM found. This is
    the misidentification firewall.
 4. **Dashboard**: the staleness table. Most-forgotten entities first, with
    last-mentioned chapter and mention counts.
 5. **Refine**: pick entities, re-read only their chapters with a stronger model.
 6. **Notes**: quick-capture inbox plus typed authorial notes (intent,
-   misdirection, planned, retcon). Notes feed Claude's context and are never
+   misdirection, planned, retcon). Notes feed the LLM's context and are never
    overwritten by generation.
-7. **Entity pages**: minor entities get free template stubs; generate Claude
+7. **Entity pages**: minor entities get free template stubs; generate LLM
    prose per entity when you want it. Manual edits are protected.
 8. **Search / Timeline / Chapters**: full-text search over facts, events,
-   and manuscript text; a chronological timeline — thread arcs, chapter
+   and manuscript text; a chronological timeline, thread arcs, chapter
    pacing, a lane-stacked event chart with automatic axis units, cast
    lifelines, and a full story-time editor; and a shelf of your books,
    each chapter readable in-app with every known name marked in place.
 9. **As-of mode (spoiler-safe)**: pick a chapter on the wiki page and the whole
-   wiki filters to what a reader knows at that point — later facts, entities,
+   wiki filters to what a reader knows at that point, later facts, entities,
    threads, and chapters are hidden. Facts and relationships with no chapter
-   stamp are hidden too (their spoiler status is unknowable). Exports honor it.
+   stamp are hidden too. Exports honour it.
 10. **Portraits**: upload an image per entity (entity page → Page tools); it
    shows in the infobox, hover previews, and the featured-article card.
 11. **Export**: static HTML wiki per world in `wiki_export/`, styled like the
@@ -89,9 +87,8 @@ with your own drafts.
 
 ## Token budget
 
-Settings → calibrate `window_capacity_tokens` to your plan's 5-hour window and
-the per-model weights (defaults: haiku 0.25x, sonnet 1x, opus 5x). The cap
-defaults to 20% of the window; over-cap runs are blocked with a per-run,
+Settings → calibrate `window_capacity_tokens` to whatever plan or method you're using. 
+The cap defaults to 20% of the window. Over budget runs are blocked with a per-run,
 logged override available. All real usage lands in the token log (Runs page).
 
 ## Layout
@@ -100,7 +97,7 @@ logged override available. All real usage lands in the token log (Runs page).
 - `wikimatica/mentions.py` — alias scan, mention index, staleness (pure Python)
 - `wikimatica/candidates.py` — new-entity detection, type guessing (pure Python)
 - `wikimatica/extraction.py` — prompt assembly and reconciliation
-- `wikimatica/ai.py` — the only file that talks to `claude -p`
+- `wikimatica/ai.py` — the only file that talks to an LLM
 - `wikimatica/budget.py` — token log, rolling-window cap, per-model estimates
 - `wikimatica/linter.py` — deterministic house-style enforcement
 - `wikimatica/pages.py` — stub and prose page generation
@@ -108,5 +105,5 @@ logged override available. All real usage lands in the token log (Runs page).
 - `wikimatica/app.py` — FastAPI app assembly; `wikimatica/routers/` — one route
   module per GUI section; `wikimatica/web.py` — shared render/DB plumbing;
   `templates/` — the GUI
-- `tests/` — offline checks, no Claude calls. Run everything with
+- `tests/` — offline checks, no LLM calls. Run everything with
   `python tests/run_all.py`; one-off debug scripts live in `tests/scratch/`
