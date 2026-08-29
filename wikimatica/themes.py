@@ -16,6 +16,9 @@ from pathlib import Path
 from . import db
 
 BUNDLED_DIR = Path(__file__).resolve().parent / "themes"
+# The app's own theme: what it falls back to, and what an explicit
+# light/dark choice moves to when the current theme cannot honour it.
+DEFAULT_THEME_ID = "parchment"
 USER_DIR = Path(__file__).resolve().parent.parent / "themes"
 
 # Every variable a theme may set, grouped for the editor UI.
@@ -23,7 +26,10 @@ VAR_GROUPS = [
     ("Core", ["paper", "surface", "ink", "ink-soft", "line", "code-bg",
               "side-bg"]),
     ("Accent", ["accent", "accent-ink", "on-accent"]),
-    ("Status", ["stale", "danger"]),
+    # `stale` is content staleness; the rest are the notification
+    # severities from notify.py. Kept apart on purpose: recolouring
+    # "this entity has gone stale" should not recolour every warning.
+    ("Status", ["stale", "danger", "ok", "info", "warn", "blocked"]),
     ("Shadows", ["scrim-1", "scrim-2", "scrim-3", "backdrop"]),
     ("Entity types (graph & pills)", [
         "type-character", "type-location", "type-faction", "type-concept",
@@ -36,6 +42,30 @@ VAR_GROUPS = [
 ]
 KNOWN_VARS = [v for _g, vs in VAR_GROUPS for v in vs]
 FONT_KEYS = ("display", "body", "mono")
+
+# What a theme IS, declared rather than guessed (his call, 2026-08-29).
+#
+#   "light"  one look, and it is a light one. Never switches.
+#   "dark"   one look, and it is a dark one. Never switches.
+#   "both"   a light palette and a dark one; the viewer may follow the system.
+#
+# It used to be DERIVED — a theme had light/dark switching if and only if it
+# happened to carry a `dark` block. That gets two cases wrong. A theme built
+# dark with no second palette (midnight) was called light and offered a
+# light/dark toggle it could not honour; and a theme with a dark block could
+# never say "actually, only use the light one". Deriving a property from the
+# presence of data is a guess, and this is a decision the person who made the
+# theme is entitled to make.
+THEME_MODES = ("light", "dark", "both")
+
+
+def clean_mode(value, theme: dict | None = None) -> str:
+    """The declared mode, or the best reading of a theme that predates the
+    field. A theme carrying a dark palette meant "both" before this existed,
+    and that is the only inference that cannot be wrong for old files."""
+    if value in THEME_MODES:
+        return value
+    return "both" if (theme or {}).get("dark") else "light"
 
 # A CSS value allowlist: colors, gradients-free lengths, font stacks.
 # No braces, semicolons, slashes-into-url(), or angle brackets.
@@ -58,7 +88,8 @@ def _load_file(path: Path) -> dict | None:
     if not isinstance(data, dict) or not isinstance(data.get("vars"), dict):
         return None
     theme = {"id": path.stem, "name": str(data.get("name") or path.stem)[:60],
-             "vars": {}, "dark": {}, "fonts": {}}
+             "vars": {}, "dark": {}, "fonts": {},
+             "mode": clean_mode(data.get("mode"), data)}
     for k, v in data["vars"].items():
         if k in KNOWN_VARS and (cv := _clean(v)):
             theme["vars"][k] = cv
@@ -98,7 +129,7 @@ def get_theme(theme_id: str) -> dict | None:
 def active_theme(con) -> dict:
     t = get_theme(db.get_setting(con, "theme"))
     if t is None:
-        t = get_theme("parchment")
+        t = get_theme(DEFAULT_THEME_ID)
     if t is None:  # bundled files missing: last-resort minimal palette
         t = {"id": "fallback", "name": "Fallback", "source": "bundled",
              "vars": {"paper": "#F7F8F6", "surface": "#FFFFFF",
@@ -120,6 +151,8 @@ BLANK = {
         "side-bg": "#EDF0F3",
         "accent": "#4A6FA5", "accent-ink": "#35527D", "on-accent": "#FFFFFF",
         "stale": "#B07A2B", "danger": "#B3453C",
+        "ok": "#3F7F6B", "info": "#4A6FA5", "warn": "#B07A2B",
+        "blocked": "#C2622F",
         "scrim-1": "rgba(0,0,0,0.06)", "scrim-2": "rgba(0,0,0,0.12)",
         "scrim-3": "rgba(0,0,0,0.22)", "backdrop": "rgba(0,0,0,0.45)",
         "type-character": "#4A6FA5", "type-location": "#3F7F6B",
@@ -137,6 +170,8 @@ BLANK = {
         "side-bg": "#10151A",
         "accent": "#7FA8DC", "accent-ink": "#9DBEE8", "on-accent": "#0E1418",
         "stale": "#D9A84E", "danger": "#E0736A",
+        "ok": "#6FB79E", "info": "#7FA8DC", "warn": "#D9A84E",
+        "blocked": "#E39A63",
         "scrim-1": "rgba(0,0,0,0.30)", "scrim-2": "rgba(0,0,0,0.45)",
         "scrim-3": "rgba(0,0,0,0.60)", "backdrop": "rgba(0,0,0,0.62)",
         "type-character": "#7FA8DC", "type-location": "#6FB79E",
@@ -171,23 +206,122 @@ DEFAULT_FONTS = {
 }
 
 
+# Families the browser already has, or that are generic. Asking Google for
+# these gets a 404 for the whole stylesheet, which is why a bad name used to
+# take the good fonts down with it.
+_LOCAL_FAMILIES = {
+    "serif", "sans-serif", "monospace", "cursive", "fantasy", "system-ui",
+    "ui-monospace", "ui-serif", "ui-sans-serif", "-apple-system",
+    "blinkmacsystemfont", "segoe ui", "helvetica", "helvetica neue", "arial",
+    "georgia", "times", "times new roman", "courier", "courier new",
+    "consolas", "menlo", "monaco", "cambria", "verdana", "tahoma", "inherit",
+}
+
+
+def google_families(theme: dict) -> list[str]:
+    """The FIRST family of each font stack, when it is one Google might have.
+
+    base.html used to hardcode a link for exactly three families, so a theme
+    naming any other Google font referenced it in CSS and never loaded it —
+    the browser fell through to the next entry in the stack and the choice
+    silently did nothing. "Not every Google font works automagically" was
+    precisely right: only the three that were hardcoded did.
+
+    Only the first family is requested, because the rest of a stack IS the
+    fallback and asking for a fallback defeats the point."""
+    out = []
+    fonts = {**DEFAULT_FONTS, **(theme.get("fonts") or {})}
+    for key in FONT_KEYS:
+        stack = str(fonts.get(key) or "")
+        first = stack.split(",")[0].strip().strip("'\"")
+        if not first or first.lower() in _LOCAL_FAMILIES:
+            continue
+        # A family name Google could have: letters, digits, spaces, hyphens.
+        if re.fullmatch(r"[A-Za-z0-9 \-]{2,40}", first) and first not in out:
+            out.append(first)
+    return out
+
+
 def _decls(mapping: dict) -> str:
     return " ".join(f"--{k}:{v};" for k, v in mapping.items())
+
+
+# --- what happens when a theme has never heard of a variable ------------
+#
+# THE STANDING RULE (Nate, 2026-08-28), so adding a colour later costs nothing:
+# **a known variable a theme does not define falls back to the generic button
+# colour, `var(--accent)`.** Add the var to VAR_GROUPS and BLANK, use it, and
+# every existing theme — bundled, user-made, or one exported months ago —
+# renders something sensible in that theme's own accent instead of nothing.
+# There is no migration step and no theme file to go and edit.
+#
+# `var(--accent)` rather than a copied literal, because CSS custom properties
+# resolve where they are USED, not where they are declared. A missing var
+# therefore tracks the accent of whichever mode is active, and a theme with a
+# dark block gets the right dark colour for free.
+#
+# THE ONE GUARD: the structural variables below ARE the page — its background,
+# its text, its rules and its scrims. Falling those back to the accent would
+# paint text on top of its own colour, which is worse than the unstyled page
+# this replaced. They fall back to BLANK's considered neutral instead, per
+# mode. Every bundled theme defines all of them, so this only fires for a
+# hand-written theme file.
+STRUCTURAL = {"paper", "surface", "ink", "ink-soft", "line", "code-bg",
+              "side-bg", "on-accent", "accent", "accent-ink",
+              "scrim-1", "scrim-2", "scrim-3", "backdrop"}
+
+
+def _fallbacks(named: dict, mode: str) -> dict:
+    """Declarations for every known var `named` does not carry."""
+    out = {}
+    for v in KNOWN_VARS:
+        if v in named:
+            continue
+        if v in STRUCTURAL:
+            out[v] = (BLANK[mode].get(v) or BLANK["vars"].get(v) or "#7D8A91")
+        else:
+            out[v] = "var(--accent)"
+    return out
 
 
 def css_block(theme: dict) -> str:
     """The <style id=theme> content: light vars on :root, dark vars under
     both the OS media query (unless the user forced light) and the forced-
-    dark attribute — the pattern that makes auto AND manual modes work."""
+    dark attribute — the pattern that makes auto AND manual modes work.
+
+    Fallbacks are emitted BEFORE the theme's own values inside the same block,
+    so a later declaration for the same property wins and a theme always
+    overrides its own defaults."""
     fonts = {**DEFAULT_FONTS, **theme.get("fonts", {})}
-    light = {**theme["vars"],
+    named = theme["vars"]
+    light = {**_fallbacks(named, "vars"), **named,
              **{f"font-{k}": v for k, v in fonts.items()}}
+    mode = clean_mode(theme.get("mode"), theme)
+    # DECLARING A THEME DARK MAKES IT DARK. Saying "dark only" and then
+    # rendering the light palette was the worst of both: the theme announced
+    # itself as dark, showed light colours, and the dark palette the author
+    # had actually written became unreachable — there was no mode in which
+    # anything used it. A single-look dark theme IS its dark palette, laid
+    # over the light one so anything the dark block does not name still has a
+    # value.
+    if mode == "dark":
+        light = {**light, **{k: v for k, v in (theme.get("dark") or {}).items() if v}}
     css = f":root {{ {_decls(light)} }}"
-    dark = theme.get("dark") or {}
+    # A theme that declares ONE look emits one palette, whatever else is in
+    # the file. A dark block left over from an earlier edit must not quietly
+    # reintroduce switching to a theme whose author has said it is permanent.
+    dark = (theme.get("dark") or {}) if mode == "both" else {}
     if dark:
+        # Only STRUCTURAL fallbacks need repeating here: an accent-derived one
+        # re-resolves against the dark accent by itself. A var missing from
+        # dark but present in light deliberately keeps its light value, which
+        # is how partial dark palettes have always worked.
+        missing = {k: v for k, v in _fallbacks(dark, "dark").items()
+                   if k in STRUCTURAL and k not in named}
+        decls = _decls({**missing, **dark})
         css += (f'\n@media (prefers-color-scheme: dark) '
-                f'{{ :root:not([data-theme="light"]) {{ {_decls(dark)} }} }}'
-                f'\n:root[data-theme="dark"] {{ {_decls(dark)} }}')
+                f'{{ :root:not([data-theme="light"]) {{ {decls} }} }}'
+                f'\n:root[data-theme="dark"] {{ {decls} }}')
     return css
 
 
@@ -215,8 +349,9 @@ def save_user_theme(theme_id: str, data: dict) -> Path:
     from . import ingest
     safe_id = ingest.safe_filename(theme_id, "custom").lower().replace(" ", "-")
     USER_DIR.mkdir(parents=True, exist_ok=True)
-    cleaned = {"name": str(data.get("name") or safe_id)[:60], "vars": {},
-               "dark": {}, "fonts": {}}
+    cleaned = {"name": str(data.get("name") or safe_id)[:60],
+               "mode": clean_mode(data.get("mode"), data),
+               "vars": {}, "dark": {}, "fonts": {}}
     for k, v in (data.get("vars") or {}).items():
         if k in KNOWN_VARS and (cv := _clean(v)):
             cleaned["vars"][k] = cv

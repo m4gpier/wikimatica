@@ -1,0 +1,10 @@
+{% extends "base.html" %}
+{% from "_notice.html" import notice %}
+{# The one page every refusal and dead end lands on (item 4b). It replaced
+   twenty-seven bare HTMLResponses, about a third of which offered no way out
+   at all — after a POST, the back button re-posts the action. #}
+{% block title %}{{ page_title }}{% endblock %}
+{% block content %}
+{{ notice(severity, text, remedy=remedy, actions=actions,
+          dismissible=false, block=true) }}
+{% endblock %}

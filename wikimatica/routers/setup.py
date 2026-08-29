@@ -192,13 +192,16 @@ def setup_backend(provider: str = Form(...), base_url: str = Form(""),
 
 
 @router.post("/setup/finish")
-def setup_finish(action: str = Form(...)):
+def setup_finish(request: Request, action: str = Form(...)):
     """Mark setup done and dispatch to the chosen ending."""
     with db_conn() as con:
         db.set_setting(con, "setup_done", "1")
     if action == "demo":
-        # Creates the demo world and lands on its scan preview.
+        # Creates the demo world and lands on its scan preview. Called as a
+        # plain function, not over HTTP, so the request has to be handed down:
+        # if the demo folder is missing it renders a notice page and needs the
+        # same page context every other route gets.
         from .library import create_demo_world
-        return create_demo_world()
+        return create_demo_world(request)
     msg = quote_plus("Setup finished — create your first world below.")
     return RedirectResponse(f"/?msg={msg}", status_code=303)

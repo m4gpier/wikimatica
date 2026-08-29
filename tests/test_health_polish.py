@@ -125,7 +125,7 @@ world_last = con.execute("SELECT c.id FROM chapters c JOIN works w ON c.work_id=
                          "JOIN stories s ON w.story_id=s.id WHERE s.world_id=1 "
                          "ORDER BY s.ord DESC, w.ord DESC, c.ordinal DESC "
                          "LIMIT 1").fetchone()["id"]
-assert s1_last != world_last          # the distinction the endpoint must honor
+assert s1_last != world_last          # the distinction the endpoint must honour
 con.execute("INSERT INTO threads (story_id, description, planted_chapter) "
             "VALUES (1, 'find the blade', ?)", (ch1,))
 con.commit()

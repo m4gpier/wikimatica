@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "_notice.html" import notice %}
 {% block title %}System settings · Wikimatica{% endblock %}
 {% block content %}
 <h1 style="margin-bottom:0.15rem">System settings</h1>
@@ -52,6 +53,98 @@
   <button>Save general settings</button>
 </div>
 </form>
+
+<div class="card" id="updates">
+  <div class="row" style="align-items:baseline">
+    <h2 style="margin:0">Updates</h2>
+    <span class="muted" style="margin-left:auto">you have
+      <strong>{{ version }}</strong></span>
+  </div>
+
+  {% if upd.error %}
+  <p class="muted" style="margin:0.4rem 0">Last check did not get through:
+    {{ upd.error }}</p>
+  {% elif upd.latest and newer %}
+    <p style="margin:0.4rem 0"><strong>Version {{ upd.latest }} is
+      available.</strong>
+      {%- if upd.priority == 'required' %} The project has marked it
+      important.{% endif %}
+      <a href="{{ upd.url }}" target="_blank" rel="noopener">Release notes</a></p>
+    {% if upd.notes %}
+    <pre class="muted" style="white-space:pre-wrap; font-size:0.86rem; margin:0.3rem 0; max-height:9rem; overflow:auto">{{ upd.notes }}</pre>
+    {% endif %}
+  {% elif upd.latest %}
+  <p class="muted" style="margin:0.4rem 0">You are on the latest version.</p>
+  {% else %}
+  <p class="muted" style="margin:0.4rem 0">No check has run yet.</p>
+  {% endif %}
+
+  {% if upd.checked_at %}
+  <p class="muted" style="font-size:0.85rem; margin:0.2rem 0">Last checked
+    {{ upd.checked_at|ts }}.</p>
+  {% endif %}
+
+  {% if update_refusal %}
+  {{ notice('info', 'This copy updates with git, not from a download.',
+     remedy=update_refusal, dismissible=false) }}
+  {% endif %}
+
+  {% if upd.tested %}
+    {% if upd.tested.ok %}
+    {{ notice('success',
+       'Version ' ~ upd.tested.version ~ ' passed its own tests here.',
+       remedy='Downloaded, signature verified, and its full test suite ran on '
+              'this machine in ' ~ upd.tested.seconds ~ ' seconds. Nothing has '
+              'been changed yet.' ~
+              (' This release changes its dependencies, and was tested after '
+               'they were installed.' if upd.tested.deps_changed else ''),
+       dismissible=false) }}
+    {% else %}
+    {{ notice('error',
+       'Version ' ~ upd.tested.version ~ ' did not pass its own tests here.',
+       remedy='It was not installed and nothing has changed. A release that '
+              'fails its own suite on this machine is one this machine should '
+              'not run.', dismissible=false) }}
+    {% endif %}
+  {% endif %}
+
+  <div class="row" style="gap:0.5rem; margin-top:0.6rem">
+    <form method="post" action="/updates/check"><button type="submit">Check
+      now</button></form>
+    {% if newer and not update_refusal %}
+    <form method="post" action="/updates/stage"
+          data-run-modal="Downloading and testing {{ upd.latest }}">
+      <button type="submit">Download and test</button></form>
+    {% endif %}
+  </div>
+
+  <form method="post" action="/updates/settings" style="margin-top:0.9rem">
+    <p style="margin:0.3rem 0"><label>
+      <input type="checkbox" name="update_check_enabled" value="1"
+             {% if check_enabled %}checked{% endif %}>
+      Ask GitHub once a day whether a newer version exists</label></p>
+    <p class="muted" style="font-size:0.85rem; margin:0.2rem 0 0.5rem">
+      Nothing else leaves this machine. The request carries no account, no
+      identifier and no information about your worlds &mdash; the version
+      comparison happens here.</p>
+    <p style="margin:0.3rem 0"><label>Tell me about
+      <select name="update_channel">
+        <option value="notable" {% if channel == 'notable' %}selected{% endif %}>
+          notable releases only</option>
+        <option value="all" {% if channel == 'all' %}selected{% endif %}>
+          every release</option>
+      </select></label></p>
+    <button style="margin-top:0.3rem">Save</button>
+  </form>
+</div>
+
+<div class="card">
+  <h2 style="margin-top:0">Cleanup</h2>
+  <p class="muted" style="margin-top:0.2rem">Logs, run history and caches build
+    up as Wikimatica works. Set how long they are kept, and clear the old ones
+    out — your writing is never touched.</p>
+  <a href="/housekeeping"><button type="button">Cleanup &amp; storage</button></a>
+</div>
 
 <h2 id="backends">LLM backends</h2>
 <p class="muted">One backend is <strong>active</strong> (it powers the meter and the
@@ -256,13 +349,30 @@ async function testSpeed(btn, pid) {
     btn.closest('form').querySelector('[name=prose_model]');
   btn.disabled = true;
   note.textContent = 'timing one short generation…';
+  // Up to three minutes of nothing otherwise. This is NOT a background run —
+  // it is a blocking request, so navigating away cancels it; the notice says
+  // as much rather than implying it will carry on without you.
+  const naming = (prose && prose.value) || pid;
+  const pending = wmNotify('info',
+    'Timing ' + naming + '. One short generation, up to a few minutes. '
+    + 'Stay on this page: leaving cancels it.', 0, { persist: false });
   try {
     const r = await fetch('/settings/test_speed', {
       method: 'POST', body: new URLSearchParams(
         { provider_id: pid, model: prose ? prose.value : '' }) });
     const data = await r.json();
+    pending.remove();
     note.textContent = data.detail || (data.ok ? data.tps + ' tok/s' : 'failed');
-  } catch (e) { note.textContent = 'failed: ' + e; }
+    // Timing a model is a REAL generation and can take three minutes, which
+    // is easily long enough to go and do something else. An inline note
+    // beside the button cannot survive that; the stack can.
+    wmNotify(data.sev || (data.ok ? 'success' : 'error'),
+             data.said || data.detail || 'The speed test did not finish.');
+  } catch (e) {
+    pending.remove();
+    note.textContent = '';
+    wmNotify('error', 'The speed test did not finish: ' + e);
+  }
   btn.disabled = false;
 }
 
@@ -328,12 +438,19 @@ async function startFromSettings(btn, kind) {
       method: 'POST', body: new URLSearchParams({ kind }) });
     const data = await r.json();
     if (data.ok) {
-      // Re-run detection so the form fills from the now-running server.
+      // Re-run detection so the form fills from the now-running server. The
+      // form filling itself is the only sign it worked, which is easy to
+      // miss on a long settings page, so say it as well.
       detectLocal(note.closest('form').querySelector('button'));
+      wmNotify('success', data.detail || 'The local LLM server is running.');
       return;
     }
     btn.textContent = data.detail || 'failed';
-  } catch (e) { btn.textContent = 'failed: ' + e; }
+    wmNotify('error', data.detail || 'The local LLM server did not start.');
+  } catch (e) {
+    btn.textContent = 'failed';
+    wmNotify('error', 'The local LLM server did not start: ' + e);
+  }
 }
 async function healthRefresh(live) {
   const busy = document.getElementById('health-busy');

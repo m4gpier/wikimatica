@@ -5,7 +5,7 @@ from pathlib import Path
 from fastapi import APIRouter, Form, Query, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 
-from .. import ai, budget, db, ingest, mentions, runner
+from .. import ai, budget, db, ingest, mentions, runner, web
 from ..web import db_conn, get_or_404, render
 
 router = APIRouter()
@@ -85,9 +85,8 @@ def scan_run(request: Request, world_id: int, model: str = Form(...),
     if not allowed:
         if wants_json:
             return JSONResponse({"error": reason}, status_code=409)
-        return HTMLResponse(f"<p>Run blocked: {html_mod.escape(reason)}</p>"
-                            f"<p><a href='/world/{world_id}/scan'>Back to preview</a></p>",
-                            status_code=409)
+        return web.over_cap(request, reason, f"/world/{world_id}/scan",
+                            "Back to preview")
     run_id = runner.start_run("scan", model, world_id, deltas, override)
     if wants_json:
         return JSONResponse({"run_id": run_id, "est_seconds": est})
@@ -186,9 +185,8 @@ def refine_run(request: Request, world_id: int, model: str = Form(...),
     if not allowed:
         if wants_json:
             return JSONResponse({"error": reason}, status_code=409)
-        return HTMLResponse(f"<p>Run blocked: {html_mod.escape(reason)}</p>"
-                            f"<p><a href='/world/{world_id}/refine'>Back</a></p>",
-                            status_code=409)
+        return web.over_cap(request, reason, f"/world/{world_id}/refine",
+                            "Back to Refine")
     run_id = runner.start_run("refine", model, world_id, items, override,
                               target_entities=names)
     if wants_json:
@@ -227,8 +225,9 @@ def entity_recheck(request: Request, world_id: int, entity_id: int,
     if error:
         if wants_json:
             return JSONResponse({"error": error}, status_code=409)
-        return HTMLResponse(f"<p>Run blocked: {html_mod.escape(error)}</p>",
-                            status_code=409)
+        return web.over_cap(request, error,
+                            f"/world/{world_id}/entity/{entity_id}",
+                            "Back to the entity")
     run_id = runner.start_run("refine", model, world_id, items, override,
                               target_entities=[e["name"]], sort_out=True)
     if wants_json:
@@ -263,8 +262,9 @@ def entity_refine(request: Request, world_id: int, entity_id: int,
     if error:
         if wants_json:
             return JSONResponse({"error": error}, status_code=409)
-        return HTMLResponse(f"<p>Run blocked: {html_mod.escape(error)}</p>",
-                            status_code=409)
+        return web.over_cap(request, error,
+                            f"/world/{world_id}/entity/{entity_id}",
+                            "Back to the entity")
     run_id = runner.start_run("refine", model, world_id, items, override,
                               target_entities=[e["name"]])
     if wants_json:

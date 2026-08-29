@@ -30,3 +30,6 @@ tools/
 # would sit. If a CLAUDE.md is ever meant to ship, `git add -f` it deliberately.
 CLAUDE.md
 .mcp.json
+
+# Built release assets (zip + signature), rebuilt from a tag on demand.
+dist/

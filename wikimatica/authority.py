@@ -1,7 +1,7 @@
 """Authority states: who owns each piece of wiki information.
 
   ai        — LLM-authored. Later scans and generations may update, dedupe,
-              or supersede it freely (the original behavior).
+              or supersede it freely (the original behaviour).
   semi      — Guarded. The LLM never modifies it directly; a change it wants
               becomes a pending proposal in the Queue.
   authorial — Locked ground truth. The LLM neither modifies nor proposes;

@@ -1,0 +1,112 @@
+{% extends "base.html" %}
+{% from "_notice.html" import notice %}
+{% block title %}Restore · {{ world.name }}{% endblock %}
+
+{# His rule: a restore names precisely what it will replace BEFORE it does
+   it. So choosing a snapshot re-renders this page as the plan, and the button
+   that actually does it only exists once there is a plan on screen. #}
+
+{% block content %}
+<p style="margin:0"><a href="/world/{{ world.id }}/admin">&larr; World settings</a></p>
+<h1 style="margin-bottom:0.15rem">Restore {{ world.name }}</h1>
+<p class="muted" style="margin:0.2rem 0 1rem">Wikimatica keeps a copy of its
+  database every time it starts, and before anything destructive. If a scan or
+  a cleanup has damaged this world's record, you can put it back.</p>
+
+{{ notice('info',
+   'Only this world is touched, and only the wiki side of it.',
+   remedy='Your manuscripts, chapters and stories are never restored — they '
+          'are your files, and rolling them back would put the wiki out of '
+          'step with your writing. Other worlds are not affected at all.',
+   dismissible=false) }}
+
+{% if not snapshots %}
+<div class="card"><p class="muted" style="margin:0">There are no snapshots yet.
+  One is taken every time Wikimatica starts.</p></div>
+{% else %}
+
+<div class="card">
+  <h2 style="margin-top:0">Pick a snapshot</h2>
+  <table>
+    <tr><th>Taken</th><th>What it holds</th><th>Last run before it</th><th></th></tr>
+    {% for s in snapshots %}
+    <tr {% if chosen and chosen.name == s.name %}style="background:var(--side-bg)"{% endif %}>
+      <td class="mono" style="white-space:nowrap">{{ s.when | ts }}
+        {% if s.label %}<br><span class="pill">{{ s.label }}</span>{% endif %}</td>
+      <td>
+        {% if not s.readable %}
+        <span style="color:var(--danger)">unreadable</span>
+        {% else %}
+        {% set mine = s.worlds | selectattr('id', 'equalto', world.id) | list %}
+        {% if mine %}<span class="mono">{{ mine[0].entities }} entities ·
+          {{ mine[0].facts }} facts</span>
+        {% else %}<span class="muted">this world is not in it</span>{% endif %}
+        {% endif %}
+      </td>
+      <td class="muted">
+        {% if s.last_run %}{{ s.last_run.kind }}
+          {{ s.last_run.status }}{% if s.last_run.world %} ·
+          {{ s.last_run.world }}{% endif %}
+        {% else %}&mdash;{% endif %}
+      </td>
+      <td>
+        {% if s.readable %}
+        <a href="/world/{{ world.id }}/restore?snapshot={{ s.name }}">
+          <button type="button" class="quiet">Look at this one</button></a>
+        {% endif %}
+      </td>
+    </tr>
+    {% endfor %}
+  </table>
+</div>
+{% endif %}
+
+{% if plan %}
+<div class="card" style="border-color:var(--warn)">
+  <h2 style="margin-top:0">What restoring {{ chosen.when | ts }} would do</h2>
+
+  {% for b in plan.blockers %}
+  {{ notice('blocked', b, dismissible=false) }}
+  {% endfor %}
+
+  {% if not plan.blockers %}
+  <table>
+    <tr><th></th><th>Now</th><th>After</th><th></th></tr>
+    {% for r in plan.rows %}
+    {% if r.now or r.then %}
+    <tr>
+      <td>{{ r.table.replace('_', ' ') }}</td>
+      <td class="mono">{{ r.now }}</td>
+      <td class="mono">{{ r.then }}</td>
+      <td class="muted">
+        {% if r.then > r.now %}+{{ r.then - r.now }} come back
+        {% elif r.then < r.now %}{{ r.now - r.then }} go away
+        {% else %}unchanged{% endif %}
+      </td>
+    </tr>
+    {% endif %}
+    {% endfor %}
+  </table>
+
+  {% if plan.orphan_facts %}
+  {{ notice('warning',
+     plan.orphan_facts ~ ' fact(s) were stamped to chapters that have been '
+     're-scanned since.',
+     remedy='They come back without a chapter stamp rather than not at all. '
+            'You can restamp them, and a fact with no chapter is hidden in '
+            'spoiler-safe mode until you do.', dismissible=false) }}
+  {% endif %}
+
+  <p class="muted" style="margin-top:0.7rem">A fresh snapshot is taken first,
+    so this is itself undoable.</p>
+  <form method="post" action="/world/{{ world.id }}/restore" class="row"
+        onsubmit="return confirm('Restore {{ world.name }} from this snapshot?\n\nThis world\'s current wiki data is replaced. A snapshot is taken first, so you can come back.')">
+    <input type="hidden" name="snapshot" value="{{ chosen.name }}">
+    <button class="danger">Restore this world</button>
+    <a href="/world/{{ world.id }}/restore" class="muted"
+       style="align-self:center">cancel</a>
+  </form>
+  {% endif %}
+</div>
+{% endif %}
+{% endblock %}

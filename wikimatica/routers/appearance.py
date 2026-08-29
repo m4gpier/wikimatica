@@ -5,7 +5,7 @@ from urllib.parse import quote_plus
 from fastapi import APIRouter, File, Form, Request, UploadFile
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
-from .. import db, themes
+from .. import db, notify, themes, web
 from ..web import db_conn, render
 
 router = APIRouter()
@@ -61,12 +61,42 @@ def activate(theme: str = Form(...)):
 
 @router.post("/appearance/mode")
 def set_mode(request: Request, mode: str = Form(...), back: str = Form("/appearance")):
-    """auto follows the OS; light/dark force it — same cookie mechanism as
-    reader mode."""
-    resp = RedirectResponse(back if back.startswith("/") else "/appearance",
-                            status_code=303)
-    resp.set_cookie("theme_mode", mode if mode in ("light", "dark") else "auto",
-                    max_age=365 * 86400)
+    """The app's own preference for light and dark — kept whatever theme is on.
+
+    AN EXPLICIT CHOICE MOVES THEME WHEN IT HAS TO (his call, 2026-08-29).
+    Asking for light while a dark-only theme is active is a request the theme
+    cannot answer, and leaving it on that theme meant the button appeared to
+    do nothing. So the app moves to its own default theme, which can. That is
+    a real answer to what was asked rather than a silent refusal.
+
+    FOLLOWING THE SYSTEM NEVER MOVES THEME. It is not a request for a
+    particular look — it is a standing instruction to track the machine — and
+    a locked theme simply keeps its one look under it. Swapping someone's
+    theme out from under them for that would be an overreach.
+    """
+    mode = mode if mode in ("light", "dark", "auto") else "light"
+    moved = None
+    if mode in ("light", "dark"):
+        with db_conn() as con:
+            active = themes.active_theme(con)
+            decl = themes.clean_mode(active.get("mode"), active)
+            # Only a theme locked to the OPPOSITE look is a conflict. A
+            # dark-only theme and a dark preference agree.
+            if decl != "both" and decl != mode:
+                fallback = themes.get_theme(themes.DEFAULT_THEME_ID)
+                if fallback and fallback["id"] != active["id"]:
+                    db.set_setting(con, "theme", fallback["id"])
+                    moved = (active["name"], fallback["name"], decl)
+
+    target = back if back.startswith("/") else "/appearance"
+    if moved:
+        was, now, decl = moved
+        target = notify.flash_url(
+            target,
+            f"“{was}” is {decl} only, so Wikimatica switched to “{now}” to "
+            f"show you {mode}.", "info")
+    resp = RedirectResponse(target, status_code=303)
+    resp.set_cookie("theme_mode", mode, max_age=365 * 86400)
     return resp
 
 
@@ -75,6 +105,9 @@ async def save(request: Request):
     form = await request.form()
     theme_id = str(form.get("theme_id") or "").strip() or "custom"
     data: dict = {"name": str(form.get("name") or theme_id),
+                  # What the theme IS, declared by whoever made it rather than
+                  # inferred from whether a dark palette happens to be present.
+                  "mode": themes.clean_mode(form.get("mode")),
                   "vars": {}, "dark": {}, "fonts": {}}
     for key, value in form.multi_items():
         v = str(value).strip()
@@ -112,6 +145,7 @@ def duplicate(source: str = Form(...)):
         return RedirectResponse("/appearance", status_code=303)
     new_id = f"{t['id']}-custom"
     themes.save_user_theme(new_id, {"name": f"{t['name']} (custom)",
+                                    "mode": t.get("mode", "light"),
                                     "vars": t["vars"], "dark": t["dark"],
                                     "fonts": t["fonts"]})
     return RedirectResponse(f"/appearance?edit={new_id}", status_code=303)
@@ -131,31 +165,48 @@ def darken(theme_id: str = Form(...)):
 
 
 @router.get("/appearance/export/{theme_id}")
-def export_theme(theme_id: str):
+def export_theme(request: Request, theme_id: str):
     t = themes.get_theme(theme_id)
     if not t:
-        return HTMLResponse("<p>No such theme.</p>", status_code=404)
-    body = {"name": t["name"], "vars": t["vars"]}
+        return web.notice(
+            request, "error", "There is no theme with that name.",
+            remedy="It may have been deleted or renamed since this page "
+                   "was loaded.",
+            actions=[{"href": "/appearance", "label": "Back to Appearance"}],
+            status_code=404)
+    body = {"name": t["name"], "mode": t.get("mode", "light"),
+            "vars": t["vars"]}
     if t["dark"]:
         body["dark"] = t["dark"]
     if t["fonts"]:
         body["fonts"] = t["fonts"]
+    # NAMED BY THE THEME, not by its id. The id is a slug the app made up —
+    # every theme started from the + button exports as "new-theme.json"
+    # regardless of what the author called it, so a folder of exports is a
+    # row of identical filenames. The name is the thing they chose.
+    from ..ingest import safe_filename
+
+    stem = safe_filename(t["name"], t["id"])
     return Response(
         json.dumps(body, indent=1), media_type="application/json",
         headers={"Content-Disposition":
-                 f'attachment; filename="{t["id"]}.wikimatica-theme.json"'})
+                 f'attachment; filename="{stem}.wikimatica-theme.json"'})
 
 
 @router.post("/appearance/import")
-async def import_theme(file: UploadFile = File(...)):
+async def import_theme(request: Request, file: UploadFile = File(...)):
     raw = await file.read()
     try:
         data = json.loads(raw.decode("utf-8-sig"))
         assert isinstance(data, dict) and isinstance(data.get("vars"), dict)
     except (ValueError, AssertionError, UnicodeDecodeError):
-        return HTMLResponse("<p>Not a valid theme file (expected JSON with a "
-                            "\"vars\" object). <a href='/appearance'>Back</a></p>",
-                            status_code=400)
+        return web.notice(
+            request, "blocked", "That file is not a Wikimatica theme.",
+            remedy='A theme is a .json file with a "vars" object inside it. '
+                   "Export one from Appearance to see the shape a valid file "
+                   "has.",
+            actions=[{"href": "/appearance", "label": "Back to Appearance"}],
+            status_code=400)
     stem = (file.filename or "imported").split(".")[0]
     path = themes.save_user_theme(str(data.get("name") or stem), data)
     msg = quote_plus(f"Imported as {path.stem}.")

@@ -9,7 +9,8 @@ from urllib.parse import quote, quote_plus
 from fastapi import APIRouter, Form, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 
-from .. import ai, asof, budget, db, ingest, mentions, pages, reader, web
+from .. import (ai, asof, budget, db, diagnostics, housekeeping, ingest,
+                mentions, pages, reader, snapshots, updater, web)
 from .. import search as search_mod
 from ..web import db_conn, get_or_404, jinja_env, portrait_file, render
 
@@ -213,7 +214,10 @@ EVENT_CATEGORIES = [
         "die died death dead destroys destroyed wounded executes executed "
         "beheaded slaughter massacre raid duel".split())),
     ("travel", "Travel & arrival", frozenset(
-        "arrive arrives arrived travels traveled leave leaves departs departed "
+        # travelled as well as traveled: matched against the manuscript,
+        # so an unlisted spelling is an event the timeline never sees.
+        "arrive arrives arrived travels traveled travelled leave leaves "
+        "departs departed "
         "escape escapes escaped return returns returned journey flees fled "
         "sails rides marches relocate relocates crash crashes lands".split())),
     ("politics", "Politics & power", frozenset(
@@ -784,13 +788,14 @@ def reader_view(request: Request, world_id: int):
 
 
 @router.post("/world/{world_id}/reader/{story_id}")
-def reader_generate(world_id: int, story_id: int, model: str = Form(""),
-                    override: bool = Form(False)):
+def reader_generate(request: Request, world_id: int, story_id: int,
+                    model: str = Form(""), override: bool = Form(False)):
     with db_conn() as con:
         model = model or ai.prose_model(con)
         allowed, reason = budget.check(con, 8000, model, override)
         if not allowed:
-            return HTMLResponse(f"<p>Blocked: {html_mod.escape(reason)}</p>", status_code=409)
+            return web.over_cap(request, reason, f"/world/{world_id}/reader",
+                                "Back to Reader")
         reader.generate(con, story_id, model, override)
     return RedirectResponse(f"/world/{world_id}/reader", status_code=303)
 
@@ -911,9 +916,17 @@ def chapter_view(request: Request, world_id: int, chapter_id: int):
             "SELECT * FROM worlds WHERE id=?", (world_id,)).fetchone(), "world")
         asof_state = asof.get(request, con, world_id)
         if asof_state and chapter_id not in asof_state["allowed"]:
-            return HTMLResponse(
-                f"<p>This chapter is past your as-of point ({asof_state['label']}). "
-                f"<a href='/world/{world_id}/chapters'>Back</a></p>", status_code=403)
+            return web.notice(
+                request, "blocked",
+                "That chapter is past the point you are reading as of "
+                f"({asof_state['label']}).",
+                remedy="Spoiler-safe mode is hiding it on purpose. Move the "
+                       "as-of point forward, or turn it off, to read further.",
+                actions=[{"href": f"/world/{world_id}/chapters",
+                          "label": "Back to Chapters"},
+                         {"href": f"/world/{world_id}/wiki",
+                          "label": "Change the as-of point"}],
+                status_code=403)
         ch = get_or_404(con.execute(
             "SELECT c.*, w.title work_title, s.name story_name, s.id story_id "
             "FROM chapters c "
@@ -1117,9 +1130,15 @@ def settings_view(request: Request):
         except ValueError:
             task_providers = {}
         checks = health.run_checks(con, active)
+        upd = updater.cached_state(con)
+        channel = db.get_setting(con, "update_channel")
+        check_enabled = db.get_setting(con, "update_check_enabled") == "1"
     return render(request, "settings.html", settings=settings, providers=providers,
                   active_provider=active, task_providers=task_providers,
-                  health=checks, provider_labels={p: c.label for p, c in ai.PROVIDERS.items()})
+                  health=checks, provider_labels={p: c.label for p, c in ai.PROVIDERS.items()},
+                  upd=upd, channel=channel, check_enabled=check_enabled,
+                  version=updater.__version__, update_refusal=updater.refusal(),
+                  newer=updater.newer(upd.get("latest") or ""))
 
 
 @router.post("/settings")
@@ -1175,7 +1194,11 @@ async def settings_provider_save(request: Request, provider_id: str):
     """Assemble one provider's JSON blob from structured form fields — no
     raw blob editing, so one typo can't brick the backend."""
     if provider_id not in ai.PROVIDERS:
-        return HTMLResponse("<p>Unknown provider.</p>", status_code=404)
+        return web.notice(
+            request, "error", "There is no LLM backend by that name.",
+            remedy="Pick one from the list in Settings.",
+            actions=[{"href": "/settings", "label": "Back to Settings"}],
+            status_code=404)
     form = await request.form()
     with db_conn() as con:
         cfg = ai.provider_config(con, provider_id)
@@ -1266,25 +1289,277 @@ async def settings_provider_save(request: Request, provider_id: str):
     return RedirectResponse(f"/settings?msg={msg}#backends", status_code=303)
 
 
+@router.post("/updates/check")
+def updates_check(request: Request):
+    """Ask GitHub now, rather than waiting for the daily check."""
+    with db_conn() as con:
+        state = updater.check_and_cache(con, force=True)
+    if state.get("error"):
+        return web.flash("/settings#updates", state["error"], "warning")
+    latest = state.get("latest") or ""
+    if not updater.newer(latest):
+        return web.flash("/settings#updates",
+                         f"You are on the latest version ({latest}).", "success")
+    return web.flash("/settings#updates",
+                     f"Version {latest} is available.", "info")
+
+
+@router.post("/updates/settings")
+async def updates_settings(request: Request):
+    form = await request.form()
+    with db_conn() as con:
+        db.set_setting(con, "update_check_enabled",
+                       "1" if form.get("update_check_enabled") else "0")
+        channel = str(form.get("update_channel") or "notable")
+        db.set_setting(con, "update_channel",
+                       channel if channel in updater.CHANNELS else "notable")
+        con.commit()
+    return web.flash("/settings#updates", "Update settings saved.", "success")
+
+
+@router.post("/updates/dismiss")
+def updates_dismiss(request: Request):
+    """Stop the banner for THIS version only. A later one says its piece.
+
+    Normally reached by a background fetch that has already removed the
+    banner from the page, so the redirect below is only for the no-JS path.
+    """
+    with db_conn() as con:
+        state = updater.cached_state(con)
+        state["dismissed"] = state.get("latest", "")
+        updater.save_state(con, state)
+        con.commit()
+    return web.flash("/", "Update notice hidden until the next version.",
+                     "info")
+
+
+@router.post("/updates/stage")
+def updates_stage(request: Request):
+    """Download, verify the signature, and run the new version's own suite.
+
+    Never modifies the install. At the end of this a writer can answer "would
+    the new version work on my machine?" without having risked anything.
+    """
+    with db_conn() as con:
+        state = updater.cached_state(con)
+    why = updater.refusal()
+    if why:
+        return web.flash("/settings#updates", why, "blocked")
+    if not updater.newer(state.get("latest") or ""):
+        return web.flash("/settings#updates",
+                         "There is nothing newer to install.", "info")
+    try:
+        staged = updater.stage(state)
+    except updater.UpdateError as e:
+        return web.flash("/settings#updates", str(e), "error")
+    result = updater.prove(staged)
+    with db_conn() as con:
+        state = updater.cached_state(con)
+        state["tested"] = {
+            "version": state.get("latest"), "ok": result["ok"],
+            "seconds": result["seconds"], "at": time.time(),
+            "output": result["output"][-4000:],
+            "deps_changed": updater.deps_changed(staged),
+        }
+        updater.save_state(con, state)
+        con.commit()
+    if not result["ok"]:
+        return web.flash(
+            "/settings#updates",
+            f"Version {state.get('latest')} did not pass its own tests on "
+            "this machine, so it was not installed. Nothing has changed.",
+            "error")
+    return web.flash(
+        "/settings#updates",
+        f"Version {state.get('latest')} downloaded, signature verified, and "
+        f"its tests passed in {result['seconds']}s. It is ready to apply.",
+        "success")
+
+
+@router.get("/housekeeping", response_class=HTMLResponse)
+def housekeeping_view(request: Request):
+    """What a cleanup would clear, and the policy that decides it.
+
+    Counted rather than promised: "prevent databases from bloating" is only
+    trustworthy if the author can see what it means before pressing it."""
+    with db_conn() as con:
+        survey = housekeeping.survey(con)
+    return render(request, "housekeeping.html", survey=survey,
+                  snaps=snapshots.listing())
+
+
+@router.post("/housekeeping/policy")
+async def housekeeping_policy(request: Request):
+    form = await request.form()
+    with db_conn() as con:
+        for key, default in housekeeping.POLICY.items():
+            if key not in form:
+                continue
+            raw = str(form.get(key) or "").strip()
+            # A blank or nonsense box falls back to the default rather than
+            # writing a value that would later be read as one.
+            try:
+                value = max(0, min(3650, int(raw)))
+            except ValueError:
+                value = default
+            db.set_setting(con, key, str(value))
+        con.commit()
+    return web.flash("/housekeeping", "Cleanup schedule saved.", "success")
+
+
+@router.post("/housekeeping/snapshots/delete")
+async def housekeeping_snapshots_delete(request: Request):
+    """Cull snapshots: the selected ones, or all of them.
+
+    Nate, 2026-08-29: "a force clean option, that just culls all snapshots, or
+    specific snapshots." Kept apart from the routine cleanup because it is the
+    opposite of one — everything else here removes things the app can rebuild,
+    and this removes the only copies of things it cannot.
+
+    No safety snapshot is taken. Taking a backup to protect an operation whose
+    purpose is deleting backups would either be deleted by it or defeat it.
+    """
+    form = await request.form()
+    rows = snapshots.listing()
+    if str(form.get("scope") or "") == "all":
+        names = [r["name"] for r in rows]
+    else:
+        # getlist, so a single tickbox and twelve behave identically.
+        names = [n for n in form.getlist("name") if n]
+
+    if not names:
+        return web.flash("/housekeeping",
+                         "No snapshots were selected, so nothing was removed.",
+                         "info")
+
+    result = snapshots.delete(names)
+    n = len(result["deleted"])
+    if not n:
+        return web.flash("/housekeeping",
+                         "Those snapshots are already gone.", "info")
+
+    left = len(snapshots.listing())
+    said = f"Deleted {n} snapshot{'' if n == 1 else 's'}"
+    if result["freed_mb"]:
+        said += f", freeing {result['freed_mb']} MB"
+    said += "."
+    # The count that is left is the part worth saying out loud: it is the
+    # difference between tidying up and having no way back.
+    if not left:
+        return web.flash("/housekeeping", said + " There are now no snapshots "
+                         "at all — the next cleanup or restore will make a "
+                         "fresh one.", "warning")
+    return web.flash("/housekeeping",
+                     said + f" {left} remain.", "success")
+
+
+@router.post("/housekeeping/run")
+def housekeeping_run():
+    with db_conn() as con:
+        result = housekeeping.prune(con)
+    n = sum(result["removed"].values())
+    if not n:
+        return web.flash("/housekeeping",
+                         "Nothing needed clearing.", "info")
+    shrank = round(result["before_mb"] - result["after_mb"], 1)
+    said = f"Cleared {n} old log and cache entries."
+    if shrank > 0:
+        said += f" The database went from {result['before_mb']} to " \
+                f"{result['after_mb']} MB."
+    if result.get("safety"):
+        said += f" A snapshot was taken first: {result['safety']}."
+    return web.flash("/housekeeping", said, "success")
+
+
+@router.get("/diagnostics", response_class=HTMLResponse)
+def diagnostics_view(request: Request, level: str = ""):
+    """The bundle, shown before it is saved (item 5b).
+
+    His rule: show the author exactly what is in the file. So this page IS
+    the file, rendered — with the ids resolved back to names LOCALLY, which
+    the downloaded copy does not carry. What is on screen is therefore
+    slightly MORE than what leaves the machine, never less."""
+    level = diagnostics.clean_level(level)
+    with db_conn() as con:
+        data = diagnostics.bundle(con, level)
+        events = diagnostics.resolve(con, data)
+        # The leak check is meaningless against the tier that ASKED for names.
+        leaks = [] if level == "names" else diagnostics.leak_check(data, con)
+    return render(request, "diagnostics.html", data=data, events=events,
+                  leaks=leaks, level=level, levels=diagnostics.LEVELS,
+                  level_labels=diagnostics.LEVEL_LABELS,
+                  level_help=diagnostics.LEVEL_HELP,
+                  raw=json.dumps(data, indent=2, default=str))
+
+
+@router.get("/diagnostics.json")
+def diagnostics_download(level: str = ""):
+    """The file itself, at the chosen tier. Never keys, never prose."""
+    level = diagnostics.clean_level(level)
+    with db_conn() as con:
+        data = diagnostics.bundle(con, level)
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    # The tier is in the filename: three files that look identical and differ
+    # only in whether they name the author's characters is exactly the mix-up
+    # this feature exists to prevent.
+    tag = {"ids": "", "sweep": "-swept", "names": "-WITH-NAMES"}[level]
+    return JSONResponse(
+        data, headers={"Content-Disposition": 'attachment; filename='
+                       f'"wikimatica-diagnostics-{stamp}{tag}.json"'})
+
+
 @router.post("/settings/test_speed")
 def settings_test_speed(provider_id: str = Form(...), model: str = Form("")):
     """One short timed generation against a provider's model; the measured
     tokens/sec is stored per selector and drives generation-time ETAs."""
     if provider_id not in ai.PROVIDERS:
-        return JSONResponse({"ok": False, "detail": "unknown provider"})
+        return JSONResponse({"ok": False, "sev": "error",
+                             "detail": "That LLM backend does not exist."})
     with db_conn() as con:
+        # REFUSED WHILE ANYTHING IS RUNNING, and the reason is the stored
+        # number rather than the inconvenience: timing a model while a refine
+        # is hammering the same backend measures the CONTENTION, not the
+        # model, and the result goes into `model_speeds` and drives every run
+        # ETA afterwards. A wrong figure is worse than no figure, because
+        # nothing downstream says where it came from.
+        #
+        # INTERIM, at his request 2026-08-29, and it is not what he actually
+        # wants: he wants the test QUEUED behind the run (item 25). Refusing
+        # is the five-line version that stops the bad number being recorded
+        # until the queue exists. Delete this when 25 lands.
+        busy = con.execute(
+            "SELECT r.kind, w.name AS world FROM runs r "
+            "LEFT JOIN worlds w ON w.id = r.world_id "
+            "WHERE r.status = 'running' ORDER BY r.created_at LIMIT 1"
+        ).fetchone()
+        if busy:
+            where = f" in {busy['world']}" if busy["world"] else ""
+            return JSONResponse({
+                "ok": False, "sev": "blocked",
+                "detail": f"A {busy['kind']} run is going{where}. Timing a "
+                          "model while it is busy would measure the traffic "
+                          "jam rather than the model, and that number is "
+                          "kept and used for every time estimate afterwards. "
+                          "Wait for the run to finish, or stop it, then try "
+                          "again."})
         cfg = ai.provider_config(con, provider_id)
         bare = model.strip() or cfg.get("prose_model") or \
             next(iter(cfg.get("models") or []), "")
         if not bare:
-            return JSONResponse({"ok": False, "detail": "no model configured"})
+            return JSONResponse(
+                {"ok": False, "sev": "blocked",
+                 "detail": "There is no model to time. Set a prose model "
+                           "for this backend first."})
         selector = ai.selector(provider_id, bare)
         prompt = ("Write a plain, factual paragraph of about 150 words "
                   "describing how rivers shape valleys. No preamble.")
         raw = budget.with_output(budget.estimate_tokens(prompt) + 400)
         allowed, reason = budget.check(con, raw, selector, False)
         if not allowed:
-            return JSONResponse({"ok": False, "detail": f"blocked: {reason}"})
+            return JSONResponse(
+                {"ok": False, "sev": "blocked",
+                 "detail": f"The speed test would go over your token "
+                           f"budget: {reason}"})
         # A cold local model would charge its whole load time to the
         # measurement and leave every ETA in the app pessimistic, so load it
         # first and time the generation only. Same user-initiated load the
@@ -1294,13 +1569,17 @@ def settings_test_speed(provider_id: str = Form(...), model: str = Form("")):
             from .. import health
             warm = health.warm_model(cfg["base_url"].strip(), bare)
             if not warm["ok"]:
-                return JSONResponse({"ok": False, "detail":
-                                     f"could not load {bare}: {warm['detail']}"[:300]})
+                return JSONResponse(
+                    {"ok": False, "sev": "error",
+                     "detail": f"Could not load {bare}: "
+                               f"{warm['detail']}"[:300]})
         start = time.time()
         try:
             result = ai.call(prompt, selector, timeout=180, task="speed-test")
         except ai.ClaudeError as e:
-            return JSONResponse({"ok": False, "detail": str(e)[:300]})
+            return JSONResponse({"ok": False, "sev": "error",
+                                 "detail": f"{bare} did not answer: "
+                                           f"{e}"[:300]})
         duration = max(0.1, time.time() - start)
         budget.record(con, None, "speed-test", selector, None,
                       result["input_tokens"], result["output_tokens"], False)
@@ -1315,10 +1594,13 @@ def settings_test_speed(provider_id: str = Form(...), model: str = Form("")):
         note += f", warmed up in {warm['seconds']}s"
     # The backend's per-article figure is rendered server-side, so hand the
     # fresh one back: a speed test must not leave a stale number on screen.
-    return JSONResponse({"ok": True, "tps": tps,
+    return JSONResponse({"ok": True, "tps": tps, "sev": "success",
+                         "model": bare,
                          "article_display": article,
                          "is_prose": bare == (cfg.get("prose_model") or ""),
-                         "detail": f"{note} → {article}/article"})
+                         "detail": f"{note} → {article}/article",
+                         "said": f"{bare}: {tps} tokens/sec, about "
+                                 f"{article} per article."})
 
 
 @router.get("/settings/health.json")
@@ -1349,7 +1631,7 @@ _OTHER_APP_HREF = re.compile(r'href="/world/[^"]*"')
 @router.post("/world/{world_id}/export_obsidian")
 def export_obsidian(request: Request, world_id: int):
     """Markdown export: the wiki as an Obsidian vault — a folder of .md notes
-    with [[wikilinks]], YAML frontmatter, and per-category folders. Honors the
+    with [[wikilinks]], YAML frontmatter, and per-category folders. Honours the
     as-of cookie like the static export."""
     from .. import obsidian
     with db_conn() as con:
@@ -1397,7 +1679,7 @@ def export_obsidian(request: Request, world_id: int):
 
 @router.post("/world/{world_id}/export")
 def export_world(request: Request, world_id: int):
-    """Static wiki export, styled like the live pages. Honors the as-of cookie:
+    """Static wiki export, styled like the live pages. Honours the as-of cookie:
     with a cap set, the export is a spoiler-safe wiki up to that chapter."""
     with db_conn() as con:
         world = get_or_404(con.execute(

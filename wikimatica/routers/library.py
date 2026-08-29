@@ -11,7 +11,7 @@ from fastapi.responses import (HTMLResponse, JSONResponse,
                                RedirectResponse)
 
 from .. import (ai, authority, budget, extraction, flagcheck, ingest, mentions,
-                pages, terminology)
+                pages, snapshots, terminology, updater, web)
 from ..web import (MANUSCRIPTS_DIR, ROOT, db_conn, drift_spellings, get_or_404,
                    portrait_file, render, world_folder)
 
@@ -87,7 +87,12 @@ def library(request: Request, rescanned: int = 0):
         state = health.backend_state(con)
         local_start = state["start"] if state["kind"] == "server_down" else None
         demo_dismissed = db_mod.get_setting(con, "demo_dismissed") == "1"
+        upd = updater.cached_state(con)
+        show_update = updater.should_banner(
+            upd, db_mod.get_setting(con, "update_channel"))
     return render(request, "library.html", library=worlds, discovered=discovered,
+                  upd=upd, show_update=show_update,
+                  version=updater.__version__,
                   rescanned=rescanned, manuscripts_dir=str(MANUSCRIPTS_DIR),
                   local_start=local_start,
                   has_demo=any(w["name"] == DEMO_WORLD_NAME for w in worlds),
@@ -235,13 +240,18 @@ def _work_filename(con, dest: Path, stem: str, ext: str) -> str:
 
 
 @router.post("/world/{world_id}/upload")
-async def upload_work(world_id: int, file: UploadFile = File(...),
+async def upload_work(request: Request, world_id: int,
+                      file: UploadFile = File(...),
                       story_id: str = Form(""), new_story: str = Form("")):
     suffix = Path(file.filename or "").suffix.lower()
     if suffix not in ingest.MANUSCRIPT_EXTS:
-        return HTMLResponse(
-            f"<p>Unsupported file type. Supported: {', '.join(ingest.MANUSCRIPT_EXTS)}. "
-            f"<a href='/'>Back</a></p>", status_code=400)
+        return web.notice(
+            request, "blocked", "Wikimatica cannot read that kind of file.",
+            remedy="Manuscripts must be "
+                   f"{', '.join(ingest.MANUSCRIPT_EXTS)}. Most writing "
+                   "software can export one of those.",
+            actions=[{"href": f"/world/{world_id}", "label": "Back to the world"}],
+            status_code=400)
     with db_conn() as con:
         world = get_or_404(con.execute(
             "SELECT * FROM worlds WHERE id=?", (world_id,)).fetchone(), "world")
@@ -255,8 +265,15 @@ async def upload_work(world_id: int, file: UploadFile = File(...),
                 if written > UPLOAD_MAX_BYTES:
                     out.close()
                     dest.unlink(missing_ok=True)
-                    return HTMLResponse("<p>File too large (40 MB cap). "
-                                        "<a href='/'>Back</a></p>", status_code=413)
+                    return web.notice(
+                        request, "blocked",
+                        "That file is over the 40 MB limit.",
+                        remedy="A manuscript that large is usually a document "
+                               "with images embedded in it. Split it by story "
+                               "or export the text without the pictures.",
+                        actions=[{"href": f"/world/{world_id}",
+                                  "label": "Back to the world"}],
+                        status_code=413)
                 out.write(chunk)
         ingest.discover_world(con, world_id, world_folder(con, world))
     msg = quote(f"{dest.name} added to {story_label}. Preview what a scan would read below.")
@@ -282,7 +299,7 @@ def paste_work(world_id: int, title: str = Form(...), text: str = Form(...),
 
 
 @router.post("/demo")
-def create_demo_world():
+def create_demo_world(request: Request):
     """Copy the bundled public-domain demo manuscript into manuscripts/ and
     register it, so the first scan has something real to read."""
     with db_conn() as con:
@@ -291,8 +308,14 @@ def create_demo_world():
         if row:
             return RedirectResponse(f"/world/{row['id']}/scan", status_code=303)
         if not DEMO_DIR.is_dir() or not any(DEMO_DIR.glob("*.md")):
-            return HTMLResponse("<p>The demo/ folder is missing from this install. "
-                                "<a href='/'>Back</a></p>", status_code=404)
+            return web.notice(
+                request, "error",
+                "The demo world is missing from this copy of Wikimatica.",
+                remedy="The `demo/` folder ships with the download and holds "
+                       "Alice in Wonderland. Re-downloading restores it. You "
+                       "can still add a world of your own.",
+                actions=[{"href": "/", "label": "Back to the Library"}],
+                status_code=404)
         folder = MANUSCRIPTS_DIR / DEMO_WORLD_NAME
         folder.mkdir(parents=True, exist_ok=True)
         for p in sorted(DEMO_DIR.glob("*.md")):
@@ -680,8 +703,57 @@ def _wipe_wiki_data(con, world_id: int) -> None:
     con.execute(f"DELETE FROM reader_model WHERE story_id IN ({sq})", sids)
 
 
+@router.get("/world/{world_id}/restore", response_class=HTMLResponse)
+def restore_view(request: Request, world_id: int, snapshot: str = ""):
+    """The snapshots, and — once one is chosen — exactly what restoring it
+    would replace. His rule: a restore says what it will do BEFORE it does it,
+    so the button that performs one only exists next to a plan."""
+    with db_conn() as con:
+        world = get_or_404(con.execute(
+            "SELECT * FROM worlds WHERE id=?", (world_id,)).fetchone(), "world")
+        rows = snapshots.listing()
+        chosen = plan = None
+        if snapshot:
+            # Match by NAME against the listing rather than trusting the query
+            # string as a path: a snapshot is a file, and a file name off a
+            # request must never be joined onto a directory.
+            chosen = next((r for r in rows if r["name"] == snapshot), None)
+            if chosen and chosen["readable"]:
+                plan = snapshots.preview(con, Path(chosen["path"]), world_id)
+    return render(request, "restore.html", world=dict(world), snapshots=rows,
+                  chosen=chosen, plan=plan)
+
+
+@router.post("/world/{world_id}/restore")
+def restore_do(request: Request, world_id: int, snapshot: str = Form(...)):
+    """Put the world's record back. The confirm has already happened."""
+    with db_conn() as con:
+        rows = snapshots.listing()
+        chosen = next((r for r in rows if r["name"] == snapshot), None)
+        if not chosen or not chosen["readable"]:
+            return web.flash(f"/world/{world_id}/restore",
+                             "That snapshot is not there any more.", "error")
+        result = snapshots.restore_world(con, Path(chosen["path"]), world_id)
+    if not result["ok"]:
+        return web.flash(f"/world/{world_id}/restore?snapshot={snapshot}",
+                         result["blockers"][0], "blocked")
+    back = sum(v for v in result["copied"].values())
+    said = (f"{world_id and ''}Restored from {chosen['name']}: "
+            f"{result['copied'].get('facts', 0)} facts and "
+            f"{result['copied'].get('entities', 0)} entities are back "
+            f"({back} rows in all).")
+    if result.get("orphan_facts"):
+        said += (f" {result['orphan_facts']} fact(s) came back without a "
+                 "chapter stamp, because their chapter has been re-scanned "
+                 "since.")
+    if result.get("safety"):
+        said += f" A snapshot was taken first: {result['safety']}."
+    return web.flash(f"/world/{world_id}/admin", said, "success")
+
+
 @router.post("/world/{world_id}/delete")
-def world_delete(world_id: int, confirm_name: str = Form("")):
+def world_delete(request: Request, world_id: int,
+                 confirm_name: str = Form("")):
     """Remove a world outright: its wiki data, its chapters, works and
     stories, its custom types and its run history — then the world itself.
 
@@ -696,9 +768,14 @@ def world_delete(world_id: int, confirm_name: str = Form("")):
     with db_conn() as con:
         world = con.execute("SELECT * FROM worlds WHERE id=?", (world_id,)).fetchone()
         if not world or confirm_name.strip() != world["name"]:
-            return HTMLResponse(
-                "<p>Delete aborted: the world name typed did not match. "
-                f"<a href='/world/{world_id}/admin'>Back</a></p>", status_code=400)
+            return web.notice(
+                request, "blocked",
+                "Nothing was deleted: the name typed did not match.",
+                remedy="Deleting a world is permanent, so it asks you to type "
+                       "the world's name exactly. Your world is untouched.",
+                actions=[{"href": f"/world/{world_id}/admin",
+                          "label": "Back to World settings"}],
+                status_code=400)
         bak = db_mod.backup()
         eids = [r["id"] for r in con.execute(
             "SELECT id FROM entities WHERE world_id=?", (world_id,)).fetchall()]
@@ -743,7 +820,8 @@ def world_delete(world_id: int, confirm_name: str = Form("")):
 
 
 @router.post("/world/{world_id}/reset")
-def world_reset(world_id: int, confirm_name: str = Form("")):
+def world_reset(request: Request, world_id: int,
+                confirm_name: str = Form("")):
     """True blank slate: delete every piece of extracted and curated wiki data
     for this world. Manuscripts/chapters, settings, token history, and runs
     survive; chapters are un-stamped so the next scan re-offers everything.
@@ -752,9 +830,15 @@ def world_reset(world_id: int, confirm_name: str = Form("")):
     with db_conn() as con:
         world = con.execute("SELECT * FROM worlds WHERE id=?", (world_id,)).fetchone()
         if not world or confirm_name.strip() != world["name"]:
-            return HTMLResponse(
-                "<p>Reset aborted: the world name typed did not match. "
-                f"<a href='/world/{world_id}'>Back</a></p>", status_code=400)
+            return web.notice(
+                request, "blocked",
+                "Nothing was reset: the name typed did not match.",
+                remedy="Resetting clears the wiki data, so it asks you to type "
+                       "the world's name exactly. Your world is untouched, and "
+                       "your manuscripts are never affected either way.",
+                actions=[{"href": f"/world/{world_id}",
+                          "label": "Back to the world"}],
+                status_code=400)
         bak = db_mod.backup()
         _wipe_wiki_data(con, world_id)
         con.execute(
@@ -820,8 +904,8 @@ def type_sweep(request: Request, world_id: int, type_id: int,
     if not allowed:
         if wants_json:
             return JSONResponse({"error": reason}, status_code=409)
-        return HTMLResponse(f"<p>Blocked: {html_mod.escape(reason)}</p>",
-                            status_code=409)
+        return web.over_cap(request, reason, f"/world/{world_id}/admin",
+                            "Back to World settings")
     run_id = runner.start_type_sweep(world_id, row["key"], model, override)
     if wants_json:
         return JSONResponse({"run_id": run_id, "est_seconds": est})

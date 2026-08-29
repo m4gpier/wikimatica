@@ -15,7 +15,32 @@ sys.stdout.reconfigure(errors="replace")
 TESTS_DIR = Path(__file__).resolve().parent
 
 
+def _assert_staged_is_isolated() -> None:
+    """When the updater runs THIS suite from a staging tree, prove the tests
+    cannot reach the live install's database before running any of them.
+
+    The structural argument is already sound: db.DB_PATH resolves relative to
+    the tree the code lives in, so a suite running inside .update-staging
+    points at a database that does not exist yet. This is belt and braces on
+    top of that -- cheap, and the failure it guards against is one where
+    someone loses a world.
+    """
+    import os
+    if os.environ.get("WIKIMATICA_STAGED_TEST") != "1":
+        return
+    sys.path.insert(0, str(TESTS_DIR.parent))
+    from wikimatica import db
+    here = TESTS_DIR.parent.resolve()
+    if here not in db.DB_PATH.resolve().parents:
+        print(f"REFUSING TO RUN: staged tests would use {db.DB_PATH}, which "
+              f"is outside the staged tree at {here}.")
+        raise SystemExit(2)
+    print(f"staged run: database confined to {here}")
+
+
+
 def main() -> int:
+    _assert_staged_is_isolated()
     scripts = sorted(TESTS_DIR.glob("test_*.py")) + [TESTS_DIR / "smoke.py"]
     failed: list[str] = []
     t0 = time.time()

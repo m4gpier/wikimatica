@@ -1,9 +1,9 @@
 {% extends "base.html" %}
-{% block title %}Runs · {{ world.name }}{% endblock %}
+{% block title %}Runs · {{ world.name if world else 'every world' }}{% endblock %}
 {% block content %}
 <div class="row">
-  <h1 style="margin:0">Runs · {{ 'all worlds' if all_worlds else world.name }}</h1>
-  {% if all_worlds %}
+  <h1 style="margin:0">Runs · {{ 'every world' if all_worlds else world.name }}</h1>
+  {% if all_worlds and world %}
   <a href="/world/{{ world.id }}/runs" class="pill">← this world only</a>
   {% else %}
   <a href="/world/{{ world.id }}/runs?all=1" class="pill"
@@ -23,7 +23,7 @@
       <th>Tokens in/out</th><th>Started</th></tr>
   {% for r in runs %}
   <tr>
-    <td><a href="/world/{{ r.world_id or world.id }}/runs/{{ r.id }}">#{{ r.id }}</a></td>
+    <td><a href="/world/{{ r.world_id or (world.id if world) }}/runs/{{ r.id }}">#{{ r.id }}</a></td>
     {% if all_worlds %}<td>{{ r.world_name or '—' }}</td>{% endif %}
     <td>{{ r.kind }}</td>
     <td class="mono" title="{{ r.model }}">{{ nick(r.model) }}</td>
@@ -34,7 +34,7 @@
       <span class="pill {{ 'ok' if r.status == 'done' else ('bad' if r.status == 'failed' else 'warn') }}">{{ r.status }}</span>
       {% endif %}
       {% if r.status == 'running' and not r.detail.stopping %}
-      <form method="post" action="/world/{{ r.world_id or world.id }}/runs/{{ r.id }}/stop" class="inline"
+      <form method="post" action="/world/{{ r.world_id or (world.id if world) }}/runs/{{ r.id }}/stop" class="inline"
             onsubmit="return confirm('Stop run #{{ r.id }}? In-flight LLM calls are killed; finished chapters are kept and unfinished ones return on the next scan.')">
         <button class="danger">STOP</button>
       </form>

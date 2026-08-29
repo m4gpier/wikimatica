@@ -27,6 +27,12 @@ class ClaudeCliProvider(base.Provider):
     id = "claude_cli"
     label = "Claude Code CLI (subscription)"
 
+    def list_models(self):
+        """DECLINED, on purpose: the CLI has no catalogue endpoint. The
+        configured list is the list. Returning None rather than inheriting
+        says a person considered it — see base.UNKNOWN."""
+        return None
+
     def context_limit(self, model: str = "") -> int | None:
         return base.window_for(MODEL_IDS.get(model, model), CONTEXT_WINDOWS,
                                DEFAULT_WINDOW,

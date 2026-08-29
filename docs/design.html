@@ -349,7 +349,7 @@ runs          id, kind(scan|refine|generate|rebuild), model, target_entities,
     <li><strong>Broad pass (Haiku).</strong> Scan an entire 150k-word world cheaply. Catches the entity roster, mentions, obvious events and relationships. Populates the staleness dashboard fully.</li>
     <li><strong>Polish pass (Sonnet/Opus), targeted.</strong> A dedicated "refine" run type: pick specific entities (or threads), and the tool re-reads only the chapters where those entities appear, with a prompt focused on them. Refined output merges over the broad pass: facts and relationships are upgraded, prior lower-model data is superseded rather than duplicated.</li>
   </ol>
-  <p>Targeted refinement deliberately re-sends chapter text, which is fine: the once-per-change rule in the token economy governs automatic behavior, and a refine run is an explicit, previewed, budgeted choice like any other. The mention index marks refined entities so the GUI can show which parts of the wiki are Haiku-grade vs polished.</p>
+  <p>Targeted refinement deliberately re-sends chapter text, which is fine: the once-per-change rule in the token economy governs automatic behaviour, and a refine run is an explicit, previewed, budgeted choice like any other. The mention index marks refined entities so the GUI can show which parts of the wiki are Haiku-grade vs polished.</p>
   <h3>House style: blunt prose, strictly enforced</h3>
   <p>All generated wiki prose follows a strict house style. The goal is text that reads like an author's working notes, not like an LLM performing. The rules:</p>
   <ul>

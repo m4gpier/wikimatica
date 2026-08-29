@@ -56,8 +56,12 @@ def _update(con, run_id: int, status: str | None = None, **detail) -> None:
     d = json.loads(row["detail"]) if row and row["detail"] else {}
     d.update(detail)
     if status:
-        con.execute("UPDATE runs SET status=?, detail=? WHERE id=?",
-                    (status, json.dumps(d), run_id))
+        # Every status change in the app funnels through here, so this is the
+        # one place a finish time can be stamped without hunting call sites.
+        con.execute(
+            "UPDATE runs SET status=?, detail=?, finished_at=? WHERE id=?",
+            (status, json.dumps(d),
+             None if status == "running" else time.time(), run_id))
     else:
         con.execute("UPDATE runs SET detail=? WHERE id=?", (json.dumps(d), run_id))
     con.commit()

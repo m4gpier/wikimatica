@@ -35,6 +35,18 @@ class AgentCliProvider(base.Provider):
     id = "agent_cli"
     label = "Other agent CLI (Codex, Gemini CLI…)"
 
+    def context_limit(self, model: str = ""):
+        """DECLINED, on purpose. This backend shells out to whatever command
+        the author configured, which could front any model on any machine, so
+        there is no window to promise. The fit ladder switches off rather than
+        guessing — and saying so here means a future provider that simply
+        forgot is still caught by the conformance test."""
+        return None
+
+    def list_models(self):
+        """DECLINED: an arbitrary CLI has no catalogue to ask."""
+        return None
+
     def _argv(self, model: str, prompt: str) -> tuple[list[str], bool]:
         """(resolved argv, prompt_over_stdin)."""
         argv = list(self.config.get("argv") or [])

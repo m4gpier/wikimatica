@@ -161,9 +161,21 @@ async function launchLocal(btn, kind) {
     const r = await fetch('/api/launch_local', {
       method: 'POST', body: new URLSearchParams({ kind }) });
     const data = await r.json();
-    if (data.ok) { note.textContent = 'running'; await localRefresh(); return; }
-    note.textContent = data.detail || 'failed to start';
-  } catch (e) { note.textContent = 'failed: ' + e; }
+    // One event, one channel: the outcome goes to the shared stack like
+    // everything else, instead of a second inline note beside the button.
+    if (data.ok) {
+      note.textContent = '';
+      await localRefresh();
+      wmNotify('success', data.detail || 'The local LLM server is running.');
+      btn.disabled = false;
+      return;
+    }
+    note.textContent = '';
+    wmNotify('error', data.detail || 'The local LLM server did not start.');
+  } catch (e) {
+    note.textContent = '';
+    wmNotify('error', 'The local LLM server did not start: ' + e);
+  }
   btn.disabled = false;
 }
 // Init resiliently: now, at DOMContentLoaded, and once more if the

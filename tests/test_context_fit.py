@@ -29,7 +29,11 @@ from wikimatica.providers.gemini_api import GeminiApiProvider
 from wikimatica.providers.openai_compat import OpenAICompatProvider
 
 # --- the provider reports the window it will actually enforce ---------------
-assert base.Provider({}).context_limit() is None, "unknown window means unbounded"
+# The base class answers UNKNOWN, not None (item 6b). Those used to be the
+# same value, which is exactly how the ladder below came to be dead code on
+# four of five backends: "nobody implemented this" read as "no limit".
+assert base.Provider({}).context_limit() is base.UNKNOWN,     "an unconsidered provider must be distinguishable from an unbounded one"
+assert not base.UNKNOWN, "...while staying falsey, so callers still no-op"
 ollama = OpenAICompatProvider({"base_url": "http://localhost:11434/v1"})
 assert ollama.context_limit() == 16384, "Ollama's default num_ctx is the window"
 assert OpenAICompatProvider({"base_url": "http://localhost:11434/v1",
@@ -70,8 +74,12 @@ assert AnthropicApiProvider(
     {"context_limits": {"claude-haiku-4-5": "big"}}
 ).context_limit("claude-haiku-4-5") == 200_000
 # agent_cli could be proxying to anything, so None is the honest answer there
-# and it still switches the ladder off.
-assert base.Provider({}).context_limit("whatever") is None
+# and it still switches the ladder off — DECLINED on purpose, which is not
+# the same as never considered.
+from wikimatica.providers.agent_cli import AgentCliProvider  # noqa: E402
+
+assert AgentCliProvider({}).context_limit("whatever") is None
+assert base.Provider({}).context_limit("whatever") is base.UNKNOWN
 print("provider context_limit OK")
 
 con = db.connect()

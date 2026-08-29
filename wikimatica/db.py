@@ -26,7 +26,7 @@ def adopt_legacy_db() -> bool:
     return True
 
 
-def backup() -> Path | None:
+def backup(label: str = "") -> Path | None:
     """Timestamped copy of the database; prunes to the newest BACKUP_KEEP.
     Called at every server start, before migrations run. The backup folder
     sits next to the database, so tests using a temp DB_PATH never touch
@@ -37,7 +37,17 @@ def backup() -> Path | None:
     backup_dir = DB_PATH.parent / "backups"
     backup_dir.mkdir(exist_ok=True)
     stamp = time.strftime("%Y%m%d-%H%M%S")
-    dest = backup_dir / f"wikimatica-{stamp}.db"
+    # A LABEL IS NOT DECORATION. Names are second-resolution, so two backups
+    # in the same second collide — and the case where that happens is exactly
+    # the dangerous one: restore takes a safety snapshot of the DAMAGED
+    # database, which would overwrite the good snapshot it is restoring from
+    # and then faithfully copy the damage back. The label keeps them apart,
+    # and it also says in the filename why the copy exists.
+    dest = backup_dir / f"wikimatica-{stamp}{'-' + label if label else ''}.db"
+    n = 1
+    while dest.exists():
+        dest = backup_dir / f"wikimatica-{stamp}{'-' + label if label else ''}-{n}.db"
+        n += 1
     # sqlite backup API copies safely even if another process holds the file.
     src = sqlite3.connect(DB_PATH)
     dst = sqlite3.connect(dest)
@@ -45,9 +55,34 @@ def backup() -> Path | None:
         src.backup(dst)
     src.close()
     dst.close()
-    old = sorted(backup_dir.glob("wikimatica-*.db"))[:-BACKUP_KEEP]
+    # HOW MANY TO KEEP IS THE AUTHOR'S SETTING, not this function's opinion.
+    # BACKUP_KEEP is only the fallback for the case this runs in most often:
+    # server start, before migrations, when the settings table may not exist
+    # yet. Without this read there would be two retention rules that disagree
+    # — the cleanup page would offer to keep 30 and this would silently cut
+    # back to 10 on the next start.
+    keep = BACKUP_KEEP
+    try:
+        probe = sqlite3.connect(dest)
+        row = probe.execute("SELECT value FROM settings WHERE key = ?",
+                            ("prune_backups_keep",)).fetchone()
+        probe.close()
+        if row and str(row[0]).strip().lstrip("-").isdigit():
+            keep = max(1, int(row[0]))     # never the copy just taken
+    except sqlite3.Error:
+        pass
+    # BY MODIFICATION TIME, NOT BY NAME. Names carry a label after the
+    # timestamp, and the timestamp is only second-resolution, so a name
+    # sort puts "...-before-cleanup.db" ahead of "...-extra.db" taken in
+    # the same second and deletes the safety copy as though it were the
+    # oldest. mtime is the actual order things happened in.
+    old = sorted(backup_dir.glob("wikimatica-*.db"),
+                 key=lambda f: f.stat().st_mtime)[:-keep]
     for p in old:
-        p.unlink(missing_ok=True)
+        # The -wal and -shm go with it. Left behind they outlive every backup
+        # they belonged to and the folder grows without limit.
+        for f in [p] + [p.with_name(p.name + sc) for sc in ("-wal", "-shm")]:
+            f.unlink(missing_ok=True)
     return dest
 
 SCHEMA = """
@@ -260,7 +295,12 @@ CREATE TABLE IF NOT EXISTS runs (
     status TEXT NOT NULL DEFAULT 'running'
         CHECK(status IN ('running','done','failed','blocked','stopped')),
     detail TEXT NOT NULL DEFAULT '',
-    created_at REAL NOT NULL
+    created_at REAL NOT NULL,
+    -- When the run stopped being 'running'. NULL while it still is. The
+    -- persistent indicator needs it to know a run finished RECENTLY rather
+    -- than at some point in the past: without it, a completion notice would
+    -- either be missed (if the browser was not watching) or shown forever.
+    finished_at REAL
 );
 CREATE TABLE IF NOT EXISTS token_log (
     id INTEGER PRIMARY KEY,
@@ -400,6 +440,22 @@ DEFAULT_SETTINGS = {
     # Off by default: starting a local server loads a model into VRAM, so it
     # happens only when the author has asked for it (this, or a Start click).
     "local_autostart": "0",
+    # Housekeeping policy (item 7). Visible and adjustable rather than
+    # a chore anyone has to remember; a cleanup prunes MACHINERY only.
+    "prune_runs_days": "90",
+    "prune_runs_min": "25",
+    "prune_tokens_days": "180",
+    "prune_call_logs_days": "30",
+    "prune_backups_keep": "10",
+
+    # Updates (item 8). The check is ON by default with no setup prompt: the
+    # userbase is non-technical writers, and a question about GitHub polling
+    # during setup asks them to decide something they have no basis to
+    # decide. The price is paid in disclosure instead -- a README sentence
+    # and a one-click toggle -- and the request carries no identifiers.
+    "update_check_enabled": "1",
+    "update_channel": "notable",
+    "update_state": "",
     # The Library's demo-world offer: "1" once the author dismissed it.
     "demo_dismissed": "0",
     # Measured generation speeds per model selector: {"pid:model": {"tps": N,
@@ -417,6 +473,11 @@ DEFAULT_SETTINGS = {
     "ai_provider": "claude_cli",
     "task_providers": json.dumps({"scan": "", "prose": "", "utility": ""}),
     "provider_claude_cli": json.dumps({
+        # Per-model window overrides, {model id: tokens}.
+        # Empty by default: the provider's own table answers. Here so
+        # the escape hatch is VISIBLE in Settings rather than being a
+        # thing you can only find by reading the source.
+        "context_limits": {},
         "models": ["haiku", "sonnet", "opus",
                    "claude-sonnet-4-6", "claude-opus-4-6"],
         # Older generations ship configured but hidden — unhide with the
@@ -442,6 +503,11 @@ DEFAULT_SETTINGS = {
         "budget_mode": "none", "weights": {},
     }),
     "provider_openai_compat": json.dumps({
+        # Per-model window overrides, {model id: tokens}.
+        # Empty by default: the provider's own table answers. Here so
+        # the escape hatch is VISIBLE in Settings rather than being a
+        # thing you can only find by reading the source.
+        "context_limits": {},
         "base_url": "http://localhost:11434/v1", "api_key": "",
         "json_mode": False, "max_tokens_param": "max_tokens",
         "max_output_tokens": 8192,
@@ -452,6 +518,11 @@ DEFAULT_SETTINGS = {
         "budget_mode": "none", "weights": {}, "pricing": {}, "dollar_cap": 0,
     }),
     "provider_anthropic_api": json.dumps({
+        # Per-model window overrides, {model id: tokens}.
+        # Empty by default: the provider's own table answers. Here so
+        # the escape hatch is VISIBLE in Settings rather than being a
+        # thing you can only find by reading the source.
+        "context_limits": {},
         "base_url": "https://api.anthropic.com", "api_key": "",
         "max_output_tokens": 16000,
         "models": ["claude-haiku-4-5", "claude-sonnet-5", "claude-opus-5",
@@ -480,6 +551,11 @@ DEFAULT_SETTINGS = {
     # and flags what doesn't answer; Settings has "Fetch from server" and the
     # models textarea for the repair.
     "provider_gemini_api": json.dumps({
+        # Per-model window overrides, {model id: tokens}.
+        # Empty by default: the provider's own table answers. Here so
+        # the escape hatch is VISIBLE in Settings rather than being a
+        # thing you can only find by reading the source.
+        "context_limits": {},
         "base_url": "https://generativelanguage.googleapis.com", "api_key": "",
         "max_output_tokens": 16000, "json_mode": True,
         "models": ["gemini-3.5-flash-lite", "gemini-3.7-flash"],
@@ -814,6 +890,12 @@ def init() -> None:
                 "SELECT 1 FROM sqlite_master WHERE name != 'runs_old' "
                 "AND instr(sql, 'runs_old') > 0").fetchone()):
         con.execute("DROP TABLE runs_old")
+    rcols = {r["name"] for r in con.execute("PRAGMA table_info(runs)").fetchall()}
+    if rcols and "finished_at" not in rcols:
+        # Left NULL for historical runs: "when did this finish" is not
+        # recoverable after the fact, and guessing it would make the
+        # indicator announce ancient runs as though they had just ended.
+        con.execute("ALTER TABLE runs ADD COLUMN finished_at REAL")
     tcols = {r["name"] for r in con.execute("PRAGMA table_info(token_log)").fetchall()}
     if tcols and "provider" not in tcols:
         # All pre-provider history was served by the Claude CLI, so the
@@ -821,7 +903,7 @@ def init() -> None:
         con.execute("ALTER TABLE token_log ADD COLUMN provider TEXT NOT NULL "
                     "DEFAULT 'claude_cli'")
     # One-time seed: a user who tuned the legacy model settings gets those
-    # values copied into the claude_cli provider blob, so day-one behavior
+    # values copied into the claude_cli provider blob, so day-one behaviour
     # is identical. Runs before the INSERT OR IGNORE below can plant defaults.
     has_legacy = con.execute(
         "SELECT 1 FROM settings WHERE key='model_weights'").fetchone()
@@ -848,6 +930,7 @@ def init() -> None:
     for k, v in DEFAULT_SETTINGS.items():
         con.execute("INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)", (k, v))
     _repair_relocated_paths(con)
+    _merge_new_provider_keys(con)
     _repair_claude_cli_weights(con)
     # Re-assert the alias uniqueness index last: the table rebuilds above can
     # recreate tables, and an index must survive every path through init.
@@ -855,6 +938,42 @@ def init() -> None:
                 "ON aliases(entity_id, alias COLLATE NOCASE)")
     con.commit()
     con.close()
+
+
+def _merge_new_provider_keys(con) -> None:
+    """Give an EXISTING install the provider-config keys a later version added.
+
+    `DEFAULT_SETTINGS` reaches the database through INSERT OR IGNORE, which by
+    design never touches a row that already exists. That is right for values
+    the author may have tuned — and wrong for a key that did not exist when
+    they installed, because it means every new provider setting lands on fresh
+    installs only and is invisible on every machine already running.
+
+    `context_limits` was the case that exposed it: added in 0.2.1, present in
+    the defaults, absent from every real database including his own.
+
+    ONLY MISSING KEYS ARE ADDED. A key already present keeps its value
+    whatever it is, so a tuned setting is never reverted by an upgrade — the
+    same rule as _repair_claude_cli_weights below, for the same reason."""
+    for key, default_json in DEFAULT_SETTINGS.items():
+        if not key.startswith("provider_"):
+            continue
+        row = con.execute("SELECT value FROM settings WHERE key=?",
+                          (key,)).fetchone()
+        if not row:
+            continue                       # INSERT OR IGNORE will seed it
+        try:
+            have = json.loads(row["value"])
+            want = json.loads(default_json)
+        except (ValueError, TypeError):
+            continue                       # unreadable: leave it alone
+        if not isinstance(have, dict) or not isinstance(want, dict):
+            continue
+        added = {k: v for k, v in want.items() if k not in have}
+        if added:
+            have.update(added)
+            con.execute("UPDATE settings SET value=? WHERE key=?",
+                        (json.dumps(have), key))
 
 
 def _repair_claude_cli_weights(con) -> None:

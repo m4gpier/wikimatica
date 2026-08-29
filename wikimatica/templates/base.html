@@ -19,7 +19,15 @@
 <meta name="theme-color" content="{{ theme_paper.light }}" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="{{ theme_paper.dark }}" media="(prefers-color-scheme: dark)">
 {% endif %}
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Spectral:wght@400;600;700&family=Source+Sans+3:wght@400;600;700&family=IBM+Plex+Mono:wght@400;500&display=swap">
+{# ONE LINK PER FAMILY, from the theme's own stacks. This used to be a
+   single hardcoded link for exactly three families, so a theme naming any
+   other Google font referenced it in CSS and never loaded it — the browser
+   fell through to the next entry in the stack and the choice silently did
+   nothing. One link each, because a family Google does not have fails its
+   own request instead of taking the others down with it. #}
+{% for fam in google_fonts %}
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family={{ fam | replace(' ', '+') }}:wght@400;500;600;700&display=swap">
+{% endfor %}
 <style id="theme">{{ theme_css | safe }}</style>
 {% if custom_types %}
 <style>:root { {% for t in custom_types %}--type-{{ t.key }}: {{ t.color }}; {% endfor %}}</style>
@@ -86,6 +94,52 @@
   .navmore.open .navmore-btn::before { content:'▴ less'; }
   .side-bottom { margin-top:auto; padding-top:1rem; }
   {% import "_filterbar.html" as fbar %}{{ fbar.filter_bar_css() }}
+  {% import "_notice.html" as wmnotice %}{{ wmnotice.notice_css() }}
+  /* The persistent run indicator (4c). Same visual language as the notice
+     component: it is another way the app tells you something. */
+  #wm-stack { position:fixed; right:1rem; bottom:1rem; z-index:60;
+    display:flex; flex-direction:column; gap:0.4rem;
+    max-width:min(22rem, 88vw); pointer-events:none; }
+  #wm-stack > * { display:flex; flex-direction:column; gap:0.4rem; }
+  #wm-stack a, #wm-stack .wm-run { pointer-events:auto; }
+  #wm-running[hidden] { display:none; }
+  .wm-run-x { margin-left:auto; background:none; border:none; cursor:pointer;
+    color:var(--ink-soft); font:inherit; font-size:1rem; line-height:1;
+    padding:0 0.15rem; pointer-events:auto; }
+  .wm-run { display:flex; align-items:center; gap:0.6rem;
+    background:var(--surface); border:1px solid var(--accent);
+    border-left:4px solid var(--accent); border-radius:6px;
+    padding:0.45rem 0.75rem; font-size:0.85rem; color:var(--ink);
+    text-decoration:none; box-shadow:0 4px 16px var(--scrim-2); }
+  .wm-run:hover { border-color:var(--accent-ink); }
+  .wm-run-spin { display:inline-block; animation:wm-spin 1.4s linear infinite; }
+  @keyframes wm-spin { to { transform:rotate(360deg); } }
+  .wm-run { flex-direction:column; align-items:stretch; gap:0.2rem; }
+  .wm-run-head { display:flex; align-items:center; gap:0.5rem; }
+  .wm-run-foot { display:flex; gap:0.5rem; font-size:0.78rem;
+    color:var(--ink-soft); }
+  .wm-run-what { font-weight:600; }
+  .wm-run-where { color:var(--ink-soft); }
+  .wm-run-n { margin-left:auto; font-family:var(--font-mono);
+    font-size:0.78rem; color:var(--ink-soft); white-space:nowrap; }
+  .wm-run-t { font-family:var(--font-mono); }
+  .wm-run-cur { font-size:0.78rem; color:var(--ink-soft);
+    overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .wm-run-ico { font-size:1rem; }
+  /* A finished run borrows item 4's severity colours, so "done with three
+     failures" cannot read the same as a clean finish. */
+  .wm-run-fin.tone-ok { border-color:var(--ok); }
+  .wm-run-fin.tone-ok .wm-run-ico { color:var(--ok); }
+  .wm-run-fin.tone-warn { border-color:var(--warn); }
+  .wm-run-fin.tone-warn .wm-run-ico { color:var(--warn); }
+  .wm-run-fin.tone-info { border-color:var(--info); }
+  .wm-run-fin.tone-info .wm-run-ico { color:var(--info); }
+  .wm-run-fin.tone-danger { border-color:var(--danger); }
+  .wm-run-fin.tone-danger .wm-run-ico { color:var(--danger); }
+  /* Respect a reader who has asked the OS for less motion. */
+  @media (prefers-reduced-motion: reduce) {
+    .wm-run-spin { animation:none; }
+  }
   .qs-hint { display:flex; align-items:center; gap:0.4rem; width:100%;
     background:var(--surface); border:1px solid var(--line); border-radius:6px;
     color:var(--ink-soft); font:inherit; font-size:0.88rem; padding:0.3rem 0.6rem;
@@ -314,10 +368,6 @@
     border-radius:6px; padding:0.5rem 1rem; margin:0 0 1rem; font-size:0.9rem;
     display:flex; gap:0.75rem; align-items:center; flex-wrap:wrap; }
   .asof-banner .pill { border-color:var(--stale); color:var(--stale); }
-  .flash-msg { background:var(--surface); border:1px solid var(--accent);
-    border-radius:6px; padding:0.5rem 1rem; margin:0 0 1rem; font-size:0.9rem;
-    display:flex; gap:0.75rem; align-items:center; }
-  .flash-msg button { margin-left:auto; }
   #preview-card { position:absolute; z-index:50; width:19rem; background:var(--surface);
     border:1px solid var(--line); border-radius:8px; box-shadow:0 6px 24px var(--scrim-2);
     padding:0.7rem 0.9rem; font-size:0.85rem; display:none; }
@@ -872,12 +922,11 @@
 </header>
 {% endif %}
 <main class="{% block main_class %}{% endblock %}">
-{% if flash %}
-<div class="flash-msg">
-  <span>✓ {{ flash }}</span>
-  <button class="quiet" onclick="this.parentElement.remove()">Dismiss</button>
-</div>
-{% endif %}
+{# The flash is NOT rendered here any more. It is handed to wmNotify at the
+   bottom of the page so it lives in the one stack with everything else and,
+   more to the point, SURVIVES THE NEXT NAVIGATION — a message rendered into
+   the page flow dies with the page, which is wrong for anything the author
+   has not read yet. #}
 {% if asof is defined and asof %}
 <div class="asof-banner">
   <span class="pill">SPOILER-SAFE</span>
@@ -889,13 +938,6 @@
     <input type="hidden" name="back" value="{{ current_path }}">
     <button class="quiet">Show everything</button>
   </form>
-</div>
-{% endif %}
-{% if flash %}
-<div class="card" style="border-color:var(--accent); display:flex; gap:0.6rem; align-items:baseline">
-  <span>✓</span><span>{{ flash }}</span>
-  <a href="{{ current_path }}" class="muted" style="margin-left:auto; text-decoration:none"
-     title="Dismiss">✕</a>
 </div>
 {% endif %}
 {% block content %}{% endblock %}
@@ -966,6 +1008,24 @@
   <p class="muted" id="wmp-sub" style="margin:0.4rem 0 0.2rem"></p>
   <p class="mono muted" id="wmp-elapsed" style="margin:0"></p>
 </dialog>
+
+{# --- what is running, visible from anywhere (item 4c) -------------------
+   A run outlives the page that started it. The run modal only exists while
+   you are standing on that page with it open, so navigating away lost sight
+   of a scan completely: it kept going, invisibly, and finding it again meant
+   remembering which world's Runs page to open.
+
+   Fixed to the viewport rather than placed in the sidebar, because the
+   sidebar collapses on narrow screens and "visible at all times" has to
+   survive that. Absent from the DOM's flow when nothing is running, so it
+   costs no space and cannot cover anything. #}
+<div id="wm-stack" aria-live="polite">
+  {# Two lanes, because they are owned by different things. The poller
+     re-renders #wm-runs wholesale on every tick; a toast raised by JS must
+     survive that, so it lives in its own lane above it. #}
+  <div id="wm-toasts"></div>
+  <div id="wm-running" hidden></div>
+</div>
 {% if has_world %}
 <dialog id="run-modal"
         style="background:var(--surface); color:var(--ink); border:1px solid var(--line);
@@ -1081,10 +1141,18 @@ async function llmStart(btn, kind) {
     const d = await r.json();
     if (d.ok) {
       llmAlarm(await (await fetch('/api/llm_state?fresh=1')).json());
+      // The chip merely stopped complaining, which is not the same as saying
+      // it worked — starting a local server is a 25-second wait and deserves
+      // an answer.
+      if (window.wmNotify) wmNotify('success', d.detail || 'The local LLM server is running.');
       return;
     }
     btn.textContent = d.detail || 'could not start it';
-  } catch (e) { btn.textContent = 'could not start it'; }
+    if (window.wmNotify) wmNotify('error', d.detail || 'The local LLM server did not start.');
+  } catch (e) {
+    btn.textContent = 'could not start it';
+    if (window.wmNotify) wmNotify('error', 'The local LLM server did not start: ' + e);
+  }
   btn.disabled = false;
   setTimeout(() => { btn.textContent = was; }, 3500);
 }
@@ -1253,6 +1321,10 @@ document.addEventListener('submit', async ev => {
   } catch (e) { data = { error: 'Network error: ' + e }; }
   if (btn) btn.disabled = false;
   rmStop();
+  // Wake the persistent indicator now rather than letting it find out on its
+  // own slow tick: closing this modal and navigating away is exactly the case
+  // 4c exists for, and it must already be showing by then.
+  if (ok && window.wmRunningPoke) window.wmRunningPoke();
   // A launcher inside another dialog (Batch operations) yields to the modal.
   const host = form.closest('dialog');
   if (host && host.open) host.close();
@@ -1563,5 +1635,264 @@ qs && qs.addEventListener('click', ev => { if (ev.target === qs) qs.close(); });
 })();
 </script>
 {% endif %}
+
+<script>
+// --- the persistent run indicator (item 4c) ------------------------------
+// A run outlives the page that launched it, so this polls a world-agnostic
+// endpoint and renders whatever is going, from anywhere in the app.
+//
+// It backs off when idle: a local app polling every few seconds forever is
+// wasteful, and nothing is running most of the time. Active runs are worth
+// 4s; an empty answer relaxes to 20s. Any launch through the run modal
+// wakes it immediately, so starting something never waits out the slow tick.
+(function () {
+  const box = document.getElementById('wm-running');
+  if (!box) return;
+  const FAST = 4000, SLOW = 20000;
+  // Item 4's vocabulary, handed down from notify.py rather than a second
+  // copy in JS that can drift from it.
+  const SEV = {{ sev | tojson }};
+  const SEV_TONE = Object.fromEntries(
+    Object.entries(SEV).map(([k, v]) => [k, v.tone]));
+  const SEV_ICON = Object.fromEntries(
+    Object.entries(SEV).map(([k, v]) => [k, v.icon]));
+  let timer = null, delay = SLOW;
+
+  function secs(n) {
+    if (n < 60) return n + 's';
+    if (n < 3600) return Math.round(n / 60) + 'm';
+    return (n / 3600).toFixed(1) + 'h';
+  }
+
+  function chip(cls) {
+    const el = document.createElement('div');
+    el.className = 'wm-run ' + cls;
+    return el;
+  }
+
+  function line(parent, cls, text) {
+    const el = document.createElement('span');
+    el.className = cls;
+    el.textContent = text;
+    parent.append(el);
+    return el;
+  }
+
+  function drawLive(r) {
+    const a = document.createElement('a');
+    a.className = 'wm-run';
+    a.href = r.href;
+    const head = document.createElement('span');
+    head.className = 'wm-run-head';
+    const spin = line(head, 'wm-run-spin', '\u27F3');
+    spin.setAttribute('aria-hidden', 'true');
+    line(head, 'wm-run-what', r.verb);
+    if (r.world) line(head, 'wm-run-where', r.world);
+    // Only claim progress when the run has actually counted its work; a scan
+    // that has not finished counting would otherwise read "0/0".
+    if (r.total) line(head, 'wm-run-n', r.done + '/' + r.total
+      + (r.failed ? ' \u00b7 ' + r.failed + ' failed' : ''));
+    else if (r.stage) line(head, 'wm-run-n', r.stage);
+    a.append(head);
+
+    // Elapsed, and an ETA derived from this run's own pace rather than the
+    // launch estimate, so it corrects itself instead of repeating a number
+    // the run has already disproved.
+    const foot = document.createElement('span');
+    foot.className = 'wm-run-foot';
+    let t = secs(r.elapsed || 0) + ' elapsed';
+    if (r.eta) t += ' \u00b7 about ' + secs(r.eta) + ' left';
+    line(foot, 'wm-run-t', t);
+    a.append(foot);
+
+    // What it is chewing on right now.
+    (r.current || []).forEach(label => {
+      const c = document.createElement('span');
+      c.className = 'wm-run-cur';
+      c.textContent = '\u27F3 ' + label;
+      a.append(c);
+    });
+    return a;
+  }
+
+  function drawFinished(r) {
+    const a = document.createElement('a');
+    a.className = 'wm-run wm-run-fin tone-' + (SEV_TONE[r.sev] || 'ok');
+    a.href = r.href;
+    const head = document.createElement('span');
+    head.className = 'wm-run-head';
+    line(head, 'wm-run-ico', SEV_ICON[r.sev] || '\u2713').setAttribute(
+      'aria-hidden', 'true');
+    line(head, 'wm-run-what', r.verb + ' ' + (
+      r.status === 'done' ? 'finished'
+        : r.status === 'stopped' ? 'stopped' : r.status));
+    if (r.world) line(head, 'wm-run-where', r.world);
+    a.append(head);
+    const foot = document.createElement('span');
+    foot.className = 'wm-run-foot';
+    // A partial failure must never hide behind a clean "finished".
+    let t = r.total ? r.done + ' of ' + r.total + ' done' : 'no items';
+    if (r.failed) t += ' \u00b7 ' + r.failed + ' failed';
+    line(foot, 'wm-run-t', t);
+    a.append(foot);
+    return a;
+  }
+
+  function draw(runs, finished) {
+    if (!runs.length && !finished.length) {
+      box.hidden = true; box.innerHTML = ''; return;
+    }
+    box.innerHTML = '';
+    // Finished first: it is the news. Running work is a standing state.
+    finished.forEach(r => box.append(drawFinished(r)));
+    runs.forEach(r => box.append(drawLive(r)));
+    box.hidden = false;
+  }
+
+  async function tick() {
+    let data;
+    try {
+      data = await (await fetch('/running.json')).json();
+    } catch (e) {
+      // A transient failure is not news: keep the last render and retry.
+      return schedule(SLOW);
+    }
+    const runs = (data && data.runs) || [];
+    const finished = (data && data.finished) || [];
+    draw(runs, finished);
+    // Keep the fast cadence while a completion notice is still up, so it
+    // clears itself the moment its window closes rather than 20s later.
+    schedule(runs.length || finished.length ? FAST : SLOW);
+  }
+
+  function schedule(ms) {
+    clearTimeout(timer);
+    delay = ms;
+    timer = setTimeout(tick, ms);
+  }
+
+  // Exposed so a run launch can wake the indicator without waiting.
+  window.wmRunningPoke = () => schedule(300);
+
+  // The one way JavaScript speaks to the author. Async actions never
+  // navigate, so they cannot carry a `?msg=` flash and used to report by
+  // overwriting a button's own label — which vanished on the next reload and
+  // was invisible if the button was off-screen. Same stack, same vocabulary,
+  // same colours as everything else the app says.
+  const toasts = document.getElementById('wm-toasts');
+
+  // NOTICES SURVIVE NAVIGATION. A toast is DOM, so it died the moment the
+  // page did — which is exactly wrong for a message the author has not read
+  // yet, and doubly wrong for the ones that arrive as a redirect and then
+  // get navigated away from a second later.
+  //
+  // sessionStorage, not localStorage: a notice belongs to the tab that
+  // earned it, and firing it into every other open tab would be worse than
+  // losing it. It also clears itself when the tab closes, which is the
+  // correct lifetime for something transient.
+  //
+  // Life is stored as a WALL-CLOCK deadline rather than a countdown, so
+  // navigating neither restarts the clock nor loses the time already served.
+  const KEY = 'wm.notices';
+
+  function load() {
+    try { return JSON.parse(sessionStorage.getItem(KEY)) || []; }
+    catch (e) { return []; }
+  }
+  function save(list) {
+    try { sessionStorage.setItem(KEY, JSON.stringify(list)); } catch (e) {}
+  }
+  function forget(id) { save(load().filter(n => n.id !== id)); }
+
+  // Per-severity life, in ms. An error and a blocked refusal stay until they
+  // are dismissed: those are the two the author most needs to act on, and a
+  // failure they walked away from must still be readable when they return.
+  const LIFE = { success: 8000, info: 8000, warning: 25000,
+                 blocked: 0, error: 0 };
+
+  function render(n) {
+    const meta = SEV[n.sev] || SEV.success;
+    const el = document.createElement('div');
+    el.className = 'wm-run wm-run-fin tone-' + meta.tone;
+    const head = document.createElement('span');
+    head.className = 'wm-run-head';
+    const ico = document.createElement('span');
+    ico.className = 'wm-run-ico';
+    ico.setAttribute('aria-hidden', 'true');
+    ico.textContent = meta.icon;
+    const word = document.createElement('span');
+    word.className = 'wm-run-what';
+    word.textContent = meta.word + '.';
+    const body = document.createElement('span');
+    body.textContent = n.text;
+    const x = document.createElement('button');
+    x.className = 'wm-run-x';
+    x.type = 'button';
+    x.setAttribute('aria-label', 'Dismiss');
+    x.textContent = '\u00d7';
+    // Dismissing has to forget it too, or it comes back on the next page.
+    x.onclick = () => { el.remove(); forget(n.id); };
+    head.append(ico, word, body, x);
+    el.append(head);
+    toasts.append(el);
+    if (n.until) {
+      const left = n.until - Date.now();
+      if (left <= 0) { el.remove(); forget(n.id); }
+      else setTimeout(() => { el.remove(); forget(n.id); }, left);
+    }
+    return el;
+  }
+
+  // opts.persist === false keeps a notice OUT of storage. That matters for
+  // anything tied to work happening on THIS page — a progress notice for a
+  // blocking request is a lie the moment you navigate, because the request
+  // died with the page. A deathless one would then follow you around the app
+  // forever announcing something that is not happening.
+  window.wmNotify = (severity, text, ms, opts) => {
+    const sev = SEV[severity] ? severity : 'success';
+    const life = ms !== undefined ? ms : LIFE[sev];
+    const n = { id: 'n' + Date.now() + Math.random().toString(36).slice(2, 7),
+                sev: sev, text: String(text),
+                until: life ? Date.now() + life : 0 };
+    if (!opts || opts.persist !== false) {
+      const list = load();
+      // Two identical messages in a row are one event seen twice (a double
+      // submit, a reload), not news twice over.
+      if (!list.some(o => o.sev === n.sev && o.text === n.text)) {
+        list.push(n);
+        save(list);
+      }
+    }
+    return render(n);
+  };
+
+  // Rehydrate whatever the last page left unread, oldest first, dropping
+  // anything whose deadline passed while the author was elsewhere.
+  const alive = load().filter(n => !n.until || n.until > Date.now());
+  save(alive);
+  alive.forEach(render);
+
+  // A background tab should not poll at all; catch up on return.
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) clearTimeout(timer);
+    else schedule(300);
+  });
+  tick();
+
+{% if flash %}
+  // The redirect's `?msg=`, handed to the same stack as everything else so it
+  // outlives this page.
+  wmNotify({{ (flash_sev|default('success'))|tojson }}, {{ flash|tojson }});
+  // Strip it from the address bar: without this a reload re-fires the message
+  // and the author is told twice about one thing.
+  try {
+    const u = new URL(location.href);
+    u.searchParams.delete('msg');
+    u.searchParams.delete('sev');
+    history.replaceState(null, '', u.pathname + u.search + u.hash);
+  } catch (e) {}
+{% endif %}
+})();
+</script>
 </body>
 </html>

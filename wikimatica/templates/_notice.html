@@ -1,0 +1,86 @@
+{# The shared notification component — item 4a, 2026-08-28.
+
+   ONE way for the app to say something, replacing five: a `?msg=` flash that
+   printed a green tick over refusals as happily as over successes, twenty-seven
+   bare HTMLResponse dead ends, and three more besides.
+
+   The vocabulary lives in `wikimatica/notify.py` (SEVERITIES), not here, so
+   Undo (13c) and anything else that needs an icon set reuses it instead of
+   inventing a second one. Templates read it as the `sev` global.
+
+   Severity is honest: BLOCKED means the app refused on purpose and there is a
+   remedy; ERROR means something broke. Each has its own theme colour (--ok,
+   --info, --warn, --blocked, --danger) as well as its own icon and word, so
+   the difference survives both a bad recolour and a reader who cannot
+   separate two hues.
+
+   Usage:
+     {% from "_notice.html" import notice %}
+     {{ notice('blocked', 'That run is over your token cap.',
+               remedy='Tick "override the cap" on the form you just left.',
+               actions=[{'href': '/world/1/scan', 'label': 'Back to Scan'}]) }}
+
+   `severity`    one of notify.SEVERITIES; anything else renders as the default
+   `text`        the sentence the author reads
+   `remedy`      what to DO about it — the whole point of the blocked severity
+   `actions`     [{href, label}] — a dead end must always offer a way out
+   `dismissible` show the Dismiss button (false for a full-page notice)
+   `block`       true for the big full-page form, false for the inline banner
+#}
+
+{% macro notice_css() %}
+  .wm-notice { background:var(--surface); border:1px solid var(--accent);
+    border-left-width:4px; border-radius:6px; padding:0.55rem 1rem;
+    margin:0 0 1rem; font-size:0.9rem; display:flex; gap:0.75rem;
+    align-items:flex-start; }
+  .wm-notice .wm-notice-ico { font-size:1.05rem; line-height:1.35; }
+  .wm-notice .wm-notice-body { display:flex; flex-direction:column; gap:0.25rem; }
+  .wm-notice .wm-notice-word { font-weight:600; }
+  .wm-notice .wm-notice-remedy { color:var(--ink-soft); }
+  .wm-notice .wm-notice-acts { display:flex; gap:0.6rem; margin-top:0.15rem;
+    flex-wrap:wrap; }
+  .wm-notice > form, .wm-notice > button.quiet { margin-left:auto; }
+  /* One theme colour per severity. A theme that predates any of these
+     resolves it to the generic button colour on its own — see themes.py. */
+  .wm-notice.tone-ok { border-color:var(--ok); }
+  .wm-notice.tone-ok .wm-notice-ico,
+  .wm-notice.tone-ok .wm-notice-word { color:var(--ok); }
+  .wm-notice.tone-info { border-color:var(--info); }
+  .wm-notice.tone-info .wm-notice-ico,
+  .wm-notice.tone-info .wm-notice-word { color:var(--info); }
+  .wm-notice.tone-warn { border-color:var(--warn); }
+  .wm-notice.tone-warn .wm-notice-ico,
+  .wm-notice.tone-warn .wm-notice-word { color:var(--warn); }
+  .wm-notice.tone-blocked { border-color:var(--blocked); }
+  .wm-notice.tone-blocked .wm-notice-ico,
+  .wm-notice.tone-blocked .wm-notice-word { color:var(--blocked); }
+  .wm-notice.tone-danger { border-color:var(--danger); }
+  .wm-notice.tone-danger .wm-notice-ico,
+  .wm-notice.tone-danger .wm-notice-word { color:var(--danger); }
+  /* The full-page form, for a dead end that replaced a whole response. */
+  .wm-notice.wm-notice-block { padding:1.4rem 1.6rem; font-size:1rem;
+    max-width:46rem; margin:2rem auto; }
+  .wm-notice.wm-notice-block .wm-notice-ico { font-size:1.6rem; }
+  .wm-notice.wm-notice-block .wm-notice-word { font-size:1.15rem; }
+{% endmacro %}
+
+{% macro notice(severity, text, remedy=None, actions=None, dismissible=true,
+                block=false) %}
+{% set s = sev.get(severity) or sev.get('success') %}
+<div class="wm-notice tone-{{ s.tone }}{% if block %} wm-notice-block{% endif %}"
+     role="{{ 'alert' if s.tone == 'danger' else 'status' }}">
+  <span class="wm-notice-ico" aria-hidden="true">{{ s.icon }}</span>
+  <div class="wm-notice-body">
+    <span><span class="wm-notice-word">{{ s.word }}.</span> {{ text }}</span>
+    {% if remedy %}<span class="wm-notice-remedy">{{ remedy }}</span>{% endif %}
+    {% if actions %}
+    <span class="wm-notice-acts">
+      {% for a in actions %}<a href="{{ a.href }}">{{ a.label }}</a>{% endfor %}
+    </span>
+    {% endif %}
+  </div>
+  {% if dismissible %}
+  <button class="quiet" onclick="this.closest('.wm-notice').remove()">Dismiss</button>
+  {% endif %}
+</div>
+{% endmacro %}

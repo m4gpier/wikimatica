@@ -653,7 +653,7 @@ def apply_extraction(con: sqlite3.Connection, world_id: int, story_id: int,
     from . import authority as authority_mod
 
     def _resolve_thread(thread_id: int) -> None:
-        """Pay off an open thread, honoring its authority: guarded threads
+        """Pay off an open thread, honouring its authority: guarded threads
         get a Queue proposal, authorial ones stay untouched."""
         row = con.execute(
             "SELECT authority FROM threads WHERE id=? AND story_id=? "
@@ -705,7 +705,7 @@ Rules:
 - THE NAME IN A STATEMENT DOES NOT DECIDE OWNERSHIP. Split-selves usually
   self-identify by the original's name, so the text calls them ALL by it and
   many statements say the original's name while describing a split-off. Judge
-  by the identity cues (color, form, location, behavior) and by chapter: a
+  by the identity cues (colour, form, location, behaviour) and by chapter: a
   fact from before a split-off first appears belongs to the original; a fact
   matching one split-off's distinguishing cues belongs to that split-off,
   whatever name the statement uses.

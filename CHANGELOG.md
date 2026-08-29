@@ -1,5 +1,30 @@
 # Changelog
 
+<!-- How to write an entry, from 0.3.0 on:
+     Short. A list of what changed, not an explanation of why it matters.
+     Neutral third person: "Snapshots of databases", never "your database".
+     No subtitle, no opening paragraph, no closing flourish.
+     0.2.0 and earlier predate this and are left as they were. -->
+
+## 0.3.0
+
+- Wikimatica can update itself. It checks GitHub once a day, verifies the
+  download's signature, runs the new version's tests locally, and only then
+  installs it. If the new version won't start, the old one comes back.
+  Worlds are never touched. The check can be turned off in System settings,
+  Updates.
+- Snapshots of databases, and restoring a single world from one.
+- Cleanup on a schedule: logs, run history and caches. Never manuscripts.
+- A diagnostics file for bug reports, with three levels of anonymity.
+- Messages have a severity, and stay on screen across a page change.
+- 27 dead ends and 21 silent actions fixed.
+- A theme now says whether it is light or dark instead of the app guessing.
+- Appearance fixes: shadows, exported theme names, and a warning when a font
+  name isn't recognised.
+
+0.1.0 and 0.2.0 have no updater in them, so this is the last version that
+installs by hand.
+
 ## 0.2.0 — every backend gets the window, the prices get honest
 
 The first update after the public release. It closes the two things an

@@ -4,7 +4,7 @@ import html as html_mod
 from fastapi import APIRouter, Form, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 
-from .. import ai, budget, pages, runner
+from .. import ai, budget, pages, runner, web
 from ..web import db_conn, get_or_404, render
 
 router = APIRouter()
@@ -180,7 +180,9 @@ def group_generate(request: Request, world_id: int, group_id: int,
     if not allowed:
         if wants_json:
             return JSONResponse({"error": reason}, status_code=409)
-        return HTMLResponse(f"<p>Blocked: {html_mod.escape(reason)}</p>", status_code=409)
+        return web.over_cap(request, reason,
+                            f"/world/{world_id}/group/{group_id}",
+                            "Back to the group")
     run_id = runner.start_group_prose(world_id, group_id, model, override)
     if wants_json:
         return JSONResponse({"run_id": run_id, "est_seconds": est})

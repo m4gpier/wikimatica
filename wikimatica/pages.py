@@ -772,7 +772,7 @@ Recorded facts (chapter order; [key] marks the defining ones):
 {facts}
 
 FACT WEIGHTING: [key] facts get full narrative treatment, grounded in the scenes
-below. Non-key facts are CONTEXT: honor them, never contradict them, weave one in
+below. Non-key facts are CONTEXT: honour them, never contradict them, weave one in
 briefly where it fits, but never expand a non-key fact into its own paragraph.
 
 MANUSCRIPT SCENES (verbatim source text behind the key facts):
@@ -1540,7 +1540,11 @@ FACT_CATEGORIES = [
         "believes knows thinks worships fears wants plans hopes dreams goal refuses "
         "intends considers views loves hates trusts".split())),
     ("Deeds & events", frozenset(
-        "killed fought defeated traveled arrived escaped attacked defended destroyed "
+        # Both spellings of travel: these words are matched against the
+        # author's own manuscript, so a British "travelled" that is not
+        # listed is simply never found.
+        "killed fought defeated traveled travelled arrived escaped attacked "
+        "defended destroyed "
         "saved rescued built founded led won lost died beheaded smashed caught".split())),
 ]
 

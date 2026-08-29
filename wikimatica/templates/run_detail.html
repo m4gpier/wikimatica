@@ -17,6 +17,18 @@
   {% elif run.detail.stopping and run.status == 'running' %}
   <span class="pill warn">stopping…</span>
   {% endif %}
+  {# Everything this run did, as one readable file, and the folder opened on
+     it. Sits with the pills because that is where the run's identity is. #}
+  <form method="post" action="/world/{{ world.id }}/runs/{{ run.id }}/export_log"
+        class="inline" style="margin-left:auto; gap:0.4rem"
+        onsubmit="return this.level.value !== 'names' || confirm('This file will contain your world\'s name and your characters\' names.\n\nIt is fine to keep, but do not attach it to anything public. Export it again as “ID Listed” for a version that is safe to send.\n\nWrite it anyway?')">
+    <select name="level" title="How much to hide before writing the file">
+      <option value="ids" selected>ID Listed</option>
+      <option value="sweep">Fully Anonymised</option>
+      <option value="names">Fully Named (keep it local)</option>
+    </select>
+    <button title="Write this run out as a plain text file and open the folder it is in.">EXPORT LOG</button>
+  </form>
 </div>
 
 <div class="card">

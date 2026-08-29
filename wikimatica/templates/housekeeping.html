@@ -1,0 +1,136 @@
+{% extends "base.html" %}
+{% from "_notice.html" import notice %}
+{% block title %}Cleanup · Wikimatica{% endblock %}
+
+{# "prevent databases from bloating and requiring manual cleanup" — so the
+   policy is visible and adjustable here, and what it WOULD remove is counted
+   on screen before anything is pressed. #}
+
+{% block content %}
+<p style="margin:0"><a href="/settings">&larr; System settings</a></p>
+<h1 style="margin-bottom:0.15rem">Cleanup</h1>
+<p class="muted" style="margin:0.2rem 0 1rem">Wikimatica keeps logs, run
+  history and caches as it works. None of it is your writing, and it can be
+  cleared out on a schedule you set.</p>
+
+{{ notice('info',
+   'A cleanup never touches your record.',
+   remedy='Facts, entities, articles, relationships, aliases, chapters, notes '
+          'and threads are not on the list below and cannot be. It removes '
+          'logs, counters and caches — things the app can rebuild or does not '
+          'need any more. A snapshot is taken first regardless.',
+   dismissible=false) }}
+
+<div class="card">
+  <div class="row" style="align-items:baseline">
+    <h2 style="margin:0">What would be cleared</h2>
+    <span class="muted" style="margin-left:auto">database is
+      <strong>{{ survey.db_mb }} MB</strong></span>
+  </div>
+
+  {% if not survey.total %}
+  <p class="muted" style="margin:0.6rem 0 0">Nothing yet. Everything is inside
+    the windows you have set below, which is what you want to see.</p>
+  {% else %}
+  <table style="margin-top:0.5rem">
+    {% for i in survey['items'] %}
+    {% if i.n %}
+    <tr>
+      <td class="mono" style="text-align:right; width:5rem">{{ i.n }}</td>
+      <td><strong>{{ i.label }}</strong><br>
+        <span class="muted" style="font-size:0.86rem">{{ i.why }}</span></td>
+    </tr>
+    {% endif %}
+    {% endfor %}
+  </table>
+  <form method="post" action="/housekeeping/run" style="margin-top:0.8rem"
+        onsubmit="return confirm('Clear {{ survey.total }} old log and cache entries?\n\nYour facts, entities and articles are not affected, and a snapshot is taken first.')">
+    <button>Clean up {{ survey.total }} things</button>
+  </form>
+  {% endif %}
+</div>
+
+<div class="card">
+  <div class="row" style="align-items:baseline">
+    <h2 style="margin:0">Snapshots</h2>
+    <span class="muted" style="margin-left:auto">
+      {{ snaps|length }} kept &middot;
+      <strong>{{ snaps|sum(attribute='size_mb')|round(1) }} MB</strong></span>
+  </div>
+  <p class="muted" style="margin:0.2rem 0 0.6rem">Copies of the whole database,
+    taken automatically before anything risky. These are what a restore reads
+    from &mdash; deleting them frees space and cannot be undone.</p>
+
+  <form method="post" action="/housekeeping/policy" style="margin:0 0 0.8rem">
+    <label>Keep the newest
+      <input type="number" name="prune_backups_keep" min="1" max="200"
+             value="{{ survey.policy.prune_backups_keep }}" style="width:4.5rem">
+      snapshots</label>
+    <button style="margin-left:0.4rem">Save</button>
+    <span class="muted" style="font-size:0.85rem; display:block; margin-top:0.25rem">
+      &mdash; older ones are removed as new ones are taken</span>
+  </form>
+
+  {% if not snaps %}
+  <p class="muted" style="margin:0">None yet. One is taken before the next
+    cleanup, restore or upgrade.</p>
+  {% else %}
+  <form method="post" action="/housekeeping/snapshots/delete">
+    <table style="width:100%">
+      {% for s in snaps %}
+      <tr>
+        <td style="width:1.6rem; vertical-align:top; padding-top:0.35rem">
+          <input type="checkbox" name="name" value="{{ s.name }}"
+                 id="snap{{ loop.index }}"></td>
+        <td><label for="snap{{ loop.index }}">
+          <strong>{{ s.when|ts }}</strong>
+          {%- if s.label %} &middot; {{ s.label }}{% endif %}
+          <span class="muted">&middot; {{ s.size_mb }} MB</span></label><br>
+          <span class="muted" style="font-size:0.86rem">
+          {%- if not s.readable %}unreadable &mdash; safe to remove
+          {%- elif s.last_run %}after {{ s.last_run.kind }}
+            {%- if s.last_run.world %} on {{ s.last_run.world }}{% endif %}
+          {%- else %}no runs recorded{% endif %}
+          {%- if s.worlds %} &middot; {{ s.worlds|length }}
+            world{{ '' if s.worlds|length == 1 else 's' }}{% endif %}</span></td>
+      </tr>
+      {% endfor %}
+    </table>
+    <div class="row" style="margin-top:0.7rem; gap:0.5rem">
+      <button onclick="return confirm('Delete the ticked snapshots permanently?')">
+        Delete selected</button>
+      <button name="scope" value="all" class="danger"
+              onclick="return confirm('Delete ALL {{ snaps|length }} snapshots permanently? There will be nothing left to restore from.')">
+        Delete all {{ snaps|length }}</button>
+    </div>
+  </form>
+  {% endif %}
+</div>
+
+<div class="card">
+  <h2 style="margin-top:0">How long to keep things</h2>
+  <form method="post" action="/housekeeping/policy">
+    <p style="margin:0.4rem 0"><label>Keep run history for
+      <input type="number" name="prune_runs_days" min="1" max="3650"
+             value="{{ survey.policy.prune_runs_days }}" style="width:5rem"> days</label>
+      <span class="muted" style="font-size:0.85rem">&mdash; and always keep at
+        least
+        <input type="number" name="prune_runs_min" min="0" max="1000"
+               value="{{ survey.policy.prune_runs_min }}" style="width:4.5rem">
+        of the most recent, however old</span></p>
+    <p style="margin:0.4rem 0"><label>Keep the token ledger for
+      <input type="number" name="prune_tokens_days" min="1" max="3650"
+             value="{{ survey.policy.prune_tokens_days }}" style="width:5rem"> days</label>
+      <span class="muted" style="font-size:0.85rem">&mdash; your budget window
+        is measured in hours, so older entries are history rather than
+        accounting</span></p>
+    <p style="margin:0.4rem 0"><label>Keep per-call logs for
+      <input type="number" name="prune_call_logs_days" min="1" max="3650"
+             value="{{ survey.policy.prune_call_logs_days }}" style="width:5rem"> days</label>
+      <span class="muted" style="font-size:0.85rem">&mdash; one file per LLM
+        call, for looking at what was sent. Useful for a run that just
+        happened; rarely for one last month</span></p>
+    <button style="margin-top:0.4rem">Save</button>
+  </form>
+</div>
+{% endblock %}

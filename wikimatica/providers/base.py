@@ -168,6 +168,36 @@ def log_call(provider: str, model: str, prompt: str, response_text: str,
     return path.name
 
 
+# ---------- "nobody said" is not the same as "no limit" ----------
+#
+# THE MECHANISM THAT PRODUCED ITEM 2a, named so it cannot recur (item 6b).
+# `context_limit()` returned None on the base class, and None legitimately
+# means "unbounded, do not restructure the prompt". So "nobody implemented
+# this" and "this backend has no limit" were THE SAME VALUE, and the fit
+# ladder read the first as the second and switched itself off — on three of
+# four provider families, with no error anywhere and no test to notice.
+#
+# UNKNOWN is what an unconsidered capability returns. It is never a valid
+# answer: a provider must either give a real one or decline ON PURPOSE by
+# returning None, and the conformance test fails on anything still holding
+# this. A sixth provider therefore cannot inherit a silent default — it
+# inherits a loud one.
+class _Unknown:
+    __slots__ = ()
+
+    def __repr__(self):
+        return "UNKNOWN (this provider has not answered)"
+
+    def __bool__(self):
+        # Falsey, so `if not limit:` in existing callers keeps treating an
+        # unanswered capability as "do nothing" rather than crashing. The
+        # test is what makes it loud; the runtime stays forgiving.
+        return False
+
+
+UNKNOWN = _Unknown()
+
+
 # ---------- context windows ----------
 
 def window_for(model: str, table: dict, default: int, overrides=None) -> int:
@@ -214,26 +244,32 @@ class Provider:
         'output_tokens', 'estimated', 'log_name'}. Raises ClaudeError."""
         raise NotImplementedError
 
-    def context_limit(self, model: str = "") -> int | None:
-        """Tokens one call must fit inside, PROMPT AND ANSWER TOGETHER, or None
-        when the window is genuinely unknowable. Prompt assembly asks for this
-        BEFORE it builds anything, so material that will not fit can be
-        digested down instead of discovered as an overflow at send time.
+    def context_limit(self, model: str = ""):
+        """Tokens one call must fit inside, PROMPT AND ANSWER TOGETHER.
 
-        None is the honest answer for a backend that could be proxying to
-        anything (agent_cli), and it switches the fit ladder off entirely.
+        Three possible answers, and the whole point of item 6b is that they
+        are three rather than two:
+          a number  the window to fit inside
+          None      DECLINED ON PURPOSE — this backend could be proxying to
+                    anything, so the fit ladder switches off
+          UNKNOWN   nobody has considered this provider. Never valid; the
+                    conformance test fails on it.
+
         A provider that knows its own catalogue should answer with a number
         even for an id it does not recognise: see window_for()."""
-        return None
+        return UNKNOWN
 
     def health(self, live: bool = False) -> list[dict]:
         """Structured preflight checks: [{check, ok, detail, fix}].
         live=True may spend tokens (a tiny test call)."""
         return []
 
-    def list_models(self) -> list[str] | None:
-        """Model ids the backend reports, or None when not discoverable."""
-        return None
+    def list_models(self):
+        """Model ids the backend reports.
+
+        A list, or None to DECLINE ON PURPOSE (a subprocess CLI has no
+        catalogue to ask), or UNKNOWN if nobody has considered it."""
+        return UNKNOWN
 
     # shared helpers for health checks
     def _check(self, check: str, ok: bool, detail: str, fix: str = "") -> dict:

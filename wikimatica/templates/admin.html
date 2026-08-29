@@ -10,6 +10,7 @@ limits are shared by every world and live in
   <a href="#sources">Sources &amp; structure</a>
   <a href="#types">Entity types</a>
   <a href="#maintenance">Maintenance &amp; export</a>
+  <a href="#restore">Restore</a>
   <a href="#danger" style="color:var(--danger)">Danger zone</a>
 </p>
 
@@ -195,6 +196,16 @@ once; it belongs to the world it describes.</p>
            title="Graph & pill color — pre-picked to differ from the types you already have">
     <button class="quiet">Add type</button>
   </form>
+</div>
+
+<h2 id="restore">Restore</h2>
+<div class="card">
+  <p class="muted" style="margin-top:0">Wikimatica keeps a copy of its database
+    every time it starts, and before anything destructive. If a scan or a
+    cleanup has damaged this world's record, you can put it back — this world
+    only, and it shows you exactly what it would replace first.</p>
+  <a href="/world/{{ world.id }}/restore"><button type="button">Restore
+    {{ world.name }} from a snapshot</button></a>
 </div>
 
 <h2 id="danger" style="color:var(--danger)">Danger zone</h2>

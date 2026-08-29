@@ -1,0 +1,137 @@
+{% extends "base.html" %}
+{% from "_notice.html" import notice %}
+{% block title %}Diagnostics · Wikimatica{% endblock %}
+
+{# His rule for item 5b: show the author exactly what is in the file before it
+   saves. So this page IS the file, rendered. The one difference runs in the
+   author's favour: the ids are resolved back to NAMES here, locally, and the
+   downloaded copy does not carry them — what is on screen is slightly more
+   than what leaves the machine, never less. #}
+
+{% block content %}
+<h1 style="margin-bottom:0.15rem">Diagnostics</h1>
+<p class="muted" style="margin:0.2rem 0 1rem">If something is going wrong and
+  you want help with it, this is the file to attach. Everything in it is
+  below, so you can see what you would be sending.</p>
+
+{% if leaks %}
+{{ notice('error', 'This file appears to contain names from your world: '
+          + leaks|join(', ') + '.',
+          remedy='That should not happen, and it is worth reporting on its '
+                 'own. Do not send this file.', dismissible=false) }}
+{% elif level == 'names' %}
+{{ notice('warning',
+          'This file will name your world and your characters.',
+          remedy='It is fine to keep on this computer. Do not attach it to an '
+                 'issue or paste it anywhere public: pick one of the other '
+                 'two settings for that.', dismissible=false) }}
+{% elif level == 'sweep' %}
+{{ notice('success',
+          'Every name in your world has been searched for and removed, '
+          'wherever it appeared.',
+          remedy='Ordinary words may have gone with them where a character '
+                 'shares one. Safe to send without reading it first.',
+          dismissible=false) }}
+{% else %}
+{{ notice('success',
+          'No names, no keys, no manuscript text, and no file paths.',
+          remedy='Your characters appear only as numbers. The names below are '
+                 'filled in on this screen from your own database, and are '
+                 'not in the file.', dismissible=false) }}
+{% endif %}
+
+<div class="card">
+  {# The tier is chosen HERE, and the page below re-renders as the file it
+     would actually write — so the choice is never made blind. #}
+  <strong>How much to hide</strong>
+  <form method="get" action="/diagnostics" style="margin:0.4rem 0 0.2rem">
+    {% for lv in levels %}
+    <p style="margin:0.35rem 0">
+      <label>
+        <input type="radio" name="level" value="{{ lv }}"
+               onchange="this.form.submit()"
+               {{ 'checked' if lv == level }}>
+        <strong>{{ level_labels[lv] }}</strong>
+        {% if lv == 'ids' %}<span class="pill ok"
+          style="font-size:0.7rem">default</span>{% endif %}
+      </label><br>
+      <span class="muted" style="margin-left:1.4rem; font-size:0.86rem">{{ level_help[lv] }}</span>
+    </p>
+    {% endfor %}
+    <noscript><button type="submit">Apply</button></noscript>
+  </form>
+  <div class="row" style="align-items:center; margin-top:0.6rem">
+    <div>
+      <strong>wikimatica-diagnostics.json</strong>
+      <span class="muted">· {{ data.events|length }} recent events,
+        {{ data.runs|length }} runs</span>
+    </div>
+    <a href="/diagnostics.json?level={{ level }}" style="margin-left:auto"
+       {% if level == 'names' %}onclick="return confirm('This file will name your world and your characters.\n\nIt is fine to keep. Do not attach it to anything public.\n\nSave it anyway?')"{% endif %}>
+      <button type="button" {{ 'class=danger' if level == 'names' }}>Save the file</button></a>
+  </div>
+</div>
+
+<div class="card">
+  <h2 style="margin-top:0">This copy of Wikimatica</h2>
+  <table>
+    <tr><th>Version</th><td class="mono">{{ data.wikimatica }}</td></tr>
+    <tr><th>Python</th><td class="mono">{{ data.python }}</td></tr>
+    <tr><th>System</th><td class="mono">{{ data.platform }}</td></tr>
+    <tr><th>Backend in use</th><td class="mono">{{ data.active_provider }}</td></tr>
+    <tr><th>Size of world</th><td class="mono">
+      {% for k, v in data.counts.items() %}{{ v if v is not none else '?' }} {{ k }}{{ ', ' if not loop.last }}{% endfor %}
+    </td></tr>
+  </table>
+</div>
+
+<div class="card">
+  <h2 style="margin-top:0">Health
+    <span class="pill {{ 'ok' if data.health.ok else 'bad' }}"
+          style="font-size:0.75rem; vertical-align:middle">{{ 'all good' if data.health.ok else 'problems' }}</span></h2>
+  {% for c in data.health.checks %}
+  <p style="margin:0.25rem 0">{{ '✓' if c.ok else '✗' }}
+    <strong>{{ c.check.replace('_', ' ') }}</strong>
+    <span class="muted">{{ c.detail }}</span>
+    {% if not c.ok and c.fix %}<br><span class="muted"
+      style="margin-left:1.1rem">{{ c.fix }}</span>{% endif %}</p>
+  {% endfor %}
+</div>
+
+<div class="card">
+  <h2 style="margin-top:0">What went wrong recently</h2>
+  {% set failed = events | selectattr('status', 'equalto', 'failed') | list %}
+  {% if not failed %}
+  <p class="muted">Nothing has failed in the last {{ events|length }} events.</p>
+  {% else %}
+  {# The explanation leads and the backend's own words follow, so nothing is
+     hidden — only led with. #}
+  {% for e in failed[:12] %}
+  <div style="margin:0.6rem 0; padding-left:0.7rem; border-left:2px solid var(--danger)">
+    <div>
+      <strong>{{ e.name or (e.target_kind ~ ' ' ~ e.target_id) or 'a step' }}</strong>
+      <span class="muted">· run {{ e.run_id }}</span>
+      {% if not e.name and e.target_id %}
+      <span class="muted" style="font-size:0.8rem">(the file says
+        “{{ e.target_kind }} {{ e.target_id }}”)</span>
+      {% endif %}
+    </div>
+    {% if e.explained %}
+    <div style="margin:0.2rem 0"><strong>{{ e.explained.text }}</strong></div>
+    <div class="muted">{{ e.explained.remedy }}</div>
+    {% endif %}
+    <details style="margin-top:0.25rem">
+      <summary class="muted" style="font-size:0.85rem">what the backend said</summary>
+      <p class="mono" style="font-size:0.8rem; white-space:pre-wrap; margin:0.3rem 0 0">{{ e.error }}</p>
+    </details>
+  </div>
+  {% endfor %}
+  {% endif %}
+</div>
+
+<div class="card">
+  <h2 style="margin-top:0">The whole file</h2>
+  <p class="muted" style="margin-top:0">Exactly what “Save the file” writes.</p>
+  <textarea class="mono" rows="18" style="width:100%" readonly>{{ raw }}</textarea>
+</div>
+{% endblock %}

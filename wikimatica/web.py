@@ -9,11 +9,16 @@ from fastapi import HTTPException, Request
 from fastapi.responses import HTMLResponse
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 
-from . import ai, budget, db
+from . import ai, budget, db, notify
 
 ROOT = Path(__file__).resolve().parent.parent
 MANUSCRIPTS_DIR = ROOT / "manuscripts"
 EXPORT_DIR = ROOT / "wiki_export"
+# Run logs sit under the export folder rather than in a third top-level
+# directory: "files Wikimatica made for me" is already a place the author
+# knows, and one more folder beside the manuscripts is one more thing to
+# explain.
+RUN_LOG_DIR = EXPORT_DIR / "run logs"
 PORTRAITS_DIR = ROOT / "portraits"
 PORTRAIT_EXTS = (".png", ".jpg", ".jpeg", ".webp", ".gif")
 TYPE_ORDER = ["character", "location", "faction", "concept", "item"]
@@ -100,6 +105,55 @@ jinja_env = Environment(
 )
 # Templates parse a drift flag's quoted spellings through this.
 jinja_env.filters["drift_spellings"] = lambda d: drift_spellings(d)
+
+
+def _hexof(value: str) -> str:
+    """A colour well can only show #rrggbb, and half the theme variables are
+    rgba(). Showing '#888888' for every shadow made the picker a liar: the
+    swatch never matched the colour and picking from it destroyed the alpha."""
+    v = str(value or "").strip()
+    if len(v) == 7 and v.startswith("#"):
+        return v
+    m = re.match(r"rgba?\(([^)]*)\)", v, re.I)
+    if m:
+        parts = [p.strip() for p in m.group(1).split(",")]
+        try:
+            r, g, b = (max(0, min(255, int(float(x)))) for x in parts[:3])
+            return f"#{r:02x}{g:02x}{b:02x}"
+        except (ValueError, TypeError):
+            pass
+    if len(v) == 4 and v.startswith("#"):        # #abc
+        return "#" + "".join(c * 2 for c in v[1:])
+    return "#888888"
+
+
+def _alphaof(value: str):
+    """The alpha in an rgba(), or None when the value has none — which is what
+    decides whether a row gets an opacity slider at all."""
+    m = re.match(r"rgba\(([^)]*)\)", str(value or "").strip(), re.I)
+    if not m:
+        return None
+    parts = [p.strip() for p in m.group(1).split(",")]
+    if len(parts) < 4:
+        return None
+    try:
+        return max(0.0, min(1.0, float(parts[3])))
+    except (ValueError, TypeError):
+        return None
+
+
+jinja_env.filters["hexof"] = _hexof
+# "2026-08-29 13:33" reads; a float does not.
+jinja_env.filters["ts"] = lambda t: (
+    time.strftime("%Y-%m-%d %H:%M", time.localtime(t)) if t else "-")
+jinja_env.filters["alphaof"] = _alphaof
+# The notification vocabulary (icon, word, tone per severity) lives in
+# notify.py so Python and the templates cannot drift apart, and so 13c's
+# Undo reuses this icon set rather than inventing a second one.
+jinja_env.globals["sev"] = notify.SEVERITIES
+# Sample copy for the Appearance specimen, so every severity is on
+# screen while a theme is being edited.
+jinja_env.globals["SPEC_NOTICE"] = notify.SPECIMEN
 
 
 # --- Nav registry -------------------------------------------------------
@@ -189,6 +243,10 @@ NAV_GROUPS = [
                  "backends, models, budgets, and run options."},
         {"path": "/help", "label": "Help", "tier": "primary",
          "help": "What every page does and how the pieces fit together."},
+        {"path": "/runs", "label": "Runs", "tier": "more", "exact": True,
+         "qs": "Runs across every world",
+         "help": "Every scan, refine and generate this install has ever done, "
+                 "newest first, with what each cost and what failed."},
         {"path": "/logs", "label": "Call logs", "tier": "more",
          "help": "Every LLM call verbatim: the exact prompt, response, and tokens."},
     ]},
@@ -295,7 +353,13 @@ def render(request: Request, name: str, **ctx) -> HTMLResponse:
         ctx.setdefault("model_speeds", _speeds)
         theme_css, theme = themes.active_css(con)
         ctx.setdefault("theme_css", theme_css)
-        ctx.setdefault("theme_has_dark", bool(theme.get("dark")))
+        # What the theme DECLARES, not what its file happens to hold.
+        ctx.setdefault("theme_mode_decl",
+                       themes.clean_mode(theme.get("mode"), theme))
+        ctx.setdefault("theme_has_dark", ctx["theme_mode_decl"] == "both")
+        # Whatever families this theme actually names, so a font the
+        # author chose is a font the browser is given.
+        ctx.setdefault("google_fonts", themes.google_families(theme))
         # Browser chrome (mobile address bar, PWA titlebar) matches the page:
         # the ACTIVE theme's paper, per mode, not one fixed brand color.
         _light = (theme.get("vars") or {}).get("paper") or "#ffffff"
@@ -326,13 +390,127 @@ def render(request: Request, name: str, **ctx) -> HTMLResponse:
     ctx["nick"] = (lambda m:
                    _nicks.get(m) or (ai._short(ai.parse_selector(m)[1]) if m else m))
     ctx.setdefault("nav_groups", NAV_GROUPS)
-    # Routes flash outcomes by redirecting with ?msg=; base.html shows it.
+    # Routes flash outcomes by redirecting with ?msg=; base.html shows it
+    # through the shared notice component. `sev` rides alongside so a refusal
+    # stops rendering with a success tick, which is what it did for 25 routes.
     ctx.setdefault("flash", request.query_params.get("msg", ""))
+    ctx.setdefault("flash_sev",
+                   notify.clean(request.query_params.get("sev")))
     ctx["reader_mode"] = request.cookies.get("reader_mode") == "1"
-    mode = request.cookies.get("theme_mode", "auto")
-    ctx["theme_mode"] = mode if mode in ("light", "dark") else "auto"
+    # FOLLOWING THE SYSTEM IS OPT-IN (his call, 2026-08-29). It used to be
+    # the default, which meant a theme the author had chosen and looked at
+    # could turn into its dark variant on its own, at dusk, without anyone
+    # asking for that. A theme is a choice; changing it should be one too.
+    mode = request.cookies.get("theme_mode", "light")
+    mode = mode if mode in ("light", "dark", "auto") else "light"
+    # A theme with ONE look overrides the viewer's preference, because there
+    # is nothing to switch to: asking a dark-only theme to be light produced
+    # a light attribute over a dark palette, which changed nothing and made
+    # the control look broken. The theme's own declaration wins.
+    decl = ctx.get("theme_mode_decl", "light")
+    # TWO DIFFERENT THINGS, and conflating them made the picker look broken.
+    #
+    #   theme_pref  what the AUTHOR chose. An app-wide preference for how
+    #               Wikimatica handles light and dark, kept whatever theme
+    #               happens to be on. Picking "light" while a dark-only theme
+    #               is active must still record "light" — it is a standing
+    #               instruction, not a request about this one theme.
+    #   theme_mode  what actually RENDERS. A single-look theme has nothing to
+    #               switch to, so it wins here and only here.
+    #
+    # Showing the resolved value in the picker made his choice look rejected:
+    # he clicked light on a dark-only theme and the dark button stayed lit.
+    ctx["theme_pref"] = mode
+    ctx["theme_mode"] = mode if decl == "both" else decl
     ctx["current_path"] = request.url.path
-    # One-shot status banner: redirects append ?msg=… so actions (exports,
-    # reindex…) can confirm what happened instead of finishing silently.
-    ctx.setdefault("flash", request.query_params.get("msg"))
     return HTMLResponse(jinja_env.get_template(name).render(**ctx))
+
+
+# --- how the app talks back (item 4a) -----------------------------------
+# Two entry points, one vocabulary. Routes stop hand-building `?msg=` URLs and
+# stop returning bare HTML, so severity, placement and dismissal are decided in
+# one place instead of at 60-odd call sites.
+
+def flash(path: str, msg: str, severity: str = notify.DEFAULT_SEVERITY):
+    """Redirect somewhere, saying what just happened. The 303 matters: it turns
+    a POST into a GET so a refresh cannot resubmit the action."""
+    from fastapi.responses import RedirectResponse
+    return RedirectResponse(notify.flash_url(path, msg, severity),
+                            status_code=303)
+
+
+def notice(request: Request, severity: str, text: str, remedy: str = "",
+           actions: list[dict] | None = None, status_code: int = 200,
+           title: str = "", **ctx) -> HTMLResponse:
+    """A whole page that says why something did not happen, inside the app's
+    own chrome rather than as a bare `<p>` on a white background.
+
+    ALWAYS give it a way out. Twenty-seven dead ends replaced by this; a good
+    third of them offered no link at all, so the only exit was the back button
+    — and after a POST that re-posts. `actions` defaults to the referring page
+    for exactly that reason. A 'blocked' notice should also carry a `remedy`
+    naming what to change, because a refusal the author cannot act on is only
+    marginally better than a silent one."""
+    if actions is None:
+        back = request.headers.get("referer")
+        actions = [{"href": back, "label": "Go back"}] if back else []
+    severity = notify.clean(severity)
+    # Through render(), not a bare template call: a dead end that loses the
+    # sidebar, the theme and the world is still a dead end. It only stops
+    # looking like the app at the moment the author most needs orientation.
+    page = render(request, "notice.html", severity=severity, text=text,
+                  remedy=remedy, actions=actions,
+                  page_title=title or notify.SEVERITIES[severity]["word"],
+                  **ctx)
+    return HTMLResponse(page.body, status_code=status_code,
+                        media_type="text/html")
+
+
+def reveal(path) -> bool:
+    """Open a folder in the desktop's own file manager. True if it opened.
+
+    Wikimatica serves only on localhost, so "the server" and "the author's
+    machine" are the same computer and this is the one place where opening a
+    window is the right answer rather than a security problem. It is always
+    user-initiated, and the path is always one the app itself just wrote —
+    never anything that came in on a request.
+
+    Failure is fine and expected: a headless machine, a locked-down desktop,
+    or a platform nobody thought of. The caller falls back to telling the
+    author the path instead."""
+    import subprocess
+    import sys as _sys
+    from pathlib import Path
+
+    folder = Path(path)
+    folder = folder if folder.is_dir() else folder.parent
+    try:
+        if _sys.platform == "win32":
+            import os
+            os.startfile(str(folder))                     # noqa: S606
+        elif _sys.platform == "darwin":
+            subprocess.Popen(["open", str(folder)])
+        else:
+            subprocess.Popen(["xdg-open", str(folder)])
+        return True
+    except Exception:
+        return False
+
+
+def over_cap(request: Request, reason: str, back: str = "",
+             label: str = "Back", scope: str = "") -> HTMLResponse:
+    """The token cap refused a run. Thirteen routes said this in their own
+    words, five of them with no link out at all, and none of them mentioned
+    the checkbox that would have let the run proceed.
+
+    This is the whole point of a 'blocked' severity as distinct from 'error':
+    nothing is broken, the app is doing exactly what it was told to, and there
+    are two things the author can do about it. Say both."""
+    return notice(
+        request, "blocked",
+        f"{scope}{reason}" if scope else reason,
+        remedy='Tick "override cap" on the form you just left to run it '
+               "anyway, or raise the cap in Settings.",
+        actions=([{"href": back, "label": label}] if back else [])
+                + [{"href": "/settings", "label": "Settings"}],
+        status_code=409, title="Over the token cap")

@@ -115,6 +115,12 @@ API key into a settings box once, or install a local model yourself.
    to approve, merge, or throw out. Nothing becomes an article without your
    say-so.
 
+**One thing that talks to the internet on its own:** once a day, Wikimatica
+asks GitHub whether a newer version exists. That request carries no account,
+no identifier and nothing about your worlds -- the version comparison happens
+on your machine. Nothing else leaves it. Turn it off in one click under
+System settings -> Updates.
+
 ## What it does not do
 
 Worth knowing before you start:

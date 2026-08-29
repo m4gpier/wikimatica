@@ -1,6 +1,34 @@
 {% extends "base.html" %}
 {% block title %}Library · Wikimatica{% endblock %}
 {% block content %}
+{% if show_update %}
+{# Only when the majorish rule says so -- a patch release sits quietly in
+   Settings instead. Dismissible per version: hiding 0.3.0 does not hide
+   0.4.0, because the next one has something new to say. #}
+<div class="card" id="wm-update-banner"
+     style="border-left:4px solid var(--accent)">
+  <div class="row" style="align-items:baseline; gap:0.6rem">
+    <div>
+      <strong>Wikimatica {{ upd.latest }} is available.</strong>
+      {% if upd.priority == 'required' %}The project has marked this one
+      important.{% endif %}
+      <span class="muted">You have {{ version }}.</span>
+    </div>
+    <span style="margin-left:auto; white-space:nowrap">
+      <a href="/settings#updates"><button type="button">See what changed</button></a>
+      {# Dismissing is not worth a page load. The banner goes at once and the
+         choice is recorded in the background, which is how every other
+         notice in this app behaves. The form is still a real form, so the
+         no-JS path posts and redirects as before. #}
+      <form method="post" action="/updates/dismiss" style="display:inline"
+            onsubmit="fetch(this.action, {method:'POST', keepalive:true});
+                      document.getElementById('wm-update-banner').remove();
+                      return false;">
+        <button class="ghost" type="submit">Not now</button></form>
+    </span>
+  </div>
+</div>
+{% endif %}
 <div class="row" style="align-items:baseline">
   <h1 style="margin:0">Library</h1>
   <span class="row" style="margin-left:auto; gap:0.4rem">
@@ -86,8 +114,22 @@ async function startLocal(btn, kind) {
       method: 'POST', body: new URLSearchParams({ kind }) });
     const data = await r.json();
     note.textContent = data.detail || (data.ok ? 'running' : 'failed');
-    if (data.ok && kind !== 'custom') location.reload();
-  } catch (e) { note.textContent = 'failed: ' + e; btn.disabled = false; }
+    // The reload wiped that note, so a successful start said nothing at all.
+    // A flash cannot help here either: the outcome has to survive the reload,
+    // so it is carried as one.
+    if (data.ok && kind !== 'custom') {
+      location.href = location.pathname + '?msg='
+        + encodeURIComponent(data.detail || 'The local LLM server is running.');
+      return;
+    }
+    if (data.ok) { wmNotify('success', data.detail || 'The local LLM server is running.'); return; }
+    wmNotify('error', data.detail || 'The local LLM server did not start.');
+    btn.disabled = false;
+  } catch (e) {
+    note.textContent = '';
+    wmNotify('error', 'The local LLM server did not start: ' + e);
+    btn.disabled = false;
+  }
 }
 </script>
 {% endif %}

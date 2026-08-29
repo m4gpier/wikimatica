@@ -93,4 +93,36 @@ assert budget._speed_factor("gemini-3.7-flash") == 0.7
 assert budget._speed_factor("llama3:8b") == 1.0, "a local model has no tier"
 print("speed factors match real model ids OK")
 
+
+# --- a new provider key must reach an EXISTING install --------------------
+# DEFAULT_SETTINGS reaches the database through INSERT OR IGNORE, which never
+# touches an existing row. That is right for a value the author tuned, and
+# wrong for a key that did not exist when they installed: every new provider
+# setting would land on fresh installs only. `context_limits` exposed it —
+# present in the defaults, absent from every real database including his.
+import json as _json  # noqa: E402
+
+con2 = db.connect()
+blob = _json.loads(db.get_setting(con2, "provider_gemini_api"))
+blob.pop("context_limits", None)          # an install that predates the key
+blob["max_output_tokens"] = 999           # ...and a value the author tuned
+blob["models"] = ["their-own-choice"]
+db.set_setting(con2, "provider_gemini_api", _json.dumps(blob))
+con2.commit()
+
+db._merge_new_provider_keys(con2)
+con2.commit()
+after = _json.loads(db.get_setting(con2, "provider_gemini_api"))
+
+assert "context_limits" in after, \
+    "a key added in a later version must reach an install already running"
+assert after["max_output_tokens"] == 999, \
+    "a tuned value must NEVER be reverted by an upgrade"
+assert after["models"] == ["their-own-choice"], "nor a chosen model list"
+# Running it twice must change nothing further.
+db._merge_new_provider_keys(con2)
+con2.commit()
+assert _json.loads(db.get_setting(con2, "provider_gemini_api")) == after
+print("new provider keys reach existing installs, tuned values survive OK")
+
 print("test_model_costs OK")

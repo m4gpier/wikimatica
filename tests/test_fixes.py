@@ -203,7 +203,7 @@ print("backup + scan badge OK")
 
 # All-worlds runs view: toggle + world column.
 r = c.get("/world/1/runs?all=1")
-assert r.status_code == 200 and "all worlds" in r.text and "<th>World</th>" in r.text
+assert r.status_code == 200 and "every world" in r.text and "<th>World</th>" in r.text
 r = c.get("/world/1/runs")
 assert "<th>World</th>" not in r.text, "world column only in the all view"
 

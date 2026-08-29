@@ -1,14 +1,106 @@
 """Runs, token history, and the call logs (what was actually sent to Claude)."""
 import json
+import time
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Form, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 
-from .. import budget, runner
+from .. import budget, diagnostics, runner, web
 from ..ai import LOG_DIR as CALL_LOG_DIR
 from ..web import db_conn, get_or_404, render
 
 router = APIRouter()
+
+# How a run's kind reads to the author. The table stores four machine words;
+# these are what the persistent indicator says out loud.
+RUN_VERBS = {"scan": "Scanning", "refine": "Refining",
+             "generate": "Writing articles", "rebuild": "Rebuilding"}
+
+
+# How long a finished run stays announced. Long enough to be seen after
+# walking away from the machine for a moment; short enough that coming back an
+# hour later does not greet you with news you already knew.
+FINISHED_WINDOW_S = 120
+
+
+@router.get("/running.json")
+def running():
+    """Everything running right now, and anything that just finished (4c).
+
+    A run outlives the page that launched it: the run modal only exists while
+    you are standing on that page with it open, so navigating away used to
+    lose sight of a scan entirely — it kept going, invisibly, and the only way
+    back was to remember which world's Runs page to open. Worse, NOTHING
+    announced completion, so a finished run was as silent as a running one.
+
+    Deliberately world-agnostic and cheap: the progress numbers come out of
+    the same `detail` blob the run modal already reads, so there is no second
+    source of truth about how far along a run is."""
+    now = time.time()
+
+    def shape(r, d):
+        done, total = int(d.get("done") or 0), int(d.get("total") or 0)
+        return {
+            "id": r["id"], "world_id": r["world_id"],
+            "world": r["world"] or "",
+            "verb": RUN_VERBS.get(r["kind"], r["kind"]),
+            "done": done, "total": total,
+            "failed": int(d.get("failed") or 0),
+            "stage": d.get("stage") or "",
+            "href": f"/world/{r['world_id']}/runs/{r['id']}",
+        }
+
+    def detail_of(r):
+        try:
+            return json.loads(r["detail"]) if r["detail"] else {}
+        except ValueError:
+            # One unreadable row must not take down the indicator, which
+            # renders on every page in the app.
+            return {}
+
+    cols = ("r.id, r.kind, r.world_id, r.detail, r.created_at, r.status, "
+            "r.finished_at, w.name AS world")
+    live, finished = [], []
+    with db_conn() as con:
+        for r in con.execute(
+                f"SELECT {cols} FROM runs r LEFT JOIN worlds w ON w.id=r.world_id "
+                "WHERE r.status='running' ORDER BY r.created_at").fetchall():
+            d = detail_of(r)
+            item = shape(r, d)
+            elapsed = max(0.0, now - (r["created_at"] or now))
+            item["elapsed"] = int(elapsed)
+            # The ETA is derived from THIS run's own pace rather than from the
+            # launch estimate, so it corrects itself as the run goes and does
+            # not keep quoting a number the run has already disproved. Nothing
+            # is claimed until an item has actually finished.
+            remaining = item["total"] - item["done"] - item["failed"]
+            if item["done"] and remaining > 0 and elapsed > 0:
+                item["eta"] = int(elapsed / item["done"] * remaining)
+            # What it is chewing on right now — the line he wanted carried
+            # out of the run modal and onto the indicator.
+            current = d.get("current") or []
+            item["current"] = [str(x) for x in current][:2]
+            live.append(item)
+
+        for r in con.execute(
+                f"SELECT {cols} FROM runs r LEFT JOIN worlds w ON w.id=r.world_id "
+                "WHERE r.status != 'running' AND r.finished_at IS NOT NULL "
+                "AND r.finished_at > ? ORDER BY r.finished_at",
+                (now - FINISHED_WINDOW_S,)).fetchall():
+            item = shape(r, detail_of(r))
+            item["status"] = r["status"]
+            item["ago"] = int(now - r["finished_at"])
+            # Severity is item 4's, so a finished run reads the same way as
+            # every other thing the app says. A clean finish is success; a
+            # partial one is a warning, because "done" must not hide failures.
+            if r["status"] == "done":
+                item["sev"] = "warning" if item["failed"] else "success"
+            elif r["status"] == "stopped":
+                item["sev"] = "info"
+            else:
+                item["sev"] = "error"
+            finished.append(item)
+    return JSONResponse({"runs": live, "finished": finished})
 
 
 @router.get("/world/{world_id}/runs/{run_id}", response_class=HTMLResponse)
@@ -49,26 +141,86 @@ def stop_run(world_id: int, run_id: int):
     return RedirectResponse(f"/world/{world_id}/runs", status_code=303)
 
 
+@router.get("/runs", response_class=HTMLResponse)
+def all_runs_view(request: Request):
+    """Every run, across every world, reachable without picking a world first.
+
+    The all-worlds list already existed behind `?all=1` on a world's own runs
+    page — which meant you could only see across worlds by first being inside
+    one of them. Runs are a property of the INSTALL, not of a world (the
+    indicator in 4c is world-agnostic for the same reason), so it belongs in
+    the System menu beside the call logs."""
+    return runs_view(request, None, all=1)
+
+
 @router.get("/world/{world_id}/runs", response_class=HTMLResponse)
-def runs_view(request: Request, world_id: int, all: int = 0):
+def runs_view(request: Request, world_id: int | None, all: int = 0):
     with db_conn() as con:
-        world = get_or_404(con.execute(
-            "SELECT * FROM worlds WHERE id=?", (world_id,)).fetchone(), "world")
+        # world_id is None on the system-level list: there is no world to
+        # scope to, and none to 404 on.
+        world = None
+        if world_id is not None:
+            world = dict(get_or_404(con.execute(
+                "SELECT * FROM worlds WHERE id=?", (world_id,)).fetchone(),
+                "world"))
         where, params = ("", []) if all else ("WHERE r.world_id=?", [world_id])
         runs = []
         for r in con.execute(
             f"SELECT r.*, w.name AS world_name FROM runs r "
             f"LEFT JOIN worlds w ON r.world_id=w.id {where} "
             "ORDER BY r.id DESC LIMIT 50", params).fetchall():
-            detail = json.loads(r["detail"]) if r["detail"] else {}
+            try:
+                detail = json.loads(r["detail"]) if r["detail"] else {}
+            except ValueError:
+                # The runs page is where an author goes when something went
+                # wrong, so one unreadable row must not take the whole list
+                # down with it. /running.json already tolerated this; this
+                # page did not.
+                detail = {}
             spend = con.execute(
                 "SELECT COALESCE(SUM(input_tokens),0) AS i, COALESCE(SUM(output_tokens),0) AS o "
                 "FROM token_log WHERE run_id=?", (r["id"],)).fetchone()
             runs.append({**dict(r), "detail": detail, "tokens_in": spend["i"],
                          "tokens_out": spend["o"]})
         hist = budget.history(con)
-    return render(request, "runs.html", world=dict(world), runs=runs, hist=hist,
+    return render(request, "runs.html", world=world, runs=runs, hist=hist,
                   all_worlds=bool(all))
+
+
+@router.post("/world/{world_id}/runs/{run_id}/export_log")
+def export_run_log(world_id: int, run_id: int, level: str = Form("")):
+    """Write this run out as a readable file and show the author where it is.
+
+    "Export the log, or find the one already on file" — so a second press on
+    an unchanged run does not claim to have made something it merely found.
+
+    ANONYMISED, like every file this app writes (his rule, 2026-08-29): a log
+    is fully honest only inside the application. The page you are standing on
+    shows names; the file it writes says `entity 397`, and says so in its own
+    first lines."""
+    with db_conn() as con:
+        if not con.execute("SELECT 1 FROM runs WHERE id=?", (run_id,)).fetchone():
+            return web.flash(f"/world/{world_id}/runs",
+                             "That run is gone.", "error")
+        lvl = diagnostics.clean_level(level)
+        path, created = diagnostics.write_run_log(con, run_id,
+                                                  web.RUN_LOG_DIR, lvl)
+    opened = web.reveal(path)
+    made = "Log written" if created else "That log was already on file"
+    # A file that names his characters must SAY so at the moment it is made,
+    # not only inside itself where it is read after the fact.
+    if lvl == "names":
+        return web.flash(
+            f"/world/{world_id}/runs/{run_id}",
+            f"{made}: {path.name}. It contains your world's and characters' "
+            "names, so keep it on this computer.", "warning")
+    if opened:
+        return web.flash(f"/world/{world_id}/runs/{run_id}",
+                         f"{made}: {path.name}. The folder is open.", "success")
+    # Opening a window can fail for perfectly good reasons; the path is the
+    # part the author actually needs.
+    return web.flash(f"/world/{world_id}/runs/{run_id}",
+                     f"{made}: {path}", "success")
 
 
 @router.get("/logs", response_class=HTMLResponse)
@@ -84,7 +236,11 @@ def call_logs(request: Request):
 def call_log_view(request: Request, name: str):
     path = (CALL_LOG_DIR / name).resolve()
     if path.parent != CALL_LOG_DIR.resolve() or not path.is_file():
-        return HTMLResponse("<p>Not found.</p>", status_code=404)
+        return web.notice(
+            request, "error", "That call log is not there any more.",
+            remedy="Call logs are files on disk, so one can be deleted or "
+                   "cleared out while a page still links to it.",
+            actions=[{"href": "/", "label": "Home"}], status_code=404)
     entry = json.loads(path.read_text(encoding="utf-8"))
     if "response" not in entry:
         # Legacy pre-provider record: {model, prompt, stdout, stderr} with
