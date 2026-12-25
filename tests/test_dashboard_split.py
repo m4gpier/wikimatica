@@ -52,19 +52,19 @@ assert 'id="staleness"' in health and 'id="staleness"' not in dash
 assert 'id="flags"' in health and 'id="flags"' not in dash
 assert 'id="danger"' in admin and 'id="danger"' not in dash
 assert 'id="maintenance"' in admin and 'id="types"' in admin
-assert "Browse" in features and "Scan" in features
+assert "Wiki" in features and "Scan" in features
 # The dashboard keeps a collapsed strip that links to the full directory.
 assert "/world/1/features" in dash and "All features" in dash
 print("sections moved off the dashboard OK")
 
 # --- dashboard is the authoring surface ---
 assert 'id="wb-jump"' in dash and "/world/1/entities/new" in dash
-assert "Todo" in dash and "Outstanding work" in dash
+assert "Notice board" in dash and "Entity tools and work details" in dash
 assert "Stubs" in dash and "Utarou" in dash, "a busy stub belongs in Todo"
 # The decisions tally counts what the QUEUE holds; flags are Health's and get
 # their own tile per kind, so this world needs a real queue item to show one.
 con.execute("INSERT INTO entities (world_id, type, name, status, created_at) "
-            "VALUES (1, 'character', 'Waiting', 'pending_approval', ?)", (time.time(),))
+            "VALUES (1, 'character', 'Waiting', 'provisional', ?)", (time.time(),))
 con.commit()
 dash = c.get("/world/1").text
 # Tallies split the two kinds of work, with the Health breakdown alongside.
@@ -122,8 +122,44 @@ r = c.post("/world/1/flags/%d" % fid2, data={"action": "dismiss"},
            headers={"Accept": "application/json"})
 assert r.status_code == 200 and r.json()["ok"], r.text
 
-# --- nav: Author group sits above Read ---
+# --- nav: the Workspace's six destinations and the build, then Tools ---
 labels = [g["label"] for g in web.NAV_GROUPS]
-assert labels.index("Author") < labels.index("Read"), labels
+assert labels.index("Workspace") < labels.index("Tools"), labels
+assert [i["label"] for i in web.NAV_GROUPS[0]["items"]] == [
+    "Overview", "Manuscripts", "Wiki", "Queue", "Website", "Build wiki"]
 assert "/health" in [i["path"] for g in web.NAV_GROUPS for i in g["items"]]
 print("all dashboard-split tests passed")
+
+# --- recent articles: the sidebar lists what was last opened, per world ---
+con.execute("INSERT INTO entities (id, world_id, type, name, status) "
+            "VALUES (7001, 1, 'character', 'Recent One', 'canon')")
+con.execute("INSERT INTO entities (id, world_id, type, name, status) "
+            "VALUES (7002, 1, 'character', 'Recent Two', 'canon')")
+con.commit()
+assert ">Recent articles<" not in c.get("/world/1").text
+c.get("/world/1/entity/7001")
+c.get("/world/1/entity/7002")
+side = c.get("/world/1").text.split(">Recent articles<")[1].split("</div>")[0]
+assert side.index("Recent Two") < side.index("Recent One"), "newest first"
+c.get("/world/1/entity/7001")
+side = c.get("/world/1").text.split(">Recent articles<")[1].split("</div>")[0]
+assert side.index("Recent One") < side.index("Recent Two")
+assert side.count("Recent One") == 1, "an article is listed once"
+# A deleted entity drops out, and a tampered cookie is only ever ids.
+assert web.recent_ids("7.x.<script>.9", 3) == [3, 7, 9]
+con.execute("DELETE FROM entities WHERE id=7001")
+con.commit()
+assert "Recent One" not in c.get("/world/1").text
+print("recent articles are listed newest first, once each OK")
+
+# --- the tools panel: one zone, a button to open it, a way to close it ---
+con.execute("INSERT INTO entities (id, world_id, type, name, status) "
+            "VALUES (7003, 1, 'character', 'Panel Person', 'canon')")
+con.commit()
+ent = c.get("/world/1/entity/7003").text
+assert ent.count('id="tools"') == 1
+assert 'class="quiet tools-toggle edit-ui"' in ent and "toolsPanel(true)" in ent
+assert "toolsPanel(false)" in ent and "function toolsPanel(" in ent
+assert "body.tools-open.mode-author { grid-template-columns:var(--rail) minmax(0,1fr) var(--drawer)" in ent
+assert 'id="show-preview"' in ent and 'data-url="/world/1/entity/7003/reader-preview"' in ent
+print("the Author Tools are a panel with an open and a close OK")

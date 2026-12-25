@@ -1,17 +1,18 @@
 {% extends "base.html" %}
+{% from "_picker.html" import picker %}
 {% block title %}Wiki · {{ world.name }}{% endblock %}
 {% set type_labels = type_labels_srv %}
 {% block content %}
 <h1 style="margin-bottom:0.25rem">{{ world.name }}</h1>
-<p class="muted" style="margin-top:0">{{ total }} articles ·
-  {{ counts.prose }} full articles · {{ counts.stub }} stubs{% if counts.manual %} ·
+<p class="muted" style="margin-top:0">{{ total }} {{ 'entity' if total == 1 else 'entities' }} ·
+  {{ counts.prose }} full article{{ 's' if counts.prose != 1 }} · {{ counts.stub }} stub{{ 's' if counts.stub != 1 }}{% if counts.manual %} ·
   {{ counts.manual }} hand-edited{% endif %}</p>
 
 <div class="row" style="margin-bottom:0.5rem">
   <input type="search" id="wiki-filter" placeholder="Filter articles by name, alias, or summary…"
      style="flex:1; min-width:16rem; padding:0.6rem 0.85rem; font-size:1.05rem"
      oninput="applyFilters()">
-  <a href="/world/{{ world.id }}/search" title="Full-text search of facts, events, and chapters">deep search →</a>
+  <a href="/world/{{ world.id }}/search" title="Search facts, events, relationships, plot threads and the manuscript itself">Search</a>
   <span class="pill kind-pill active" data-kind="all" onclick="setKind('all', this)">all</span>
   <span class="pill kind-pill" data-kind="article" onclick="setKind('article', this)">articles</span>
   <span class="pill kind-pill" data-kind="stub" onclick="setKind('stub', this)">stubs</span>
@@ -27,12 +28,10 @@
         style="margin-left:auto; gap:0.4rem" title="Spoiler-safe view: hide everything after a chapter">
     <input type="hidden" name="back" value="{{ current_path }}">
     <label class="muted" style="font-size:0.85rem">as of</label>
-    <select name="chapter_id">
-      <option value="">— everything —</option>
-      {% for c in asof_options %}
-      <option value="{{ c.id }}" {{ 'selected' if asof and asof.chapter_id == c.id }}>{{ c.label }}</option>
-      {% endfor %}
-    </select>
+    {{ picker('chapter_id', 'chapter', world_id=world.id,
+              value=asof.chapter_id if asof else None,
+              label=(asof.label if asof and asof.label else 'everything'),
+              placeholder='Read as far as…') }}
     <button class="quiet">Set</button>
   </form>
 </div>
@@ -74,9 +73,9 @@
   <h3 style="margin-top:0">New entry</h3>
   <form method="post" action="/world/{{ world.id }}/entities/new" class="row">
     <input type="text" name="name" placeholder="Name" required>
-    <select name="etype">
-      {% for t in type_order %}<option value="{{ t }}">{{ t }}</option>{% endfor %}
-    </select>
+    {{ picker('etype', 'enum', options=kind_options(world.id),
+              value='character', label='character',
+              placeholder='What kind of thing?') }}
     <input type="text" name="aliases" placeholder="Aliases, comma-separated" size="30">
     <input type="text" name="summary" placeholder="One-line summary" size="40">
     <button>Create</button>
@@ -91,18 +90,77 @@
   <h3 style="margin-top:0">Batch operations</h3>
   <form method="post" action="/world/{{ world.id }}/batch_generate" class="row"
         data-run-modal="Writing articles for the busy cast"
-        onsubmit="return confirm('Generate articles for every active entity at or above the mention threshold that still has a stub? This is a budgeted LLM run per entity.')">
-    <label>Articles for all entities with ≥
-      <input type="number" name="min_mentions" value="20" style="width:4.5rem"> mentions</label>
+        onsubmit="return confirm('Write ' + document.getElementById('cut-n').textContent + ' articles? One budgeted LLM run per article.')">
+    {# THE ARTICLE CUTOFF: a slider for the feel, a number for the exact
+       value, and a bar per cutoff showing how many articles it writes. 0 is
+       every entity that still has a stub. Existing articles are never in
+       the count: a batch only writes where there is a stub. #}
+    <div class="cut" style="flex-basis:100%">
+      <div class="cut-bars" id="cut-bars" aria-hidden="true"></div>
+      <input type="range" id="cut-slide" min="0" max="1" value="0" step="1"
+             aria-label="Article cutoff" style="width:100%">
+      <div class="row" style="align-items:baseline; gap:0.6rem">
+        <label>Cutoff
+          <input type="number" name="min_mentions" id="cut-num" value="20" min="0"
+                 style="width:4.5rem"> mentions</label>
+        <span><b id="cut-n">0</b> articles</span>
+        <span class="muted" id="cut-rest"></span>
+      </div>
+    </div>
     {{ model_select('model', model_options.prose_default) }}
     <label><input type="checkbox" name="override" value="true"> override cap</label>
     <button>Batch generate</button>
   </form>
+  <style>
+    .cut-bars { display:flex; align-items:flex-end; gap:2px; height:4.5rem;
+                margin-bottom:0.2rem; }
+    .cut-bars span { flex:1; background:var(--line); border-radius:2px 2px 0 0;
+                     min-height:2px; cursor:pointer; }
+    .cut-bars span.in { background:var(--accent); }
+  </style>
+  <script>
+  (function () {
+    var counts = {{ cutoff_counts | tojson }};          // high to low
+    var top = counts.length ? counts[0] : 0;
+    // Cutoffs on offer: every value low down, where most decisions are, then
+    // wider steps. The exact number is always available beside the slider.
+    var steps = [0], v = 1;
+    while (v <= top) { steps.push(v); v += v < 10 ? 1 : v < 50 ? 5 : v < 200 ? 25 : 100; }
+    function at(cut) { var n = 0; while (n < counts.length && counts[n] >= cut) n++; return n; }
+    var bars = document.getElementById('cut-bars'), slide = document.getElementById('cut-slide'),
+        num = document.getElementById('cut-num'), out = document.getElementById('cut-n'),
+        rest = document.getElementById('cut-rest');
+    var peak = counts.length || 1;
+    steps.forEach(function (s, i) {
+      var b = document.createElement('span');
+      b.style.height = Math.max(3, 100 * at(s) / peak) + '%';
+      b.title = s + ' mentions: ' + at(s) + ' articles';
+      b.addEventListener('click', function () { set(s); });
+      bars.appendChild(b);
+    });
+    slide.max = steps.length - 1;
+    function set(cut) {
+      cut = Math.max(0, parseInt(cut, 10) || 0);
+      num.value = cut;
+      var i = 0; while (i + 1 < steps.length && steps[i + 1] <= cut) i++;
+      slide.value = i;
+      var n = at(cut);
+      out.textContent = n;
+      rest.textContent = (counts.length - n) + ' stay stubs';
+      Array.prototype.forEach.call(bars.children, function (b, j) {
+        b.classList.toggle('in', j === i);
+      });
+    }
+    slide.addEventListener('input', function () { set(steps[+slide.value]); });
+    num.addEventListener('input', function () { set(num.value); });
+    set(num.value);
+  })();
+  </script>
   <form method="post" action="/world/{{ world.id }}/batch_regenerate_outdated" class="row" style="margin-top:0.5rem"
         data-run-modal="Regenerating outdated articles"
-        onsubmit="return confirm('Regenerate every prose article that has accumulated at least the given number of new facts since it was written?')">
-    <label>Regenerate outdated articles (≥
-      <input type="number" name="min_new_facts" value="3" style="width:4rem"> new facts)</label>
+        onsubmit="return confirm('Regenerate every prose article whose facts have changed at least the given number of times since it was written?')">
+    <label title="Facts recorded since the article was written, plus facts it was written from that are no longer canon. Both leave it out of date.">Regenerate outdated articles (≥
+      <input type="number" name="min_changes" value="3" style="width:4rem"> fact changes)</label>
     {{ model_select('model', model_options.prose_default) }}
     <label><input type="checkbox" name="override" value="true"> override cap</label>
     <button class="quiet">Regenerate outdated</button>
@@ -123,12 +181,12 @@
   {% for g in group_list %}
   <div class="cat-card wiki-entry"
        data-search="{{ (g.name ~ ' ' ~ g.summary ~ ' ' ~ (g.members | map(attribute='name') | join(' '))) | lower }}">
-    <strong><a href="/world/{{ world.id }}/group/{{ g.id }}">{{ g.name }}</a></strong>
+    <strong><a href="/world/{{ world.id }}/group/{{ g.id }}">{{ g.name | named }}</a></strong>
     <span class="pill {{ 'warn' if g.kind == 'variant' else ('ok' if g.kind in ('family','manual') else '') }}">{{ g.kind }}</span>
     {% if g.page_kind == 'prose' %}<span class="pill ok">article</span>{% endif %}
     {% if g.summary %}<div class="muted" style="font-size:0.85rem; margin-top:0.2rem">{{ g.summary }}</div>{% endif %}
     <div style="font-size:0.88rem; margin-top:0.3rem">
-      {% for m in g.members[:10] %}<a href="/world/{{ world.id }}/entity/{{ m.id }}">{{ m.name }}</a>{{ ", " if not loop.last }}{% endfor %}
+      {% for m in g.members[:10] %}<a href="/world/{{ world.id }}/entity/{{ m.id }}">{{ m.name | named }}</a>{{ ", " if not loop.last }}{% endfor %}
       {%- if g.members | length > 10 %} +{{ g.members | length - 10 }} more{% endif %}
     </div>
   </div>
@@ -151,7 +209,7 @@
     <div class="card">
       {% for g in dismissed_groups %}
       <div class="row" style="margin:0.25rem 0">
-        <span>{{ g.name }} <span class="pill">{{ g.kind }}</span></span>
+        <span>{{ g.name | named }} <span class="pill">{{ g.kind }}</span></span>
         <form method="post" action="/world/{{ world.id }}/group/{{ g.id }}/restore" class="inline">
           <button class="quiet">Restore</button>
         </form>
@@ -165,13 +223,13 @@
 {% if featured %}
 <div class="card" style="border-left:3px solid var(--accent)">
   {% if featured_portrait %}
-  <img src="/portraits/{{ featured.id }}" alt="{{ featured.name }}"
+  <img src="/portraits/{{ featured.id }}" alt="{{ featured.name | named }}"
        style="float:right; width:5.5rem; height:5.5rem; object-fit:cover; border-radius:8px;
               margin:0 0 0.5rem 0.75rem">
   {% endif %}
   <span class="nglabel" style="font-family:'IBM Plex Mono',monospace; font-size:0.65rem;
         letter-spacing:0.1em; text-transform:uppercase; color:var(--accent-ink)">Featured article</span>
-  <h2 style="margin:0.25rem 0"><a href="/world/{{ world.id }}/entity/{{ featured.id }}">{{ featured.name }}</a></h2>
+  <h2 style="margin:0.25rem 0"><a href="/world/{{ world.id }}/entity/{{ featured.id }}">{{ featured.name | named }}</a></h2>
   <p style="margin:0.25rem 0">{{ featured.summary or 'No summary yet.' }}</p>
   <p class="muted mono" style="margin:0.25rem 0 0; font-size:0.82rem">
     {{ type_labels[featured.type] }} · {{ "{:,}".format(featured.total_mentions) }} mentions
@@ -204,7 +262,7 @@
 
 {% macro entry(e) %}
 <div class="card wiki-entry" style="padding:0.6rem 0.85rem"
-     data-status="{{ e.status }}"
+     data-status="{{ e.entity_state }}"
      data-kind="{{ 'article' if e.page_kind in ('prose', 'manual') else 'stub' }}"
      data-name="{{ e.name | lower }}" data-mentions="{{ e.total_mentions }}"
      data-ago="{{ e.chapters_ago if e.chapters_ago is not none else 999999 }}"
@@ -213,19 +271,19 @@
     <input type="checkbox" class="gen-check edit-ui" name="entity_ids" value="{{ e.id }}"
            data-stub="{{ '1' if e.page_kind != 'prose' and e.page_kind != 'manual' else '0' }}"
            onchange="genSelCount()" title="Select for batch article generation">
-    <strong><a href="/world/{{ world.id }}/entity/{{ e.id }}">{{ e.name }}</a></strong>
+    <strong><a href="/world/{{ world.id }}/entity/{{ e.id }}">{{ e.name | named }}</a></strong>
     {% if e.page_kind == 'prose' %}<span class="pill ok">article</span>
     {% elif e.page_kind == 'manual' %}<span class="pill warn">hand-edited</span>
     {% else %}<span class="pill">stub</span>{% endif %}
     {% if e.new_facts and not asof %}<span class="pill warn" title="Canon facts recorded after the article was written">+{{ e.new_facts }} facts</span>{% endif %}
-    {% if e.status == 'dormant' %}<span class="pill dormant"
+    {% if e.entity_state == 'dormant' %}<span class="pill dormant"
       title="Intentionally offstage: kept out of rosters and prompts, still a full article">dormant</span>{% endif %}
   </div>
   {% if e.summary and not asof %}<div class="muted" style="font-size:0.88rem; margin-top:0.2rem">{{ e.summary_html | safe }}</div>{% endif %}
   <div class="muted mono" style="font-size:0.75rem; margin-top:0.25rem">
     {{ e.total_mentions }} mentions
     {%- if e.chapters_ago is not none %} · {% if e.chapters_ago == 0 %}latest ch{% else %}{{ e.chapters_ago }} ch ago{% endif %}{% endif %}
-    {%- if e.aliases %} · aka {{ e.aliases | join(', ') }}{% endif %}</div>
+    {%- if e.aliases %} · aka {{ e.aliases | map('named') | join(', ') }}{% endif %}</div>
 </div>
 {% endmacro %}
 

@@ -4,14 +4,60 @@ One integration covers most local servers — Ollama (default), LM Studio,
 llama.cpp server, KoboldCpp — plus OpenRouter/OpenAI in the cloud. The
 api_key is optional (local servers ignore auth); json_mode and the
 max-tokens parameter name are configurable because servers disagree."""
+import json as _json
 import time
 
 from . import base
 
 
+# Models that refused the `think` field. LEARNED ONCE PER MODEL, not once per
+# process (his ruling, 2026-09-04): the refusal is a fact about the model, so
+# it is persisted in the app's settings and re-seeded lazily - the one wasted
+# 400 is paid once ever instead of once per restart. Both halves are guarded:
+# a persistence failure must never cost a call, and a database this provider
+# cannot reach (a bare construction in a script) simply leaves the set
+# per-process, which is what it always was.
+_NO_THINK: set = set()
+_NO_THINK_LOADED = False
+_NO_THINK_KEY = "no_think_models"
+
+
+def _no_think_seed() -> None:
+    global _NO_THINK_LOADED
+    if _NO_THINK_LOADED:
+        return
+    _NO_THINK_LOADED = True
+    try:
+        from .. import db
+        con = db.connect()
+        try:
+            row = con.execute("SELECT value FROM settings WHERE key=?",
+                              (_NO_THINK_KEY,)).fetchone()
+        finally:
+            con.close()
+        got = _json.loads(row["value"]) if row else []
+        if isinstance(got, list):
+            _NO_THINK.update(str(m) for m in got)
+    except Exception:                                         # noqa: BLE001
+        pass
+
+
+def _no_think_learn(model: str) -> None:
+    _NO_THINK.add(model)
+    try:
+        from .. import db
+        con = db.connect()
+        try:
+            db.set_setting(con, _NO_THINK_KEY, _json.dumps(sorted(_NO_THINK)))
+        finally:
+            con.close()
+    except Exception:                                         # noqa: BLE001
+        pass
+
 class OpenAICompatProvider(base.Provider):
     id = "openai_compat"
     label = "OpenAI-compatible server (Ollama, LM Studio, OpenRouter…)"
+    supports_schema = True
 
     def _base_url(self) -> str:
         return (self.config.get("base_url")
@@ -47,7 +93,9 @@ class OpenAICompatProvider(base.Provider):
         return int(configured) if configured else None
 
     def complete(self, prompt: str, model: str, timeout: int = 600,
-                 run_id: int | None = None) -> dict:
+                 run_id: int | None = None, schema: dict | None = None,
+                 sample: dict | None = None,
+                 think: bool | None = None) -> dict:
         from .. import budget
         max_out = int(self.config.get("max_output_tokens") or 8192)
         est_in = budget.estimate_tokens(prompt)
@@ -66,7 +114,7 @@ class OpenAICompatProvider(base.Provider):
             # rather than a refusal.
             room = num_ctx - int(est_in * 1.15)
             if room < 512:
-                raise base.ClaudeError(
+                raise base.ContextTooLong(
                     f"prompt (~{est_in:,} tokens) fills the context window "
                     f"(num_ctx {num_ctx:,}) with almost no room left to "
                     "answer — raise 'Context window' for this backend in "
@@ -75,9 +123,25 @@ class OpenAICompatProvider(base.Provider):
                     "messages": [{"role": "user", "content": prompt}],
                     "stream": False, "keep_alive": "15m",
                     "options": {"num_ctx": num_ctx,
-                                "num_predict": min(max_out, room)}}
-            if self.config.get("json_mode"):
+                                "num_predict": min(max_out, room),
+                                **(sample or {})}}
+            # Ollama's native API takes a whole JSON Schema here, not just
+            # the string "json" - so the model CANNOT emit a shape that fails
+            # to parse. This is the primary backend, so it is the one place
+            # this guarantee matters most.
+            if schema:
+                body["format"] = schema
+            elif self.config.get("json_mode"):
                 body["format"] = "json"
+            # THE THINK DIAL. Ollama takes `think` per request for a model
+            # with the capability and REFUSES the field for one without, so
+            # a refusal is remembered per model and the call goes again
+            # without it (below). Off is what stops qwen3 spending its whole
+            # output budget thinking on an extraction call (run 2, ch 16).
+            if think is not None:
+                _no_think_seed()
+            if think is not None and model not in _NO_THINK:
+                body["think"] = bool(think)
             url = self._base_url().removesuffix("/v1") + "/api/chat"
         else:
             body = {"model": model,
@@ -86,7 +150,18 @@ class OpenAICompatProvider(base.Provider):
             mt_param = self.config.get("max_tokens_param", "max_tokens")
             if mt_param != "omit":
                 body[mt_param] = max_out
-            if self.config.get("json_mode"):
+            # The OpenAI shape takes these at the top level, not under
+            # `options`; `seed` is accepted and ignored by servers that
+            # do not implement it.
+            for k in ("temperature", "seed", "top_p"):
+                if sample and k in sample:
+                    body[k] = sample[k]
+            if schema:
+                body["response_format"] = {
+                    "type": "json_schema",
+                    "json_schema": {"name": "reply", "schema": schema,
+                                    "strict": True}}
+            elif self.config.get("json_mode"):
                 body["response_format"] = {"type": "json_object"}
             url = f"{self._base_url()}/chat/completions"
         start = time.time()
@@ -95,6 +170,13 @@ class OpenAICompatProvider(base.Provider):
         status, data = base.http_request(
             "POST", url, self._headers(), body, timeout, run_id,
             transport=self.config.get("_transport"))
+        if (status == 400 and "think" in body
+                and "think" in str(data).lower()):
+            _no_think_learn(model)
+            body.pop("think", None)
+            status, data = base.http_request(
+                "POST", url, self._headers(), body, timeout, run_id,
+                transport=self.config.get("_transport"))
         duration = time.time() - start
         if status != 200:
             error = base.error_message(status, data)
@@ -144,9 +226,9 @@ class OpenAICompatProvider(base.Provider):
         log_name = base.log_call(
             self.id, model, prompt, text, usage,
             raw=str(data)[:base.RAW_CAP], error=error or None,
-            endpoint=url, duration_s=duration)
+            endpoint=url, duration_s=duration, run_id=run_id)
         if error:
-            raise base.ClaudeError(error)
+            raise base.failure(error, status)
         return {"text": text, **usage, "log_name": log_name}
 
     def list_models(self) -> list[str] | None:

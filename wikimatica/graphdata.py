@@ -47,7 +47,7 @@ def build(con, world_id: int, *, ids=None, center: int | None = None,
             "FROM relationships r "
             "JOIN entities ea ON r.entity_a=ea.id "
             "JOIN entities eb ON r.entity_b=eb.id "
-            "WHERE ea.world_id=? AND ea.status='active' AND eb.status='active'",
+            "WHERE ea.world_id=? AND ea.entity_state='active' AND eb.entity_state='active'",
             (world_id,)).fetchall()
     if allowed is not None:
         rels = [r for r in rels if r["first_seen_chapter"] in allowed]
@@ -59,9 +59,11 @@ def build(con, world_id: int, *, ids=None, center: int | None = None,
     kept = set()
     ch_sets: dict[str, set] = {}
     for eid in node_ids:
-        e = con.execute("SELECT id, name, type, status FROM entities WHERE id=?",
-                        (eid,)).fetchone()
-        if e is None or (statuses is not None and e["status"] not in statuses):
+        e = con.execute(
+            "SELECT id, name, type, entity_state FROM entities WHERE id=?",
+            (eid,)).fetchone()
+        if e is None or (statuses is not None
+                         and e["entity_state"] not in statuses):
             continue
         mrows = con.execute(
             "SELECT chapter_id, count FROM mentions WHERE entity_id=?",

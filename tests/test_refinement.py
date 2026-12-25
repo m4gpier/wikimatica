@@ -7,8 +7,10 @@ import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import wikimatica.db as db
+import _fakecall as fakecall  # noqa: E402
 
 db.DB_PATH = Path(tempfile.mkdtemp()) / "t.db"
 db.init()
@@ -41,7 +43,7 @@ def rels_reply(payload):
     return _f
 
 
-with patch("wikimatica.ai.call_json", side_effect=rels_reply([
+with fakecall.patched(side_effect=rels_reply([
         {"with": "Utarou", "type": "romantic",
          "note": "complicated, formerly research subject", "direction": "outgoing"},
         {"with": "May", "type": "ally", "note": ""},   # no direction -> undirected
@@ -60,7 +62,7 @@ may_rel = next(r for r in rels if r["type"] == "ally")
 assert may_rel["directed_from"] is None, "missing direction must stay undirected"
 
 # Incoming and junk directions handled.
-with patch("wikimatica.ai.call_json", side_effect=rels_reply([
+with fakecall.patched(side_effect=rels_reply([
         {"with": "Utarou", "type": "rival", "direction": "incoming"},
         {"with": "May", "type": "ally", "direction": "sideways??"}])):
     consolidate.rebuild_relationships(con, None, e, "m", False)
@@ -93,14 +95,14 @@ con.execute("INSERT INTO facts (entity_id, statement) VALUES "
             "(1, 'Julia banked XP for years before Greylia converted it.')")
 con.commit()
 
-with patch("wikimatica.ai.call_json", side_effect=rels_reply([
+with fakecall.patched(side_effect=rels_reply([
         {"with": "Greylia", "type": "ally", "note": "made her what she is"},
         {"with": "Utarou", "type": "romantic"}])):
     consolidate.rebuild_relationships(con, None, e, "m", False)
 assert con.execute("SELECT COUNT(*) n FROM relationships WHERE entity_a=? OR entity_b=?",
                    (GREY, GREY)).fetchone()["n"] == 1, "the Greylia row should exist"
 
-with patch("wikimatica.ai.call_json", side_effect=rels_reply([
+with fakecall.patched(side_effect=rels_reply([
         {"with": "Utarou", "type": "romantic"}])):     # Greylia simply omitted
     consolidate.rebuild_relationships(con, None, e, "m", False)
 assert con.execute("SELECT COUNT(*) n FROM relationships WHERE entity_a=? OR entity_b=?",
@@ -113,7 +115,7 @@ GHOST = con.execute("SELECT id FROM entities WHERE name='Nobody Relevant'").fetc
 con.execute("INSERT INTO relationships (entity_a, entity_b, type) VALUES (?, ?, 'ally')",
             (min(1, GHOST), max(1, GHOST)))
 con.commit()
-with patch("wikimatica.ai.call_json", side_effect=rels_reply([
+with fakecall.patched(side_effect=rels_reply([
         {"with": "Utarou", "type": "romantic"}])):
     consolidate.rebuild_relationships(con, None, e, "m", False)
 assert con.execute("SELECT COUNT(*) n FROM relationships WHERE entity_a=? OR entity_b=?",

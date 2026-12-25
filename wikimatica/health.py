@@ -139,6 +139,164 @@ def discover_models(con, provider_id: str) -> list[str]:
     return provider.list_models() or []
 
 
+# ------------------------------------------------------------ the detector
+# THE PARALLEL DETECTOR (plan 5.2; his ruling on question 7: *"I want this to
+# be decided automatically ... I want the software to detect what it can do
+# by itself"*). The numbers below are the detector's own starting point, not
+# a setting he tunes — and the recommendation always travels WITH the
+# measurements it was made from, because a number the machine chose is one he
+# has to be able to disbelieve.
+PARALLEL_GAIN = 1.3      # a step must beat serial throughput by this much
+PARALLEL_STEPS = (2, 4)  # fire two, then four, tiny concurrent requests
+PARALLEL_PROMPT = "Reply with exactly: OK"
+
+# Hosted backends run calls side by side as a matter of course; the only
+# ceiling is the account's rate limit, which no probe from here can measure —
+# and probing a metered endpoint would spend money to learn nothing.
+_HOSTED_WHY = {
+    "anthropic_api": "a hosted API runs calls side by side; the account's "
+                     "rate limit is the only ceiling",
+    "gemini_api": "a hosted API runs calls side by side; the account's "
+                  "rate limit is the only ceiling",
+    "claude_cli": "each call is its own claude process against Anthropic's "
+                  "servers; the subscription's rate limit is the only "
+                  "ceiling",
+}
+
+
+def _local_host(url: str) -> bool:
+    from urllib.parse import urlparse
+    host = (urlparse(url or "").hostname or "").lower()
+    return host in ("localhost", "127.0.0.1", "::1", "0.0.0.0")
+
+
+def detect_parallel(con, provider_id: str) -> dict:
+    """What this backend can run side by side, and the numbers behind it.
+
+    Returns {ok, recommend, measured, detail, warn?, steps?}. `detail` is the
+    one line the screen shows — the recommendation FIRST, then every timing
+    it was made from. A backend that cannot be measured gets a reasoned
+    answer rather than a guess dressed as one, and `measured` says which
+    kind of answer this is."""
+    if provider_id not in ai.PROVIDERS:
+        return {"ok": False, "detail": "That LLM backend does not exist."}
+    cfg = ai.provider_config(con, provider_id)
+    if provider_id in _HOSTED_WHY:
+        return {"ok": True, "recommend": 4, "measured": False,
+                "detail": f"4 — {_HOSTED_WHY[provider_id]}"}
+    if provider_id == "agent_cli":
+        # An unavailable check is an absent check: the command could front
+        # anything, so there is nothing honest to measure from here.
+        return {"ok": True, "recommend": 1, "measured": False,
+                "detail": "1 — the command could front anything, so nothing "
+                          "can be measured from here. Raise it yourself if "
+                          "you know what it talks to."}
+    base_url = cfg.get("base_url") or "http://localhost:11434/v1"
+    if not _local_host(base_url):
+        return {"ok": True, "recommend": 4, "measured": False,
+                "detail": "4 — a remote server manages its own concurrency "
+                          "and probing it would spend money; the account's "
+                          "rate limit is the only ceiling"}
+    return _probe_parallel(provider_id, cfg)
+
+
+def _vram_split(cfg: dict) -> dict | None:
+    """Ollama's /api/ps says how much of the resident model is in VRAM. Any
+    part on CPU means extra slots share the slow path, so the detector
+    recommends 1 without firing a single generation (plan 5.2). None means
+    no objection — not Ollama, nothing resident, or the endpoint failed; an
+    unavailable check is an absent check, and the timing probe still runs."""
+    from .providers import base as pbase
+    base_url = (cfg.get("base_url") or "").rstrip("/")
+    if ":11434" not in base_url:
+        return None
+    try:
+        status, data = pbase.http_request(
+            "GET", base_url.removesuffix("/v1") + "/api/ps", {}, None, 10,
+            transport=cfg.get("_transport"))
+    except Exception:  # noqa: BLE001 - the probe below is the real answer
+        return None
+    if status != 200 or not isinstance(data, dict):
+        return None
+    for m in data.get("models") or []:
+        size = int(m.get("size") or 0)
+        vram = int(m.get("size_vram") or 0)
+        if size and vram < size:
+            pct = round(100 * (size - vram) / size)
+            return {"ok": True, "recommend": 1, "measured": True,
+                    "detail": (f"1 — {pct}% of "
+                               f"{m.get('name') or 'the resident model'} is "
+                               "on CPU, so extra calls would queue on the "
+                               "slow path rather than use the GPU")}
+    return None
+
+
+def _probe_parallel(provider_id: str, cfg: dict) -> dict:
+    """Time tiny generations serially, then two and four at once, and
+    recommend the largest N whose throughput gain beats PARALLEL_GAIN.
+    Local only, so every probe call is free."""
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+
+    from .providers import base as pbase
+    model = ((cfg.get("utility_model") or cfg.get("scan_model")
+              or next(iter(cfg.get("models") or []), "")) or "").strip()
+    if not model:
+        return {"ok": False,
+                "detail": "There is no model to probe. Set a utility or "
+                          "scan model for this backend first."}
+    provider = ai.PROVIDERS[provider_id](cfg)
+    split = _vram_split(cfg)
+    if split:
+        return split
+    # `num_predict` rides in sample and lands only on Ollama's options; a
+    # non-Ollama server filters it out and the prompt keeps the answer tiny
+    # anyway. Thinking off — the probe times the server, not a reverie.
+    sample = {"num_predict": 16, "temperature": 0}
+    # `_clock` is a test seam, like `_transport`. Everything below is
+    # arithmetic on elapsed time, and a test that timed real sleeps failed
+    # whenever the machine was busy - which is every machine the updater
+    # runs the suite on.
+    now = cfg.get("_clock") or time.time
+
+    def one(timeout: int = 180) -> float:
+        t0 = now()
+        provider.complete(PARALLEL_PROMPT, model, timeout=timeout,
+                          sample=sample, think=False)
+        return now() - t0
+
+    try:
+        one(timeout=600)              # warmup — a cold model pays its load here
+        t1 = (one() + one()) / 2      # serial, twice, so one hiccup cannot rule
+        steps = [{"n": 1, "seconds": round(t1, 2), "gain": 1.0}]
+        best, warn = 1, ""
+        for n in PARALLEL_STEPS:
+            t0 = now()
+            with ThreadPoolExecutor(max_workers=n) as pool:
+                for f in [pool.submit(one) for _ in range(n)]:
+                    f.result()
+            wall = now() - t0
+            gain = (n * t1) / wall if wall > 0 else 0.0
+            steps.append({"n": n, "seconds": round(wall, 2),
+                          "gain": round(gain, 2)})
+            if gain > PARALLEL_GAIN:
+                best = n
+        if steps[1]["gain"] <= 1.05:
+            warn = ("concurrent requests serialised — the server answers one "
+                    "at a time. Ollama: set OLLAMA_NUM_PARALLEL to 2 or more, "
+                    "restart it, and measure again.")
+    except pbase.ClaudeError as e:
+        return {"ok": False, "detail": f"the probe could not run: {e}"[:300]}
+    except Exception as e:  # noqa: BLE001 - a crash IS a failed probe
+        return {"ok": False, "detail": f"the probe crashed: {e}"[:300]}
+    shown = " · ".join(
+        (f"1 call {s['seconds']}s" if s["n"] == 1
+         else f"{s['n']} at once {s['seconds']}s (×{s['gain']})")
+        for s in steps)
+    return {"ok": True, "recommend": best, "measured": True, "steps": steps,
+            "warn": warn, "detail": f"{best} — {shown}"}
+
+
 # Well-known local OpenAI-compatible servers on their default ports. A closed
 # localhost port refuses instantly, so probing all of these when nothing is
 # running costs milliseconds.
@@ -221,16 +379,62 @@ def detect_installed(running_kinds: set[str] | None = None) -> list[dict]:
     return out
 
 
-def server_up(base_url: str, transport=None) -> bool:
-    """One quick probe: does the configured OpenAI-compatible server answer?"""
+# HOW LONG AN ANSWER IS GOOD FOR. Short enough that starting a server outside
+# Wikimatica is noticed almost immediately; long enough that clicking between
+# pages does not pay for the same probe again and again.
+SERVER_UP_TTL = 15.0
+_UP_CACHE: dict[str, tuple[float, bool]] = {}
+
+
+def forget_server_state(base_url: str = "") -> None:
+    """Drop the cached probe. Called the moment we do something that CHANGES
+    the answer - starting a server ourselves - so the next page tells the
+    truth rather than the truth from fifteen seconds ago."""
+    if base_url:
+        _UP_CACHE.pop(base_url.rstrip("/"), None)
+    else:
+        _UP_CACHE.clear()
+
+
+def server_up(base_url: str, transport=None, *, fresh: bool = False,
+              cached_only: bool = False):
+    """Does the configured OpenAI-compatible server answer?
+
+    CACHED for `SERVER_UP_TTL` seconds. It was costing the dashboard 820ms of
+    its 833 - two connect attempts, IPv6 then IPv4, at 0.8s each - on every
+    single load, for an answer that had not changed since the last one.
+
+    `fresh=True` for the places that must not guess: a health check the author
+    asked for by pressing a button, and anything about to actually call the
+    model.
+
+    `cached_only=True` returns None rather than probing when nothing fresh is
+    known. That is what lets a PAGE render before the answer exists: it draws
+    the probe as running and asks for the result separately, instead of
+    holding the whole response open for the better part of a second.
+    """
+    import time as _time
+
     import httpx
+    key = base_url.rstrip("/")
+    # A transport is only ever passed by tests, and a cache shared between
+    # them would leak one test's stub into the next.
+    if not fresh and transport is None:
+        hit = _UP_CACHE.get(key)
+        if hit and (_time.monotonic() - hit[0]) < SERVER_UP_TTL:
+            return hit[1]
+    if cached_only:
+        return None
     try:
         with httpx.Client(timeout=httpx.Timeout(2.0, connect=0.8),
                           transport=transport) as client:
-            client.get(base_url.rstrip("/") + "/models")
-        return True
+            client.get(key + "/models")
+        up = True
     except httpx.HTTPError:
-        return False
+        up = False
+    if transport is None:
+        _UP_CACHE[key] = (_time.monotonic(), up)
+    return up
 
 
 def start_option(con, base_url: str) -> dict | None:
@@ -248,11 +452,17 @@ def start_option(con, base_url: str) -> dict | None:
     return {"kind": kind, "label": installed[kind]["label"]} if kind in installed else None
 
 
-def backend_state(con, transport=None) -> dict:
+def backend_state(con, transport=None, *, probe: bool = True) -> dict:
     """Can the wiki actually make LLM calls right now? Settings checks plus,
     for a local server, ONE /models listing probe — never a generation and
-    never a model load, so this is safe to call on page load. Returns
-    {ok, kind: ready|server_down|unconfigured, reason, start}."""
+    never a model load. Returns
+    {ok, kind: ready|server_down|unconfigured|probing, reason, start}.
+
+    `probe=False` refuses to WAIT for that one probe: if the answer is not
+    already cached it returns `kind="probing"` and the caller shows that the
+    check is running. Safe to call on page load in the sense that matters -
+    it cannot make the page slow, rather than merely not costing tokens.
+    """
     import json as json_mod
 
     pid = ai.active_provider_id(con)
@@ -262,20 +472,35 @@ def backend_state(con, transport=None) -> dict:
     except ValueError:
         routing = {}
     pids |= {str(p) for p in routing.values() if p}
+    # NOTHING IS SET UP YET, said before any server is looked for (2026-12-26).
+    # The default backend is the local server, so a fresh install opened on
+    # "Ollama isn't answering", with a Start button on the Library, for a
+    # server nobody there had chosen. No model named for the active backend
+    # means the next step is Setup, whatever is or is not running, and it
+    # costs no probe to say so.
+    if not (ai.provider_config(con, pid).get("models") or []):
+        never = (pid == ai.DEFAULT_PROVIDER
+                 and db.get_setting(con, "setup_done") != "1")
+        return {"ok": False, "kind": "unconfigured", "start": None,
+                "reason": ("No LLM backend is set up yet. Setup picks one."
+                           if never else
+                           f"No models configured for "
+                           f"{ai.provider_label(con, pid)} — "
+                           "nothing can run yet.")}
     # A server that isn't answering comes first: it's the actionable one, and
     # nothing else about the backend can be checked through a dead endpoint.
     if "openai_compat" in pids:
         base = (ai.provider_config(con, "openai_compat").get("base_url") or "").strip()
-        if base and not server_up(base, transport):
+        up = (server_up(base, transport, cached_only=not probe)
+              if base else True)
+        if base and up is None:
+            return {"ok": None, "kind": "probing", "start": None,
+                    "reason": "Checking whether the local server is answering…"}
+        if base and not up:
             label = ai.provider_label(con, "openai_compat")
             return {"ok": False, "kind": "server_down",
                     "reason": f"{label} isn't answering — start it before running anything.",
                     "start": start_option(con, base)}
-    if not (ai.provider_config(con, pid).get("models") or []):
-        return {"ok": False, "kind": "unconfigured",
-                "reason": f"No models configured for {ai.provider_label(con, pid)} — "
-                          "nothing can run yet.",
-                "start": None}
     return {"ok": True, "kind": "ready", "reason": "", "start": None}
 
 
@@ -289,6 +514,8 @@ def launch_custom(command: str) -> dict:
     command = (command or "").strip()
     if not command:
         return {"ok": False, "detail": "no custom command configured", "models": []}
+    # We are about to change the answer, so the cached one is now a lie.
+    forget_server_state()
     kwargs: dict = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL,
                     "stderr": subprocess.DEVNULL, "shell": True}
     if sys.platform == "win32":
@@ -327,6 +554,7 @@ def _record_spawn(kind: str, pid: int | None, image: str) -> None:
 def shutdown_spawned() -> list[str]:
     """Stop every local server this app spawned (registry file), then clear
     the registry. PID-reuse safe: the kill is filtered by image name too."""
+    forget_server_state()
     import json as _json
     import os
     import signal
@@ -367,6 +595,7 @@ def launch_local(kind: str, wait_s: float = 25.0, transport=None) -> dict:
     import sys
     import time as _time
 
+    forget_server_state()
     kwargs: dict = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL,
                     "stderr": subprocess.DEVNULL}
     gui_kwargs = dict(kwargs)

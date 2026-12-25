@@ -1,5 +1,12 @@
 {% extends "base.html" %}
+{% from "_picker.html" import picker %}
 {% from "_filterbar.html" import filter_bar %}
+{# Confidence is ONE colour system across the whole app (his note, 2026-09-01):
+   the same `band_dot` the fact appendix, chapter, entity and queue use. It
+   also carries his earlier ruling that an APPROVED row shows no confidence
+   mark at all -- once he has ruled on a claim, a mark beside it is noise
+   competing with the claim itself. #}
+{% from "_confidence.html" import band_dot %}
 {% block title %}Search · {{ world.name }}{% endblock %}
 {% block content %}
 {% set centered = not q and not ask_q %}
@@ -14,81 +21,333 @@
   .search-hero .sbox, .search-mid .sbox { width:min(38rem, 94%); }
   .sbox input[type=search] { width:100%; padding:0.65rem 0.95rem;
     font-size:1.05rem; box-sizing:border-box; }
-  .search-buttons { display:flex; gap:0.6rem; margin-top:0.6rem; }
+  .search-buttons { display:flex; gap:0.6rem; margin-top:0.6rem; flex-wrap:wrap; }
   .search-hero .search-buttons, .search-mid .search-buttons { justify-content:center; }
+  /* One row of evidence: the claim, then the manuscript's own sentence under
+     it. The quote is the point of the whole rework, so it is not a tooltip. */
+  .ev-row { padding:0.4rem 0; border-bottom:1px solid var(--line); }
+  .ev-quote { border-left:2px solid var(--line); padding-left:0.6rem;
+    margin:0.25rem 0 0; font-size:0.9rem; color:var(--muted); }
+  .ev-meta { font-size:0.8rem; }
+    /* "not yet ruled on" is a LIFECYCLE mark, not a confidence one. It sat in
+     the .band class and read as part of the colour system it is not part of. */
+  .ruling { font-size:0.72rem; }
+  .lite-quote { margin-top:0.5rem; font-size:0.85rem; display:flex;
+    gap:0.5rem; align-items:center; flex-wrap:wrap; justify-content:center; }
+  .lite-quote select { font-size:0.85rem; max-width:16rem; }
+  .cheat { margin-top:0.7rem; font-size:0.88rem; }
+  .cheat summary { cursor:pointer; color:var(--muted); }
+  .cheat-t { border-collapse:collapse; margin:0.5rem 0 0; }
+  .cheat-t td { padding:0.22rem 0.6rem 0.22rem 0; vertical-align:top;
+    border-bottom:1px solid var(--line); }
+  .cheat-t td:first-child { white-space:nowrap; }
+  .cheat-note { font-size:0.85rem; margin-top:0.5rem; }
+  .ev-list { margin:0.9rem 0 1.2rem; }
+  .ev-list > summary { cursor:pointer; }
+  .ev-ol { margin:0.6rem 0 0; padding-left:2.2rem; }
+  .ev-ol > li { padding:0.4rem 0; border-bottom:1px solid var(--line); }
+  /* Jumping to a reference has to SHOW you where you landed, or a list of
+     forty is a list of forty. */
+  .ev-ol > li:target { background:var(--side-bg); border-radius:6px;
+    box-shadow:0 0 0 6px var(--side-bg); }
+  .cite-ref-eg { font-family:var(--mono, monospace); font-size:0.72em;
+    border:1px solid var(--line); border-radius:3px; padding:0 0.2em; }
+  .amb { font-size:0.85rem; margin:0.3rem 0 0.5rem; }
+  .amb-one { white-space:normal; }
+  .quote-big { font-size:1.5rem; font-weight:600; }
+  /* The answer, as opposed to the findings it rests on. Bigger and first,
+     because it is the line somebody reads instead of reading the rest. */
+  .headline { font-size:1.12rem; line-height:1.5; margin:0.3rem 0 0.6rem; }
+  .findings-lead { font-size:0.8rem; text-transform:uppercase;
+    letter-spacing:0.05em; margin:0.8rem 0 0.2rem; }
+  /* A citation whose sentence shares little wording with its claim. MARKED,
+     never removed: overlap is a cue, and only a reading settles a paraphrase. */
+  .cite-weak { border-bottom:1px dotted var(--warn, currentColor); opacity:0.75; }
+  .cite-none { color:var(--warn, var(--muted)); }
 </style>
 <div class="{{ 'search-hero' if fresh else ('search-mid' if centered) }}">
   <div class="sbox" {% if not centered %}style="max-width:44rem"{% endif %}>
     <h1 {% if centered %}style="text-align:center"{% endif %}>Search {{ world.name }}</h1>
     <form method="get" action="/world/{{ world.id }}/search"
-          onsubmit="if (this.do.value === 'ask') wmProgress('Asking the wiki',
-            'Evidence is gathered from facts, events, and chapters; one LLM call writes the cited answer. Local models can take a minute.')">
+          onsubmit="if (this.do.value === 'lite') wmProgress('Lite Search',
+            'The evidence is gathered and ranked without a model; one LLM call writes the cited answer. Local models can take a minute.');
+            else if (this.do.value === 'deep') wmProgress('Planning the search',
+            'One short call works out what the question is asking and which parts of the record to read. You will see the cost before anything else is spent.')">
       <input type="search" name="q" value="{{ ask_q or q }}" autofocus
-             placeholder="Search facts, events, chapters — or ask a full question…">
-      <input type="hidden" name="do" value="search">
+             placeholder="Search facts, events, relationships, threads and chapters — or ask a full question…">
+      <input type="hidden" name="do" value="simple">
       {% if facts_open %}<input type="hidden" name="facts" value="1">{% endif %}
       <div class="search-buttons">
-        <button onclick="this.form.do.value='search'">Search</button>
-        {% if not asof %}
-        <button class="quiet" onclick="this.form.do.value='ask'"
-                title="One budget-gated LLM call answers from wiki evidence with chapter citations">Ask the wiki</button>
-        {% endif %}
+        <button onclick="this.form.do.value='simple'"
+                title="No LLM. Ranked hits across the whole record, each with the sentence it came from">Simple Search</button>
+        <button class="quiet" onclick="this.form.do.value='lite'"
+                title="One budget-gated LLM call answers from the same evidence, citing the exact sentences">Lite Search</button>
+        <button class="quiet" onclick="this.form.do.value='deep'"
+                title="Several calls: plans the search, reads each part of the record separately, checks the readings against each other, then verifies every claim. Quotes itself before spending.">Deep Search</button>
+      </div>
+      <div class="lite-quote">
+        <label>Lite uses {{ model_select('model', lite_model) }}</label>
+        <span id="lite-est" class="muted"></span>
       </div>
     </form>
+
+    <details class="cheat">
+      <summary>How to search</summary>
+      <table class="cheat-t">
+        <tr><td class="mono">penelope utarou</td>
+            <td>Both words. Ordinary search is <strong>and</strong>, and the
+                last word matches as you type it.</td></tr>
+        <tr><td class="mono">"perfect immortality"</td>
+            <td>Those words, in that order, as a phrase.</td></tr>
+        <tr><td class="mono">penelope -magic</td>
+            <td>Leave out anything mentioning <em>magic</em>. Binds everywhere,
+                including results pulled in by a name.</td></tr>
+        <tr><td class="mono">alice OR bob</td>
+            <td>Either one. Put <span class="mono">OR</span> in capitals
+                between two words.</td></tr>
+        <tr><td class="mono">entity:Penelope</td>
+            <td>Say you mean the <em>entity</em>. Use it when a name is also
+                an ordinary word, or when a name is shared by so many things
+                that the search stops trusting it to point anywhere.</td></tr>
+        <tr><td class="mono">chapter:12</td>
+            <td>Prefer results near chapter 12.</td></tr>
+        <tr><td class="mono">Ask a whole question</td>
+            <td>Press <strong>Lite Search</strong> and write it as a sentence.
+                A question searches for <em>any</em> of its words, not all,
+                and ignores words like <em>the</em> and <em>what</em>.</td></tr>
+      </table>
+      <p class="muted cheat-note">Names find their entity through
+        <strong>aliases</strong> too, so “Ann” finds what is filed under
+        “Anne”. Name <strong>two</strong> people and anything connecting them
+        is ranked first. Nothing you type is ever treated as syntax, so
+        apostrophes, question marks and stray quotes are safe.</p>
+    </details>
     <p style="margin:0.55rem 0 0; font-size:0.85rem; {{ 'text-align:center' if centered }}">
       {% if facts_open %}
       <a class="muted" href="/world/{{ world.id }}/search">▴ hide the full fact list</a>
       {% else %}
       <a class="muted" href="/world/{{ world.id }}/search?facts=1"
-         title="Every canon fact in one scrollable, searchable list — what scans have actually loaded in">▸ show all facts ({{ facts_total }})</a>
+         title="Every fact in one scrollable, searchable list — what scans have actually loaded in">▸ show all facts ({{ facts_total }})</a>
       {% endif %}
     </p>
   </div>
 </div>
 
-{% if ask_result %}
-<div class="card" style="border-color:var(--accent)">
-  <span class="nglabel">Answer</span>
-  <h2 style="margin:0.2rem 0 0.5rem">“{{ ask_q }}”</h2>
-  {% if ask_result.answer_html %}
-  {{ ask_result.answer_html | safe }}
-  <details style="margin-top:0.5rem">
-    <summary class="muted" style="cursor:pointer; font-size:0.85rem">
-      Evidence used ({{ ask_result.evidence | length }})</summary>
-    <ul style="margin:0.4rem 0">
-      {% for e in ask_result.evidence %}
-      <li class="muted" style="font-size:0.88rem">
-        {% if e.ordinal %}<a href="/world/{{ world.id }}/chapter/{{ e.chapter_id }}" class="mono">[Ch {{ e.ordinal }}]</a>{% else %}<span class="mono">[wiki]</span>{% endif %}
-        {{ e.text }}</li>
-      {% endfor %}
-    </ul>
-  </details>
-  {% else %}
-  <p class="muted">{{ ask_result.note }}</p>
-  {% if ask_result.evidence %}
-  <ul style="margin:0.4rem 0">
-    {% for e in ask_result.evidence %}
-    <li style="font-size:0.92rem">
-      {% if e.ordinal %}<a href="/world/{{ world.id }}/chapter/{{ e.chapter_id }}" class="mono">[Ch {{ e.ordinal }}]</a>{% else %}<span class="mono">[wiki]</span>{% endif %}
-      {{ e.text }}</li>
-    {% endfor %}
-  </ul>
+<script>
+// The quote updates with the picker rather than on a round trip: he is
+// choosing a model BY its cost, so the cost has to move when he moves.
+(function () {
+  var est = {{ lite_est | tojson }};
+  var sel = document.querySelector('.lite-quote select');
+  var out = document.getElementById('lite-est');
+  if (!sel || !out) return;
+  function show() {
+    var e = est[sel.value];
+    if (!e) { out.textContent = ''; return; }
+    var bits = ['~' + e.tokens.toLocaleString() + ' tokens',
+                e.evidence + ' evidence lines'];
+    // No measured speed means no number. A speed test is a real thing he can
+    // run, so say that instead of inventing a duration.
+    bits.push(e.seconds ? '~' + (e.seconds < 60 ? e.seconds + 's'
+              : Math.round(e.seconds / 60) + 'm ' + (e.seconds % 60) + 's')
+              : 'speed not measured yet');
+    if (e.dollars) bits.push('~$' + e.dollars.toFixed(3));
+    out.textContent = '· ' + bits.join(' · ');
+  }
+  sel.addEventListener('change', show);
+  show();
+})();
+</script>
+
+{# Every source pointer on this page is the SHARED citation mark, so hovering
+   one here shows the same thing as hovering one inside a Lite answer. #}
+{# WHAT WAS DERIVED about this row rather than quoted from it — today, who
+   said it. Rendered inside the citation popup, apart from the sentence and in
+   the derived style, so "what has been derived vs what is actually cited" is
+   visible without knowing how the app works (his note, 2026-09-03). #}
+{% macro cite_link(e, derived='') %}
+  {%- if e.cite and e.cite.sentence_id -%}
+    {{ cite_mark(world.id, 'sentence', e.cite.sentence_id,
+                 'Ch ' ~ chapter_no(e.cite) ~ ' · s' ~ e.cite.idx,
+                 '/world/' ~ world.id ~ '/chapter/' ~ e.cite.chapter_id ~ '#s' ~ e.cite.idx,
+                 derived=derived | string | trim) | safe }}
+  {%- elif e.chapter_id -%}
+    {{ cite_mark(world.id, 'chapter', e.chapter_id, 'Ch ' ~ (chapter_no(e) if e.ordinal else ''),
+                 '/world/' ~ world.id ~ '/chapter/' ~ e.chapter_id,
+                 derived=derived | string | trim) | safe }}
+  {%- endif -%}
+{% endmacro %}
+
+{% macro ev_row(e) %}
+{# THE REASON IT IS HERE, on hover (plan 12.1). Ranking is mechanical and the
+   arithmetic is the row's own, so a hit he thinks is wrong can be argued with
+   rather than merely disbelieved. #}
+<div class="ev-row"{% if e.why %} title="Ranked on: {{ e.why }}"{% endif %}>
+  <div>{{ e.text }}</div>
+  {% if e.cite and e.cite.text %}
+  <p class="ev-quote">“{{ e.cite.text }}”</p>
   {% endif %}
+  <div class="muted ev-meta">
+    {{ band_dot(e.status, e.band, e.band_key, e.confidence) }}
+    {%- if e.status == 'provisional' %}
+    <a class="pill warn ruling" href="/world/{{ world.id }}/queue"
+       title="Recorded by a scan; nobody has ruled on it yet. It is shown, marked, rather than hidden">not yet ruled on</a>
+    {%- endif %}
+  </div>
+  {# THE SAME BLOCK AS THE FACT APPENDIX (his note, 2026-09-03: same visual
+     for the search bar as well). One macro, so the two screens cannot drift —
+     and who said it lives in the mark's popup on both. #}
+  {{ provenance(cite_link(e, said_note(e.voice, e.speaker_name or ''))) }}
+</div>
+{% endmacro %}
+
+{% if deep_plan and not deep_go %}
+{# HIS RULING, 2026-09-01: Deep quotes itself and WAITS. D1 has already run --
+   an estimate made without reading the question is a guess -- so this screen
+   is a real number, and cancelling has cost one small call. #}
+<div class="card" style="border-color:var(--accent)">
+  <span class="nglabel">Deep Search · what it would do</span>
+  <h2 style="margin:0.2rem 0 0.6rem">“{{ ask_q }}”</h2>
+  {% if deep_plan.note %}<p class="muted">{{ deep_plan.note }}</p>{% endif %}
+  {% if deep_plan.facts or deep_plan.needs_find %}
+  {% if deep_plan.when %}
+  <p class="muted" style="font-size:0.85rem">It knows when these people are in
+    the story, and will read the passages in that light.</p>
+  {% endif %}
+  {% if deep_plan.needs_find %}
+  <p>No recorded fact matches this question, so it will ask which chapters of
+    the manuscript to open, and read those instead.</p>
+  {% else %}
+  <p><strong>{{ deep_plan.candidates }}</strong> recorded
+    fact{{ 's' if deep_plan.candidates != 1 }} might bear on it. It will choose
+    the most useful, open the manuscript around each — about ten sentences of
+    context apiece — and judge which passages actually answer you.</p>
+  {% endif %}
+  {# NOTHING HAS BEEN SPENT (his ruling, 2026-09-01). Working out what to read
+     is mechanical, so cancelling here costs nothing at all — where the first
+     build spent a planning call just to draw this screen. #}
+  <p class="muted">Nothing has been spent yet: working out what to read is
+    mechanical, so cancelling here is free.</p>
+  <p style="text-align:center; margin:0.8rem 0 0.2rem">
+    <span class="quote-big">{{ deep_plan.calls }}</span> more call{{ 's' if deep_plan.calls != 1 }}
+    · ~{{ "{:,}".format(deep_plan.tokens) }} tokens
+    {%- if deep_plan.seconds %} · ~{{ deep_plan.seconds }}s{% else %} · speed not measured yet{% endif %}
+    {%- if deep_plan.dollars %} · ~${{ "%.3f"|format(deep_plan.dollars) }}{% endif %}</p>
+  <form method="get" action="/world/{{ world.id }}/search"
+        style="text-align:center; margin-top:0.6rem"
+        onsubmit="wmProgress('Deep Search', 'Reading each part of the record in turn, then checking the readings against each other. On a local model this takes a few minutes.')">
+    <input type="hidden" name="q" value="{{ ask_q }}">
+    <input type="hidden" name="do" value="deep">
+    <input type="hidden" name="model" value="{{ deep_plan.model }}">
+    <input type="hidden" name="go" value="1">
+    <button>Go — run the {{ deep_plan.calls }} calls</button>
+    <a class="quiet" href="/world/{{ world.id }}/search?q={{ ask_q | urlencode }}&do=lite"
+       style="margin-left:0.6rem">or answer it with one call</a>
+  </form>
   {% endif %}
 </div>
 {% endif %}
 
-{% if q %}
-<p class="muted">{{ n }} result{{ 's' if n != 1 }} for “{{ q }}”</p>
+{% if ask_result %}
+<div class="card" style="border-color:var(--accent)">
+  <span class="nglabel">{{ 'Deep answer' if ask_result.deep else 'Lite answer' }}{% if ask_result.asof %} · as of your reading point{% endif %}</span>
+  <h2 style="margin:0.2rem 0 0.5rem">“{{ ask_q }}”</h2>
+  {% if ask_result.headline %}
+  <p class="headline">{{ ask_result.headline }}</p>
+  {% endif %}
+  {% if ask_result.answer_html %}
+  {% if ask_result.headline %}
+  <p class="muted findings-lead">What that rests on:</p>
+  {% endif %}
+  {{ ask_result.answer_html | safe }}
+  {% if ask_result.ambiguity %}
+  {# A name that could have meant something else. The model is told this too,
+     so it can say which one it answered about rather than sounding certain
+     about a choice something else made for it (his ask, 2026-09-01). #}
+  <p class="amb muted">
+    {% for a in ask_result.ambiguity %}<span class="amb-one"><strong>{{ a.term }}</strong>
+      was read as {{ a.chosen | join(' or ') }}, not
+      {{ a.rejected | join(' or ') }}</span>{% if not loop.last %} · {% endif %}{% endfor %}
+  </p>
+  {% endif %}
+  {% if ask_result.readings %}
+  <details style="margin:0.4rem 0"><summary class="muted" style="font-size:0.85rem; cursor:pointer">
+    What each part was silent on</summary>
+    <ul class="muted" style="font-size:0.88rem">{% for r in ask_result.readings %}
+      <li><strong>{{ r.label }}</strong> — {{ r.silent_on }}</li>{% endfor %}</ul>
+  </details>
+  {% endif %}
+  {% if ask_result.when %}
+  <details style="margin:0.3rem 0"><summary class="muted" style="font-size:0.85rem; cursor:pointer">
+    What it was told about when these are in the story</summary>
+    <pre class="muted" style="white-space:pre-wrap; font-size:0.85rem; margin:0.3rem 0">{{ ask_result.when }}</pre>
+  </details>
+  {% endif %}
+  {% if ask_result.note %}<p class="muted" style="font-size:0.85rem">{{ ask_result.note }}</p>{% endif %}
+  <p class="muted" style="font-size:0.82rem; margin:0.5rem 0 0">
+    Each <sup class="cite-ref-eg">number</sup> jumps to the evidence it came
+    from, listed below. Hover one to read the sentence without leaving.</p>
+  {% else %}
+  <p class="muted">{{ ask_result.note }}</p>
+  <p class="muted" style="font-size:0.82rem">The ranked results below are what a
+    Simple Search would have shown, and they are the answer for now.</p>
+  {% endif %}
+</div>
+{% endif %}
+
+{% if ask_result and ask_result.evidence %}
+{# THE EVIDENCE, NUMBERED. Without it the reference numbers in an answer point
+   at nothing a reader can see -- which is exactly what he reported: "nowhere
+   says where these evidence lines are". These are the lines the model was
+   ACTUALLY given, in the order it was given them, which is a different
+   question from what the search found (that is the sections below). #}
+<details class="ev-list" open>
+  <summary><strong>Evidence the model was given</strong>
+    <span class="pill">{{ ask_result.evidence | length }}</span></summary>
+  <ol class="ev-ol">
+    {% for e in ask_result.evidence %}
+    {% set label, href, kind, tid = ev_label(e, world.id) %}
+    <li id="ev-{{ loop.index }}">
+      <div>{{ e.text }}</div>
+      {% if e.cite and e.cite.text %}<p class="ev-quote">“{{ e.cite.text }}”</p>{% endif %}
+      <div class="muted ev-meta">
+        {{ band_dot(e.status, e.band, e.band_key, e.confidence) }}
+        {%- if e.status == 'provisional' %}
+        <span class="pill warn ruling" title="Recorded by a scan; nobody has ruled on it yet">not yet ruled on</span>
+        {%- endif %}
+        {{ cite_mark(world.id, kind, tid, label, href) | safe }}
+      </div>
+    </li>
+    {% endfor %}
+  </ol>
+</details>
+{% endif %}
+
+{% if q or ask_q %}
+<p class="muted">{{ n }} result{{ 's' if n != 1 }} for “{{ ask_q or q }}”{% if asof %} — capped to your reading point{% endif %}</p>
+
+{# WHAT THE SYNONYMS ADDED, named (plan 12.1). A result that matched a word he
+   did not type looks like a fault in the record unless the page says which
+   word it matched — and the words themselves are his to change. #}
+{% if expansions %}
+<p class="muted" style="font-size:0.85rem; margin:-0.4rem 0 0.8rem">
+  Also searched
+  {%- for typed, words in expansions.items() %}
+    <span title="{{ words | join(', ') }}">{{ typed }}
+      <b>+{{ words | length }}</b></span>{{ ',' if not loop.last }}
+  {%- endfor %}
+  · <a href="/world/{{ world.id }}/search/words" data-loading="Search words"
+    >Search words</a></p>
+{% endif %}
 
 {% if results.entities %}
 <h2>Entities <span class="pill">{{ results.entities | length }}</span></h2>
 <div class="entry-grid">
   {% for e in results.entities %}
   <div class="card" style="margin:0; padding:0.6rem 0.85rem">
-    <strong><a href="/world/{{ world.id }}/entity/{{ e.id }}">{{ e.name }}</a></strong>
-    <span class="pill">{{ e.type }}</span>
-    {% if e.summary %}<div class="muted" style="font-size:0.88rem">{{ e.summary }}</div>{% endif %}
+    <strong><a href="/world/{{ world.id }}/entity/{{ e.id }}">{{ e.text.split(' (')[0] | named }}</a></strong>
+    {{ band_dot(e.status, e.band, e.band_key, e.confidence) }}
+    <div class="muted" style="font-size:0.88rem">{{ e.text }}</div>
   </div>
   {% endfor %}
 </div>
@@ -96,38 +355,42 @@
 
 {% if results.facts %}
 <h2>Facts <span class="pill">{{ results.facts | length }}</span></h2>
-<ul>
-  {% for f in results.facts %}
-  <li>{{ f.snip | safe }}
-    <small class="muted">— <a href="/world/{{ world.id }}/entity/{{ f.entity_id }}">{{ f.entity_name }}</a>
-    {% if f.ordinal %}· <a href="/world/{{ world.id }}/chapter/{{ f.chapter_id }}">Ch {{ f.ordinal }}</a>{% endif %}</small></li>
-  {% endfor %}
-</ul>
+{% for f in results.facts %}{{ ev_row(f) }}{% endfor %}
+{% endif %}
+
+{% if results.relationships %}
+<h2>Relationships <span class="pill">{{ results.relationships | length }}</span></h2>
+{% for r in results.relationships %}{{ ev_row(r) }}{% endfor %}
+{% endif %}
+
+{% if results.threads %}
+<h2>Plot threads <span class="pill">{{ results.threads | length }}</span></h2>
+{% for t in results.threads %}{{ ev_row(t) }}{% endfor %}
 {% endif %}
 
 {% if results.events %}
 <h2>Events <span class="pill">{{ results.events | length }}</span></h2>
-<ul>
-  {% for ev in results.events %}
-  <li>{{ ev.snip | safe }}
-    {% if ev.ordinal %}<small class="muted">— <a href="/world/{{ world.id }}/chapter/{{ ev.chapter_id }}">Ch {{ ev.ordinal }}{% if ev.chapter_title %} · {{ ev.chapter_title }}{% endif %}</a></small>{% endif %}</li>
-  {% endfor %}
-</ul>
+{% for ev in results.events %}{{ ev_row(ev) }}{% endfor %}
 {% endif %}
 
 {% if results.chapters %}
 <h2>Chapters <span class="pill">{{ results.chapters | length }}</span></h2>
-<ul>
-  {% for ch in results.chapters %}
-  <li><a href="/world/{{ world.id }}/chapter/{{ ch.id }}">Ch {{ ch.ordinal }} · {{ ch.title or ch.work_title }}</a>
-    <div class="muted" style="font-size:0.9rem">{{ ch.snip | safe }}</div></li>
-  {% endfor %}
-</ul>
+{% for ch in results.chapters %}
+<div class="ev-row">
+  <a href="/world/{{ world.id }}/chapter/{{ ch.id }}">Ch {{ chapter_no(ch) }} · {{ ch.chapter_title }}</a>
+  <p class="ev-quote">“{{ ch.text }}”</p>
+  <div class="muted ev-meta">{{ cite_mark(world.id, 'sentence', ch.cite.sentence_id,
+      'Ch ' ~ chapter_no(ch) ~ ' · s' ~ ch.cite.idx,
+      '/world/' ~ world.id ~ '/chapter/' ~ ch.id ~ '#s' ~ ch.cite.idx) | safe }}</div>
+</div>
+{% endfor %}
 {% endif %}
 
 {% if n == 0 %}
-<p class="muted">Nothing matched. Search covers entity names and summaries, recorded
-facts, events, and the manuscript text itself.</p>
+<p class="muted">Nothing matched. Search covers entity names, aliases and summaries,
+recorded facts, events, relationships, plot threads, and the manuscript text itself.
+Try <span class="mono">"a quoted phrase"</span>, <span class="mono">-exclude</span>
+a word, or <span class="mono">entity:Name</span>.</p>
 {% endif %}
 {% endif %}
 
@@ -154,10 +417,14 @@ facts, events, and the manuscript text itself.</p>
   .fx-ghead .muted { font-weight:400; font-size:0.85rem; }
 </style>
 
-<h2 style="margin-top:1.5rem">All canon facts <span class="pill">{{ fact_rows | length }}</span></h2>
-<p class="muted" style="margin-top:0.2rem">Everything scans have loaded in as canon
+<h2 style="margin-top:1.5rem">All facts <span class="pill">{{ fact_rows | length }}</span>
+{%- if facts_waiting %} <a class="pill warn" href="/queue"
+  title="Recorded by a scan, not yet ruled on">{{ facts_waiting }} waiting</a>{% endif %}</h2>
+<p class="muted" style="margin-top:0.2rem">Everything scans have loaded in
 {%- if asof %} — trimmed to the as-of view{% endif %}. The ⋯ edits in place; anything
-deeper lives on the entity's Records tab.</p>
+deeper lives on the entity's Records tab. Anything marked <em>waiting</em>
+has not been ruled on yet and carries none of the authority an approved
+fact does.</p>
 
 {% if fact_rows %}
 <div class="row" style="margin:0.6rem 0; gap:0.75rem; align-items:center">
@@ -176,26 +443,33 @@ deeper lives on the entity's Records tab.</p>
   {% for f in fact_rows %}
   <div class="fx-row" data-menu-host data-fid="{{ f.id }}"
        data-search="{{ (f.statement ~ ' ' ~ f.entity_name) | lower }}"
-       data-entity="{{ f.entity_name }}" data-eid="{{ f.entity_id }}"
+       data-entity="{{ f.entity_name | named }}" data-eid="{{ f.entity_id }}"
        data-etype="{{ f.entity_type }}"
        data-ch="{{ f.source_key }}"
        data-chlabel="{{ f.source_label or 'no source' }}"
        data-ts="{{ f.created_at or 0 }}">
     <span class="pill fx-chpill" title="{{ 'First recorded in ' ~ f.source_label if f.source_label else 'Not tied to a source (e.g. hand-entered)' }}">{{ f.source_label or '—' }}</span>
-    <span class="fx-st">{{ f.statement }}</span>
+    <span class="fx-st">{{ f.statement }}
+      {%- if f.status == 'provisional' %}
+      <a class="pill warn" style="font-size:0.7rem; vertical-align:middle" href="/queue"
+         title="Nobody has ruled on this claim yet">waiting</a>
+      {%- endif %}</span>
     <a class="fx-ent" href="/world/{{ world.id }}/entity/{{ f.entity_id }}"
-       title="{{ f.entity_name }} ({{ f.entity_type }})">{{ f.entity_name }}</a>
+       title="{{ f.entity_name | named }} ({{ f.entity_type }})">{{ f.entity_name | named }}</a>
     <button type="button" class="quiet fx-menu edit-ui" title="Edit this fact in place"
       data-menu=".fx-drawer" data-menu-title="Edit this fact in place"
       onclick="wmMenu(this)">⋯</button>
     <div class="fx-drawer edit-ui" hidden>
       <textarea rows="2">{{ f.statement }}</textarea>
       <div class="row" style="margin-top:0.45rem; gap:0.7rem">
-        <label class="muted" title="Where this fact was recorded — a chapter or a notes file; blank for none">source
-          <input class="fx-src" list="fx-chaplist" size="14"
-                 value="{{ f.source_label or '' }}"></label>
-        <label class="muted" title="Type another entity's name to move this fact to it">entity
-          <input class="fx-owner" list="fx-entlist" size="14" value="{{ f.entity_name }}"></label>
+        <span class="muted" title="Where this fact was recorded — a chapter or a notes file">source
+          {{ picker('fx_src', 'chapter', world_id=world.id,
+                    value=f.chapter_id, label=f.source_label or 'no source',
+                    placeholder='Which source?') }}</span>
+        <span class="muted" title="Move this fact to another entity">entity
+          {{ picker('fx_owner', 'entity', world_id=world.id,
+                    value=f.entity_id, label=f.entity_name,
+                    placeholder='Whose fact is this?') }}</span>
         {{ auth_badge('fact', f.id, f.authority) }}
         <button type="button" class="quiet fx-save" onclick="fxSave(this)">Save</button>
         <button type="button" class="danger" onclick="fxObsolete(this)"
@@ -207,12 +481,6 @@ deeper lives on the entity's Records tab.</p>
   </div>
   {% endfor %}
 </div>
-<datalist id="fx-entlist">
-  {% for name in fx_ents %}<option value="{{ name }}">{% endfor %}
-</datalist>
-<datalist id="fx-chaplist">
-  {% for label in fx_chaps %}<option value="{{ label }}">{% endfor %}
-</datalist>
 
 <script>
 // Plain-and-complete facts browser: rows render once, JS re-arranges the same
@@ -283,12 +551,6 @@ fxList.addEventListener('wmfilter', () => {
     h.hidden = !any;
   });
 });
-const FX_ENTS = {{ fx_ents | tojson }};
-const FX_ENTS_CI = Object.fromEntries(
-  Object.entries(FX_ENTS).map(([n, id]) => [n.toLowerCase(), id]));
-const FX_CHAPS = {{ fx_chaps | tojson }};
-const FX_CHAPS_CI = Object.fromEntries(
-  Object.entries(FX_CHAPS).map(([n, id]) => [n.toLowerCase(), id]));
 async function fxSave(btn) {
   const row = btn.closest('.fx-row');
   const ta = row.querySelector('textarea');
@@ -297,27 +559,17 @@ async function fxSave(btn) {
     btn.textContent = 'Failed'; btn.title = msg || '';
     setTimeout(() => { btn.textContent = 'Save'; btn.title = ''; }, 2400);
   };
-  // Owner move: resolve the typed name to an id; unchanged name sends nothing.
+  // THE PICKER HANDS BACK AN ID, so there is nothing to resolve and nothing
+  // to mistype. Both of these used to be free text against a datalist: a
+  // typo failed with "No entity called X", and two entities sharing a name
+  // could not be told apart at all.
+  const pk = cls => (row.querySelector('[data-name="' + cls + '"] input') || {}).value || '';
   let target = '';
-  const name = row.querySelector('.fx-owner').value.trim();
-  if (name && name !== row.dataset.entity) {
-    const id = FX_ENTS[name] ?? FX_ENTS_CI[name.toLowerCase()];
-    if (id === undefined) { fail('No entity called "' + name + '".'); return; }
-    target = String(id);
-  }
-  // Source: untouched input sends nothing; blank detaches; a typed label
-  // must resolve against the world's chapters/notes files.
+  const chosen = pk('fx_owner');
+  if (chosen && chosen !== row.dataset.eid) target = chosen;
   let chap = '';
-  const src = row.querySelector('.fx-src').value.trim();
-  const current = row.dataset.chlabel === 'no source' ? '' : row.dataset.chlabel;
-  if (src !== current) {
-    if (!src) chap = 'clear';
-    else {
-      const id = FX_CHAPS[src] ?? FX_CHAPS_CI[src.toLowerCase()];
-      if (id === undefined) { fail('No source called "' + src + '" — pick one from the list.'); return; }
-      chap = String(id);
-    }
-  }
+  const src = pk('fx_src');
+  if (src !== (row.dataset.ch || '')) chap = src || 'clear';
   btn.disabled = true;
   let d = null;
   try {
@@ -371,7 +623,7 @@ async function fxObsolete(btn) {
 fxArrange();
 </script>
 {% else %}
-<p class="muted">No canon facts {{ 'visible at this point in the story' if asof else 'yet — scan something first' }}.</p>
+<p class="muted">No facts {{ 'visible at this point in the story' if asof else 'yet — scan something first' }}.</p>
 {% endif %}
 {% endif %}
 

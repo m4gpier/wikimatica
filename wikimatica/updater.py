@@ -58,7 +58,12 @@ PENDING = ROOT / ".update-pending.json"
 
 CHECK_EVERY = 24 * 3600
 NET_TIMEOUT = 20
-SUITE_TIMEOUT = 600
+# Thirty minutes. It was ten, set when the suite took 76 seconds; by 1.0.0
+# it took 320 run one script at a time on a fast desktop, which a slow
+# laptop does not finish in ten minutes. The runner now runs several at
+# once (46 seconds on that desktop), and may first have to install what the
+# release needs. An install on 0.3.0 still allows ten: that is its own code.
+SUITE_TIMEOUT = 1800
 CHANNELS = ("notable", "all")
 
 # The key this install trusts. Replaced only by a verified update signed with
@@ -445,6 +450,28 @@ def prove(staged: Path, python: str = None, timeout: int = SUITE_TIMEOUT):
 
 # ----------------------------------------------------------------- manifest
 
+# The author's data and the machinery beside it, at the TOP of an install.
+# Matched on the FIRST part of a path only: `themes/` is the author's own
+# themes and `wikimatica/themes/` is the five a release ships. Until 1.0.0
+# this matched any part, so a bundled theme was never copied by an update.
+_TOP_SKIP = {".git", ".venv", "backups", "call_logs", "wiki_export",
+             "portraits", "themes", "profiles", "tools", "manuscripts",
+             ".update-staging", "node_modules", ".claude", ".idea", ".vscode"}
+# Files the app writes beside its code. `google_credentials.json` holds the
+# Google sign-in, which must never be zipped into a code snapshot.
+_STATE_FILES = {"projects.json", "active_project.txt",
+                "google_credentials.json", "local_servers.pids.json",
+                "last-run-crash.txt", "packages-before-update.txt"}
+# A database and its -wal and -shm, a log and its rotations, under either
+# name the database has had. `wikimatica-next.db-wal` matched none of the
+# earlier tests, and copying a staged one over a live one would corrupt it.
+_STATE_PREFIXES = ("wikimatica.db", "wikimatica-next.db", "wikimatica.log",
+                   "autowiki.db", "autowiki.log")
+# A world saved as a project folder carries this file; the folder is the
+# author's wherever it sits.
+_PROJECT_MARK = "wikimatica-project.json"
+
+
 def tracked_files(root: Path) -> list:
     """Every file in a tree, relative and slash-separated, skipping the
     things that are never shipped."""
@@ -452,19 +479,32 @@ def tracked_files(root: Path) -> list:
     # stale file behind; getting it wrong in the other direction lets an
     # update delete something that was never ours. Only the first is
     # recoverable, so anything uncertain stays out.
-    skip = {".git", ".venv", "__pycache__", "backups", "call_logs",
-            "wiki_export", "portraits", "themes", "tools", "manuscripts",
-            ".update-staging", "node_modules", ".claude", ".idea", ".vscode"}
+    projects: dict = {}
+
+    def in_project(rel: Path) -> bool:
+        folder = root
+        for part in rel.parts[:-1]:
+            folder = folder / part
+            if folder not in projects:
+                projects[folder] = (folder / _PROJECT_MARK).is_file()
+            if projects[folder]:
+                return True
+        return False
+
     out = []
     for p in root.rglob("*"):
         if not p.is_file():
             continue
         rel = p.relative_to(root)
-        if set(rel.parts) & skip:
+        if rel.parts[0] in _TOP_SKIP or "__pycache__" in rel.parts:
             continue
-        if rel.name.startswith(".update-") or rel.name == MANIFEST.name:
+        name = rel.name
+        if name.startswith(".update-") or name == MANIFEST.name:
             continue
-        if rel.suffix in (".pyc", ".db", ".log") or                 rel.name.startswith("wikimatica.db"):
+        if rel.suffix in (".pyc", ".db", ".log") or name in _STATE_FILES \
+                or name.startswith(_STATE_PREFIXES):
+            continue
+        if in_project(rel):
             continue
         out.append(rel.as_posix())
     return sorted(out)
@@ -683,10 +723,11 @@ def cli_apply(transport=None) -> int:
         staged = stage(state, transport=transport)
         _say(f"Verified. Staged at {staged}")
         if deps_changed(staged):
-            _say("This release changes its dependencies. Install them into "
-                 "the venv before the tests will mean anything:")
-            _say(f"  {sys.executable} -m pip install -r "
-                 f"{staged / 'requirements.txt'}")
+            # The staged runner installs them itself (tests/run_all.py,
+            # `ensure_environment`). 0.3.0 printed a pip command here and ran
+            # the tests anyway, which then failed for want of the packages.
+            _say("This release needs packages this install may not have "
+                 "yet. They are installed before its tests run.")
         _say("Running the new version's own tests. This takes a couple of "
              "minutes...")
         result = prove(staged)

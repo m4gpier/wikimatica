@@ -58,31 +58,34 @@ assert 'class="wl-bar"' in page and "50.0%" in page, "scanned progress"
 assert '/world/1/scan" class="pill warn"' in page
 assert '/world/1/todo" class="pill"' in page
 # A world with no writing gets the way in, right on its card.
-assert "Add the first manuscript" in page and "/world/2/admin#sources" in page
+assert "Add the first manuscript" in page and "/world/2/manuscripts" in page
 # And the front door no longer carries every world's manuscripts.
 assert "Sources &amp; structure" not in page
 assert "/world/1/upload" not in page and "/worlds/1/tone" not in page
 print("world shelf OK")
 
 # --- (3) sources live on the world they describe ---
-admin = c.get("/world/1/admin").text
-assert 'id="sources"' in admin and "Sources &amp; structure" in admin
+# MANUSCRIPTS IS ITS OWN DESTINATION (2026-12-19): it was a section of World
+# settings, which now only links to it.
+admin = c.get("/world/1/manuscripts").text
+assert "<h1>Manuscripts</h1>" in admin
+assert 'href="/world/1/manuscripts"' in c.get("/world/1/admin").text
 for probe in ("/world/1/upload", "/world/1/paste", "/worlds/1/tone",
               "/worlds/1/stories", "The Book"):
     assert probe in admin, probe
-print("sources on world admin OK")
+print("sources on the Manuscripts page OK")
 
 # --- (4) editing sources comes back to the world, not to the library ---
 r = c.post("/worlds/1/tone", data={"tone": "wry"}, follow_redirects=False)
-assert r.headers["location"] == "/world/1/admin#sources", r.headers["location"]
+assert r.headers["location"] == "/world/1/manuscripts", r.headers["location"]
 r = c.post("/worlds/1/stories", data={"name": "Side", "ord": "1"},
            follow_redirects=False)
-assert r.headers["location"] == "/world/1/admin#sources"
+assert r.headers["location"] == "/world/1/manuscripts"
 sid = con.execute("SELECT id FROM stories WHERE name='Side'").fetchone()["id"]
 r = c.post(f"/stories/{sid}/works",
            data={"title": "A Work", "source_path": "x.md", "ord": "0"},
            follow_redirects=False)
-assert r.headers["location"] == "/world/1/admin#sources", r.headers["location"]
+assert r.headers["location"] == "/world/1/manuscripts", r.headers["location"]
 # Creating a WORLD is a library action and still lands on the library.
 r = c.post("/worlds", data={"name": "Third", "source_folder": str(root / "third")},
            follow_redirects=False)
@@ -91,12 +94,16 @@ print("source edits return to the world OK")
 
 
 # --- (5) system settings vs world settings are named as a pair ---
+# ONE SETTINGS WITH SECTIONS (his ruling, 2026-09-03). They used to be two
+# pages named as a pair, each with a paragraph pointing at the other; they are
+# tabs now, and the tabs say it without a sentence.
 sysp = c.get("/settings").text
-assert "<h1" in sysp and "System settings" in sysp
-assert "World settings" in sysp, "it points at the other scope"
+assert "<h1" in sysp and ">Settings<" in sysp
+assert "System settings" not in sysp, "one name, not two"
 adm = c.get("/world/1/admin").text
-assert "World settings · Written" in adm and 'href="/settings"' in adm
-print("settings scopes named OK")
+assert "Settings · Written" in adm
+assert 'href="/settings"' in adm and "sect-tab" in adm
+print("settings is one destination with sections OK")
 
 # --- (6) the demo offer disappears once the demo world exists ---
 assert "Alice in Wonderland" in c.get("/").text
@@ -111,7 +118,7 @@ assert 'action="/demo/dismiss"' in c.get("/").text
 r = c.post("/demo/dismiss", follow_redirects=False)
 assert r.status_code == 303
 assert "Want a demo world?" not in c.get("/").text
-assert "demo" in c.get("/setup?step=4").text.lower(), "setup still offers it"
+assert "demo" in c.get("/setup?step=5").text.lower(), "setup still offers it"
 import wikimatica.db as db_mod
 with_con = db.connect()
 db_mod.set_setting(with_con, "demo_dismissed", "0")

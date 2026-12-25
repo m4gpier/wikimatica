@@ -1,0 +1,10 @@
+{% extends "site_base.html" %}
+{% block page_kind %}embed{% endblock %}
+{% block content %}
+<div class="embedhead">
+  <h1>{{ entry.label }}</h1>
+  <a href="{{ entry.url }}" rel="noopener">Open on its own page</a>
+</div>
+<iframe class="frame" src="{{ entry.url }}" title="{{ entry.label }}" loading="lazy"
+        allow="fullscreen; gamepad; autoplay" allowfullscreen></iframe>
+{% endblock %}

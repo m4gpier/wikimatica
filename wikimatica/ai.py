@@ -19,14 +19,40 @@ from .providers.claude_cli import ClaudeCliProvider
 from .providers.gemini_api import GeminiApiProvider
 from .providers.openai_compat import OpenAICompatProvider
 
+# THE ORDER IS THE ORDER EVERY SCREEN LISTS THEM IN: the local server, the two
+# API keys, then the two command lines. The Claude CLI was first here, and so
+# first in Settings, in the LLM popup and in every model list (2026-12-26).
 PROVIDERS = {p.id: p for p in (
-    ClaudeCliProvider, AgentCliProvider, OpenAICompatProvider,
-    AnthropicApiProvider, GeminiApiProvider)}
+    OpenAICompatProvider, AnthropicApiProvider, GeminiApiProvider,
+    ClaudeCliProvider, AgentCliProvider)}
+
+# WHAT A FRESH INSTALL STARTS ON, and what an unreadable setting falls back to
+# (his ruling 2026-12-26: "The default should be local backend"). It was the
+# Claude CLI in both places, so a copy unzipped on a PC with Claude Code
+# installed and signed in read a manuscript through it without being asked.
+DEFAULT_PROVIDER = "openai_compat"
+
+# Backends with no key, address or command to look for. One of these is set
+# up when somebody PICKS it, and `mark_chosen` writes that down.
+CHOSEN_NOT_KEYED = ("claude_cli",)
 
 # Task categories for provider routing and budget attribution. Keys are the
 # task strings budget.record() has always received.
+# EVERY TASK IN `matrix.CALLS` HAS A CATEGORY, since 2026-09-05, and a test
+# in `test_matrix` fails on a new one that does not. Twelve were missing -
+# every check the rebuild added (`entity-check`, `citation-check`,
+# `durability-check`, `census`, `thread-check`, `type-sweep`,
+# `section-verify`, `fact-digest`, `ownership`, `clarify-fact`, `ask`,
+# `speed-test`) - so `provider_for` fell through to the ACTIVE backend for
+# all of them and `budget.record` filed their spend under it. On his own
+# record that is 1,049 citation reads attributed to whichever provider
+# happened to be selected rather than to the one that served them.
+#
+# THE CHECKS ARE `utility`, deliberately: one small question, answered a
+# word or a number wide, is the definition of the utility category and it is
+# the routing he already has a control for.
 TASK_CATEGORY = {
-    "extract": "scan",
+    "extract": "scan", "census": "scan",
     "page": "prose", "page-lint-retry": "prose", "scene-digest": "prose",
     "group-page": "prose", "group-page-lint-retry": "prose",
     "reader-model": "prose",
@@ -35,12 +61,57 @@ TASK_CATEGORY = {
     "outline": "utility",
     "consolidate-spinoff": "utility",
     "summaries": "utility", "date-events": "utility",
+    "entity-check": "utility", "citation-check": "utility",
+    "durability-check": "utility", "thread-check": "utility",
+    "type-sweep": "utility", "section-verify": "utility",
+    "fact-digest": "utility", "ownership": "utility",
+    "clarify-fact": "utility", "ask": "utility", "speed-test": "utility",
+    # The Search tiers. `headline` names an answer already written, so it is
+    # prose; the other three choose what to read, which is utility work.
+    "pick-facts": "utility", "find-chapters": "utility",
+    "judge-passages": "utility", "headline": "prose",
 }
 
 
 def active_provider_id(con) -> str:
     pid = db.get_setting(con, "ai_provider")
-    return pid if pid in PROVIDERS else "claude_cli"
+    return pid if pid in PROVIDERS else DEFAULT_PROVIDER
+
+
+def routed_providers(con) -> set:
+    """The backends a task category is pinned to under Settings."""
+    try:
+        routing = json.loads(db.get_setting(con, "task_providers") or "{}")
+    except ValueError:
+        return set()
+    if not isinstance(routing, dict):
+        return set()
+    return {p for p in routing.values()
+            if isinstance(p, str) and p in PROVIDERS}
+
+
+def mark_chosen(con, pid: str) -> None:
+    """Write down that somebody picked this backend. Only the ones in
+    CHOSEN_NOT_KEYED need it: the rest are set up by the key, address or
+    command they hold. Call it wherever a backend is made active or a task is
+    routed to it."""
+    if pid not in CHOSEN_NOT_KEYED:
+        return
+    cfg = provider_config(con, pid)
+    if cfg.get("enabled") is True:
+        return
+    cfg["enabled"] = True
+    db.set_setting(con, f"provider_{pid}", json.dumps(cfg))
+
+
+def activate(con, pid: str) -> bool:
+    """Make `pid` the active backend. False, and nothing changes, for an id
+    that is not a backend."""
+    if pid not in PROVIDERS:
+        return False
+    db.set_setting(con, "ai_provider", pid)
+    mark_chosen(con, pid)
+    return True
 
 
 def provider_for(con, category: str | None) -> str:
@@ -62,7 +133,18 @@ def provider_config(con, provider_id: str | None = None) -> dict:
         cfg = json.loads(db.get_setting(con, f"provider_{pid}"))
     except (ValueError, KeyError):
         cfg = {}
-    return cfg if isinstance(cfg, dict) else {}
+    if not isinstance(cfg, dict):
+        return {}
+    # A duplicated model id is never meaningful and the old one-per-line
+    # editor let them in (a fetched line with a nickname or "-" prefix dodged
+    # its dedupe). Deduped HERE, first occurrence wins, so every reader —
+    # dropdowns, the settings rows, the use-model guard — sees one of each,
+    # and the next save persists the clean list. (2026-09-09)
+    for key in ("models", "hidden_models"):
+        vals = cfg.get(key)
+        if isinstance(vals, list):
+            cfg[key] = list(dict.fromkeys(vals))
+    return cfg
 
 
 def _load(task: str | None = None, con=None):
@@ -98,27 +180,45 @@ def selector(provider_id: str, model: str) -> str:
     return f"{provider_id}:{model}" if model else ""
 
 
+def resolve(model: str, task: str | None = None, con=None):
+    """`(provider, bare model)` for a selector — the ROUTING half of `call()`.
+
+    Split out because the rebuilt pipeline has to route the same way this one
+    does, and did not: it took whichever provider was ACTIVE and handed it the
+    whole selector. A model picked from an OpenAI-compatible server was
+    therefore posted to Ollama, which tried to open
+    `openai_compat:hf.co/…/IQ4_XS` as a manifest path and failed on the colon —
+    a Windows filename error for what was really a routing mistake.
+
+    The PREFIX decides the provider. The BARE id is what goes down the wire,
+    because a provider's own model table is keyed on the model alone.
+    """
+    pid, bare = parse_selector(model)
+    if not bare:
+        raise ClaudeError(
+            "no model configured for this task — add one under Settings → LLM backend")
+    if not pid:
+        return _load(TASK_CATEGORY.get(task or "", task), con=con), bare
+    own = con is None
+    if own:
+        con = db.connect()
+    try:
+        cfg = provider_config(con, pid)
+        if pid == "claude_cli":
+            cfg["max_thinking_tokens"] = db.get_setting(con, "max_thinking_tokens")
+    finally:
+        if own:
+            con.close()
+    return PROVIDERS[pid](cfg), bare
+
+
 def call(prompt: str, model: str, timeout: int = 600,
          run_id: int | None = None, task: str | None = None) -> dict:
     """Run one call. The provider comes from the model selector's prefix when
     present, else from per-task routing, else the active provider. Returns
     {'text': str, 'input_tokens': int, 'output_tokens': int,
     'estimated': bool, 'log_name': str}. Raises ClaudeError on failure."""
-    pid, bare = parse_selector(model)
-    if not bare:
-        raise ClaudeError(
-            "no model configured for this task — add one under Settings → LLM backend")
-    if pid:
-        con = db.connect()
-        try:
-            cfg = provider_config(con, pid)
-            if pid == "claude_cli":
-                cfg["max_thinking_tokens"] = db.get_setting(con, "max_thinking_tokens")
-        finally:
-            con.close()
-        provider = PROVIDERS[pid](cfg)
-    else:
-        provider = _load(TASK_CATEGORY.get(task or "", task))
+    provider, bare = resolve(model, task)
     return provider.complete(prompt, bare, timeout=timeout, run_id=run_id)
 
 
@@ -217,16 +317,24 @@ def is_configured(pid: str, cfg: dict) -> bool:
     """Has this backend actually been set up? Seeded model lists don't
     count: an API backend needs its key, a server its URL, an agent CLI its
     argv. Keeps never-configured providers out of the switcher and out of
-    every model dropdown. (The subscription CLI has no credential to check —
-    whether the binary is installed is the health check's business, not the
-    dropdown's, and probing PATH per render would make menus depend on the
-    machine.)"""
+    every model dropdown.
+
+    THE SUBSCRIPTION CLI IS CHOSEN, NOT ASSUMED (2026-12-26). It has no
+    credential to look for, so it used to count as set up on every install:
+    its three seeded models sat in every model list, and the LLM popup offered
+    a one-press Switch to it on a PC that had never heard of Claude Code.
+    `enabled` is written by `mark_chosen` when somebody picks it. A blob saved
+    before the flag existed has no such key and keeps what it was saved under.
+    (Whether the binary is installed is still the health check's business:
+    probing PATH per render would make menus depend on the machine.)"""
     if pid in ("anthropic_api", "gemini_api"):
         return bool((cfg.get("api_key") or "").strip())
     if pid == "openai_compat":
         return bool((cfg.get("base_url") or "").strip())
     if pid == "agent_cli":
         return bool(cfg.get("argv"))
+    if pid in CHOSEN_NOT_KEYED:
+        return bool(cfg.get("enabled", True))
     return True
 
 
@@ -237,6 +345,7 @@ def model_groups(con) -> list[dict]:
     from . import budget as budget_mod   # budget imports ai: keep it local
 
     active = active_provider_id(con)
+    routed = routed_providers(con)
     ordered = [active] + [p for p in PROVIDERS if p != active]
     try:
         speeds = json.loads(db.get_setting(con, "model_speeds") or "{}")
@@ -247,8 +356,10 @@ def model_groups(con) -> list[dict]:
         cfg = provider_config(con, pid)
         models = _models_of(cfg)
         # The active backend always shows (you must be able to see and leave
-        # a broken one); the rest have to be configured to take up space.
-        if not models or (pid != active and not is_configured(pid, cfg)):
+        # a broken one), and so does one a task is routed to; the rest have
+        # to be configured to take up space.
+        if not models or (pid != active and pid not in routed
+                          and not is_configured(pid, cfg)):
             continue
         # Hidden models stay configured (and callable) but leave the
         # dropdowns — except a model that IS a task default, which must
@@ -287,26 +398,15 @@ def model_groups(con) -> list[dict]:
     return groups
 
 
-# base_url markers -> what the OpenAI-compatible server actually IS. The
-# provider holds one base_url at a time, so the label always names the
-# server most recently configured; unknown hosts keep the generic name.
-_SERVER_LABELS = ((":11434", "Ollama"), (":1234", "LM Studio"),
-                  (":8080", "llama.cpp"), (":5001", "KoboldCpp"),
-                  ("openrouter.ai", "OpenRouter"),
-                  ("api.openai.com", "OpenAI"),
-                  ("api.groq.com", "Groq"), ("api.mistral.ai", "Mistral"))
-
-
 def provider_label(con, pid: str) -> str:
     """Display name for a provider. openai_compat is smart: it names the
-    actual server its base_url points at (Ollama, LM Studio, OpenRouter…)."""
+    actual server its base_url points at (Ollama, LM Studio, OpenRouter…).
+    The marker table moved to `providers.base` (2026-09-09) so a refused
+    connection can name the server in the same words this card does."""
     if pid != "openai_compat":
         return PROVIDERS[pid].label
-    base = (provider_config(con, pid).get("base_url") or "").lower()
-    for marker, name in _SERVER_LABELS:
-        if marker in base:
-            return name
-    return "OpenAI-compatible server"
+    base_url = provider_config(con, pid).get("base_url") or ""
+    return base.server_label(base_url) or "OpenAI-compatible server"
 
 
 def _short(model: str) -> str:

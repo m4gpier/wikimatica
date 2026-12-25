@@ -7,4 +7,17 @@
 {% block content %}
 {{ notice(severity, text, remedy=remedy, actions=actions,
           dismissible=false, block=true) }}
+
+{% if resubmit %}
+{# The same request, offered back with `confirm` added. Saying yes runs
+   exactly what was asked for -- the model, the selection, the reclock flag
+   -- rather than sending the author back to pick it all again. #}
+<form method="post" action="{{ resubmit.action }}" style="margin-top:0.8rem">
+  {% for k, v in resubmit.fields.items() %}
+  <input type="hidden" name="{{ k }}" value="{{ v }}">
+  {% endfor %}
+  <input type="hidden" name="confirm" value="1">
+  <button type="submit">Run it anyway</button>
+</form>
+{% endif %}
 {% endblock %}

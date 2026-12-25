@@ -1,0 +1,45 @@
+{% extends "base.html" %}
+{# READER VIEW IS THE BUILT WEBSITE (his ruling 2026-12-26). This page is only
+   what stands in front of it: for one world, the question asked where
+   publishing is off or nothing has been built; with no world open, the list
+   of worlds. A world whose website is built never shows this page at all:
+   routers/website.py sends the press straight to the site. #}
+{% set one = world is defined and world %}
+{% block title %}Reader view · {{ world.name if one else 'Wikimatica' }}{% endblock %}
+{% block content %}
+<h1 style="margin-bottom:0.6rem">Reader view</h1>
+{% if one %}
+<div class="card" id="rv-ask">
+  <p style="margin-top:0">Reader view is this world's website.
+    {{ 'It has not been built.' if state.enabled else 'Publishing is off for this world.' }}</p>
+  <p class="muted">Build website turns publishing on and writes the website to
+    <span class="mono" style="overflow-wrap:anywhere">{{ out_dir }}</span>.
+    It holds approved entries only.</p>
+  <div class="row">
+    <form method="post" action="/world/{{ world.id }}/reader-view" class="inline"
+          data-loading="Building website">
+      <button>Build website</button>
+    </form>
+    <a href="/world/{{ world.id }}/website">Website</a>
+  </div>
+</div>
+{% else %}
+<div class="card" id="rv-worlds">
+  {% for r in rows %}
+  <div class="row" style="justify-content:space-between; padding:0.3rem 0">
+    <strong>{{ r.world.name }}</strong>
+    <span class="row" style="gap:0.6rem">
+      {% if r.enabled and r.built %}
+      <span class="pill ok">Built{% if r.last and r.last.generated %} {{ r.last.generated }}{% endif %}</span>
+      {% else %}
+      <span class="pill">{{ 'Not built' if r.enabled else 'Publishing off' }}</span>
+      {% endif %}
+      <a href="/world/{{ r.world.id }}/reader-view" target="_blank" rel="noopener">Reader view</a>
+    </span>
+  </div>
+  {% else %}
+  <p style="margin:0">No worlds yet. <a href="/">Library</a></p>
+  {% endfor %}
+</div>
+{% endif %}
+{% endblock %}

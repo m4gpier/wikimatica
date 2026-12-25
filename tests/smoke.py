@@ -85,13 +85,18 @@ data = {
     "threads_opened": ["Maren's sealed letter is hidden and unopened."],
 }
 apply_extraction(con, 1, 1, 1, data, "haiku")
-pending = con.execute("SELECT COUNT(*) n FROM entities WHERE status='pending_approval'").fetchone()["n"]
+pending = con.execute("SELECT COUNT(*) n FROM entities WHERE status='provisional'").fetchone()["n"]
 check("new entities queued", pending == 3, pending)
 data2 = {"facts": [{"entity": "Kaeli", "statement": "Kaeli dreams of the Thornwood."}]}
-con.execute("UPDATE entities SET status='active'")
+# Approve the lot: real and onstage. The split made that two columns.
+con.execute("UPDATE entities SET status='canon', entity_state='active'")
 con.commit()
 apply_extraction(con, 1, 1, 2, data2, "haiku")
 check("fact recorded", con.execute("SELECT COUNT(*) n FROM facts").fetchone()["n"] == 1)
+# The OLD pipeline's facts are canon on arrival - it has no review step and
+# never had one. The new one writes `provisional` and lets oversight promote.
+check("the old pipeline's fact is canon",
+      con.execute("SELECT status FROM facts").fetchone()["status"] == "canon")
 
 # --- mention index + staleness ---
 mentions.reindex_world(con, 1)
@@ -112,7 +117,15 @@ check("prompt is compact", len(prompt) < 4000, len(prompt))
 n = pages.refresh_stubs(con, 1)
 check("stubs generated", n == 3, n)
 body = pages.ensure_page(con, kaeli["entity_id"])
-check("stub includes fact", "dreams of the Thornwood" in body, body[:200])
+# Facts left the stored stub body for the live appendix, so an approval reaches
+# the page without waiting for the next refresh_stubs.
+check("stub body carries no fact list", "Recorded facts" not in body, body[:200])
+appendix = pages.fact_appendix(con, kaeli["entity_id"], 1)
+check("stub includes fact",
+      # Thornwood is an entity, so the appendix LINKS it where the old flat
+      # list printed it as plain text. That link is the point of the move.
+      any("dreams of the" in f["html"] and ">Thornwood<" in f["html"]
+          for g in appendix for f in g["facts"]), appendix)
 
 # --- linter ---
 v = linter.lint(con, "It was not a battle, but a slaughter — and it's worth noting the drama.")
@@ -122,6 +135,16 @@ check("linter catches banned phrase", any("banned phrase" in x for x in v))
 check("clean text passes", linter.lint(con, "Kaeli kills the warden in Ch 12.") == [])
 
 # --- budget ---
+# A fresh record starts on the local server, with the Claude CLI's models in
+# no list (2026-12-26). The weighted meter below is that backend's, so it is
+# picked first, the way Setup picks it.
+from wikimatica import ai  # noqa: E402
+
+est = budget.estimate_run(con, ["x" * 4000])
+check("a fresh record prices no Claude CLI model",
+      not any(k.startswith("claude_cli:") for k in est["per_model"]),
+      list(est["per_model"]))
+check("the Claude CLI can be picked", ai.activate(con, "claude_cli"))
 est = budget.estimate_run(con, ["x" * 4000])
 check("estimate per model",
       est["per_model"]["claude_cli:opus"]["weighted"]
@@ -143,7 +166,7 @@ check("selector over-cap blocked", not allowed, reason)
 client = TestClient(app)
 import wikimatica.app as appmod
 for route in ["/", "/world/1", "/world/1/scan", "/world/1/refine",
-              "/world/1/refine?entity_ids=1", "/world/1/queue", "/world/1/notes",
+              "/world/1/refine?entity_ids=1", "/world/1/queue/classic", "/world/1/notes",
               "/world/1/runs", "/settings", f"/world/1/entity/{kaeli['entity_id']}"]:
     r = client.get(route)
     check(f"GET {route}", r.status_code == 200, r.status_code)

@@ -1,0 +1,197 @@
+{% extends "base.html" %}
+{% from "_confidence.html" import band_score %}
+{% block title %}Chapters · {{ world.name if world else "nothing yet" }}{% endblock %}
+{% block main_class %}main-wide{% endblock %}
+{% block content %}
+
+{# A CHAPTER AT A TIME, GROUPED BY KIND. 2,900 items become ~70 chapter
+   reviews, and the grouping was already in the data. The card stream is for
+   judging one claim well; this is for the far commoner case where a chapter's
+   facts are simply fine. A fact and an event sitting next to each other are
+   two different questions wearing one list, so each kind gets its own count
+   and its own button. #}
+<style>
+  .bk-head { display:flex; align-items:baseline; gap:0.9rem; flex-wrap:wrap;
+             margin-bottom:0.4rem; }
+  .bk-head h1 { margin:0; }
+  .bk-note { color:var(--ink-soft); font-size:0.85rem; margin:0 0 1.2rem; }
+  .bk-scope { display:flex; gap:0.4rem; align-items:center; margin-left:auto;
+              font-size:0.82rem; }
+  .bk-scope a { padding:0.2rem 0.6rem; border:1px solid var(--line);
+                border-radius:999px; text-decoration:none;
+                color:var(--ink-soft); }
+  .bk-scope a.on { border-color:var(--accent); color:var(--ink);
+                   font-weight:600; }
+
+  .bk-ch { border:1px solid var(--line); border-radius:10px;
+           background:var(--surface); margin-bottom:0.8rem; overflow:hidden; }
+  .bk-ch-top { display:flex; align-items:center; gap:0.7rem; flex-wrap:wrap;
+               padding:0.7rem 0.9rem; }
+  .bk-ch-top h2 { margin:0; font-size:1rem; flex:1; min-width:12rem; }
+  .bk-n { font-size:0.78rem; color:var(--ink-soft);
+          font-variant-numeric:tabular-nums; }
+  .bk-n b { color:var(--ink); }
+
+  .bk-acts { display:flex; gap:0.4rem; }
+  .bk-acts button { font-size:0.82rem; padding:0.3rem 0.8rem;
+                    border-radius:8px; border:1px solid var(--line);
+                    cursor:pointer; background:var(--surface); color:var(--ink); }
+  .bk-acts .yes { background:var(--ok); border-color:var(--ok);
+                  color:var(--on-accent); }
+  .bk-acts .no  { background:var(--danger); border-color:var(--danger);
+                  color:var(--on-accent); }
+  .bk-acts button[disabled] { opacity:0.4; cursor:default; }
+
+  /* One group per kind: its own head, its own count, its own buttons. */
+  .bk-grp { border-top:1px solid var(--line); }
+  .bk-grp-top { display:flex; align-items:center; gap:0.6rem;
+                padding:0.45rem 0.9rem;
+                background:color-mix(in srgb, var(--ink) 4%, transparent); }
+  .bk-grp-top h3 { margin:0; font-size:0.76rem; letter-spacing:0.06em;
+                   text-transform:uppercase; color:var(--ink-soft);
+                   font-weight:600; }
+  .bk-grp-top .bk-acts { margin-left:auto; }
+  .bk-grp-top .bk-acts button { font-size:0.76rem; padding:0.18rem 0.6rem; }
+
+  .bk-list { padding:0.5rem 0.9rem; }
+  .bk-item { display:flex; gap:0.55rem; align-items:flex-start;
+             padding:0.28rem 0; font-size:0.9rem; line-height:1.45; }
+  .bk-item input { margin-top:0.32rem; }
+  .bk-why { font-size:0.72rem; color:var(--ink-soft); white-space:nowrap;
+            margin-left:auto; padding-left:0.6rem; }
+  .bk-kind { font-size:0.7rem; color:var(--ink-soft);
+             border:1px solid var(--line); border-radius:999px;
+             padding:0.02rem 0.4rem; }
+  details.bk-prom { border-top:1px solid var(--line); }
+  details.bk-prom > summary { padding:0.5rem 0.9rem; cursor:pointer;
+                              font-size:0.82rem; color:var(--ink-soft); }
+  .bk-clear { padding:0.8rem 0.9rem; color:var(--ink-soft);
+              font-size:0.85rem; border-top:1px solid var(--line); }
+</style>
+
+<div class="bk-head">
+  <h1>Chapters</h1>
+  <span class="muted">{{ world.name if world else "no world yet" }}</span>
+  <span class="bk-scope">
+    {% for s in scopes %}
+    <a href="?scope={{ s }}" class="{{ 'on' if s == scope }}">{{ s }}</a>
+    {% endfor %}
+  </span>
+</div>
+<p class="bk-note">
+  Ruling a block is your ruling, so it grants the same protection a card does.
+  <b>Skip</b> is not a ruling &mdash; it clears rows you do not want to decide
+  on now, and they stay in the card stream. Tick individual rows to rule only
+  those. Showing <b>{{ scope }}</b>, from {{ scope_from }}; oversight is
+  <b>{{ dials.level }}</b>.
+  <a href="/world/{{ world.id if world else 0 }}/review">Queue</a> &middot;
+  <a href="/world/{{ world.id if world else 0 }}/review/exceptions">exceptions</a> &middot;
+  <a href="/settings/oversight">settings</a>
+</p>
+
+{% for ch in chapters %}
+<div class="bk-ch" data-ch="{{ ch.chapter_id }}">
+  <div class="bk-ch-top">
+    <h2>{{ ch.title }}</h2>
+    <span class="bk-n"><b>{{ ch.waiting_n }}</b> waiting</span>
+    {% if ch.promoted_n %}
+    <span class="bk-n"><b>{{ ch.promoted_n }}</b> promoted</span>{% endif %}
+    {% if ch.skipped_n %}
+    <span class="bk-n"><b>{{ ch.skipped_n }}</b> skipped</span>{% endif %}
+    <span class="bk-acts">
+      <button class="no" data-a="reject" {{ 'disabled' if not ch.waiting_n }}>Reject all</button>
+      <button data-a="skip" {{ 'disabled' if not ch.waiting_n }}>Skip the rest</button>
+      <button class="yes" data-a="approve" {{ 'disabled' if not ch.waiting_n }}>Approve all</button>
+    </span>
+  </div>
+
+  {% for g in ch.groups %}
+  <div class="bk-grp" data-kind="{{ g.kind }}">
+    <div class="bk-grp-top">
+      <h3>{{ g.kind }}s</h3>
+      <span class="bk-n"><b>{{ g.n }}</b></span>
+      <span class="bk-acts">
+        <button class="no" data-a="reject">Reject</button>
+        <button data-a="skip">Skip</button>
+        <button class="yes" data-a="approve">Approve all {{ g.kind }}s</button>
+      </span>
+    </div>
+    <div class="bk-list">
+      {% for w in g.rows %}
+      <label class="bk-item">
+        <input type="checkbox" value="{{ w.id }}" data-kind="{{ w.kind }}">
+        <span>{{ w.claim }}</span>
+        <span class="bk-why">{{ w.why }}{% if w.confidence is not none %}
+          &middot; {{ band_score(w.confidence) }}{% endif %}</span>
+      </label>
+      {% endfor %}
+    </div>
+  </div>
+  {% endfor %}
+
+  {% if not ch.groups and not ch.promoted_n %}
+  <div class="bk-clear">Nothing from this chapter is waiting.</div>
+  {% endif %}
+
+  {% if ch.promoted and scope == "collapsed" %}
+  <details class="bk-prom">
+    <summary>{{ ch.promoted_n }} promoted without asking</summary>
+    <div class="bk-list">
+      {% for pn in ch.promoted %}
+      <div class="bk-item"><span class="bk-kind">{{ pn.kind }}</span>
+        <span>{{ pn.claim }}</span>
+        <span class="bk-why">{{ pn.protection }}</span></div>
+      {% endfor %}
+    </div>
+  </details>
+  {% elif ch.promoted and scope == "all" %}
+  <div class="bk-grp">
+    <div class="bk-grp-top"><h3>promoted without asking</h3>
+      <span class="bk-n"><b>{{ ch.promoted_n }}</b></span></div>
+    <div class="bk-list">
+      {% for pn in ch.promoted %}
+      <div class="bk-item" style="opacity:0.72">
+        <span class="bk-kind">{{ pn.kind }}</span>
+        <span>{{ pn.claim }}</span>
+        <span class="bk-why">{{ pn.protection }}</span></div>
+      {% endfor %}
+    </div>
+  </div>
+  {% endif %}
+</div>
+{% else %}
+<p class="muted">No chapters yet.</p>
+{% endfor %}
+
+<script>
+const WORLD = {{ world.id if world else 0 }};
+async function rule(box, action, kinds) {
+  // Ticked rows win over the button's scope: a tick means "these ones".
+  const scope = kinds ? box.querySelector(`.bk-grp[data-kind="${kinds[0]}"]`)
+                      : box;
+  const picked = [...scope.querySelectorAll('input:checked')]
+    .map(i => Number(i.value));
+  const what = picked.length ? picked.length + ' picked row(s)'
+             : kinds ? 'every ' + kinds[0] + ' in this chapter'
+             : 'the whole chapter';
+  if (action === 'reject' &&
+      !confirm('Reject ' + what + '? The rows go; the ruling is remembered '
+               + 'until the text changes.')) return;
+  box.querySelectorAll('button').forEach(b => b.disabled = true);
+  await fetch(`/world/${WORLD}/review/block`, {
+    method: 'POST', headers: {'content-type': 'application/json'},
+    body: JSON.stringify({chapter_id: Number(box.dataset.ch), action: action,
+                          ids: picked, kinds: kinds || []})});
+  location.reload();
+}
+
+document.querySelectorAll('.bk-ch').forEach(box => {
+  box.querySelectorAll('.bk-ch-top button').forEach(b =>
+    b.addEventListener('click', () => rule(box, b.dataset.a, null)));
+  box.querySelectorAll('.bk-grp').forEach(grp =>
+    grp.querySelectorAll('.bk-grp-top button').forEach(b =>
+      b.addEventListener('click', () => rule(box, b.dataset.a,
+                                             [grp.dataset.kind]))));
+});
+</script>
+{% endblock %}

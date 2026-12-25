@@ -32,8 +32,8 @@ VAR_GROUPS = [
     ("Status", ["stale", "danger", "ok", "info", "warn", "blocked"]),
     ("Shadows", ["scrim-1", "scrim-2", "scrim-3", "backdrop"]),
     ("Entity types (graph & pills)", [
-        "type-character", "type-location", "type-faction", "type-concept",
-        "type-item"]),
+        "type-character", "type-species", "type-location", "type-faction",
+        "type-concept", "type-item"]),
     ("Relationships (graph)", [
         "rel-family", "rel-enemy", "rel-romantic", "rel-ally", "rel-other"]),
     ("Event categories (timeline)", [
@@ -155,7 +155,8 @@ BLANK = {
         "blocked": "#C2622F",
         "scrim-1": "rgba(0,0,0,0.06)", "scrim-2": "rgba(0,0,0,0.12)",
         "scrim-3": "rgba(0,0,0,0.22)", "backdrop": "rgba(0,0,0,0.45)",
-        "type-character": "#4A6FA5", "type-location": "#3F7F6B",
+        "type-character": "#4A6FA5", "type-species": "#6E8B3D",
+        "type-location": "#3F7F6B",
         "type-faction": "#8A5A9E", "type-concept": "#A2762F",
         "type-item": "#A05252",
         "rel-family": "#8A5A9E", "rel-enemy": "#B3453C", "rel-romantic": "#B05A86",
@@ -174,7 +175,8 @@ BLANK = {
         "blocked": "#E39A63",
         "scrim-1": "rgba(0,0,0,0.30)", "scrim-2": "rgba(0,0,0,0.45)",
         "scrim-3": "rgba(0,0,0,0.60)", "backdrop": "rgba(0,0,0,0.62)",
-        "type-character": "#7FA8DC", "type-location": "#6FB79E",
+        "type-character": "#7FA8DC", "type-species": "#A9C46C",
+        "type-location": "#6FB79E",
         "type-faction": "#B58ACB", "type-concept": "#D2AC63",
         "type-item": "#D18787",
         "rel-family": "#B58ACB", "rel-enemy": "#E0736A", "rel-romantic": "#DE93B6",
@@ -284,6 +286,19 @@ def _fallbacks(named: dict, mode: str) -> dict:
     return out
 
 
+def _font(stack: str) -> str:
+    """A font setting as CSS. A bare name is quoted: `Source Sans 3` is not
+    valid without quotes, so the whole declaration was dropped and every page
+    in that theme was set in Times New Roman. A stack somebody wrote out is
+    theirs."""
+    stack = str(stack or "").strip()
+    if not stack or re.search(r"[,\"']", stack) or re.fullmatch(
+            r"(?i)(?:ui-)?(?:sans-serif|serif|monospace|rounded)|system-ui|"
+            r"cursive|fantasy|inherit|initial", stack):
+        return stack
+    return f'"{stack}"'
+
+
 def css_block(theme: dict) -> str:
     """The <style id=theme> content: light vars on :root, dark vars under
     both the OS media query (unless the user forced light) and the forced-
@@ -295,7 +310,7 @@ def css_block(theme: dict) -> str:
     fonts = {**DEFAULT_FONTS, **theme.get("fonts", {})}
     named = theme["vars"]
     light = {**_fallbacks(named, "vars"), **named,
-             **{f"font-{k}": v for k, v in fonts.items()}}
+             **{f"font-{k}": _font(v) for k, v in fonts.items()}}
     mode = clean_mode(theme.get("mode"), theme)
     # DECLARING A THEME DARK MAKES IT DARK. Saying "dark only" and then
     # rendering the light palette was the worst of both: the theme announced

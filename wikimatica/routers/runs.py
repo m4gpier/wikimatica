@@ -5,7 +5,7 @@ import time
 from fastapi import APIRouter, Form, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 
-from .. import budget, diagnostics, runner, web
+from .. import ai, budget, diagnostics, profiles, runner, web
 from ..ai import LOG_DIR as CALL_LOG_DIR
 from ..web import db_conn, get_or_404, render
 
@@ -121,8 +121,48 @@ def run_detail(request: Request, world_id: int, run_id: int):
             "entities": sum(e["stats"].get("new_entities", 0) for e in events),
             "facts": sum(e["stats"].get("facts", 0) for e in events),
         }
+        # FINISH IS OFFERED WHERE IT WAS NOT REACHED (plan 5.3). Every
+        # whole-book pass is gated on the run not having been stopped, and
+        # runs 1, 2 and 4 on his record were all stopped - so the payoff pass
+        # had never executed once. A stopped or failed SCAN is exactly the run
+        # that never got them.
+        offer_finish = (r["kind"] == "scan"
+                        and r["status"] in ("stopped", "failed"))
+        open_threads = con.execute(
+            "SELECT COUNT(*) n FROM threads t JOIN stories s ON t.story_id=s.id "
+            "WHERE s.world_id=? AND t.thread_state='open' AND "
+            "t.status != 'obsolete'", (world_id,)).fetchone()["n"]
+        # WHAT IT WAS FOR AND WHAT IT MADE, his note 2026-09-03. Read back
+        # off the `run_id` every model-made row carries, which had been
+        # stamped since the rebuild began and read by nothing.
+        did = runner.achieved(con, run_id, world_id)
     return render(request, "run_detail.html", world=dict(world), run=run,
-                  events=events, totals=totals)
+                  events=events, totals=totals, offer_finish=offer_finish,
+                  open_threads=open_threads, did=did)
+
+
+@router.post("/world/{world_id}/runs/finish")
+def finish_run(request: Request, world_id: int, model: str = Form(""),
+               confirm: bool = Form(False)):
+    """Run the whole-book passes now — the book sweep, the thread reread, the
+    payoff question, the scoring, the oversight sweep and the cleanups.
+
+    THE SAME `scan.finish` a completed scan chains, so there is one definition
+    of what finishing means and a stopped run gets exactly what a finished one
+    got.
+    """
+    wants_json = "application/json" in request.headers.get("accept", "")
+    with db_conn() as con:
+        chosen = model or ai.scan_model(con)
+        profile = profiles.active(con, world_id)
+    try:
+        run_id = runner.start_finish(world_id, chosen, profile=profile,
+                                     confirmed=confirm)
+    except budget.NeedsConfirmation:
+        raise
+    if wants_json:
+        return JSONResponse({"run_id": run_id, "est_seconds": None})
+    return RedirectResponse(f"/world/{world_id}/runs", status_code=303)
 
 
 @router.get("/world/{world_id}/runs/{run_id}/status.json")
@@ -139,6 +179,16 @@ def run_status(world_id: int, run_id: int):
 def stop_run(world_id: int, run_id: int):
     runner.stop_run(run_id)
     return RedirectResponse(f"/world/{world_id}/runs", status_code=303)
+
+
+@router.post("/world/{world_id}/runs/{run_id}/force_stop")
+def force_stop_run(world_id: int, run_id: int):
+    """The escalation behind Stop (his ask, 2026-09-09): offered once a run
+    is already `stopping`, seals the row and abandons the worker — anything
+    mid-flight is lost."""
+    runner.force_stop(run_id)
+    return RedirectResponse(f"/world/{world_id}/runs/{run_id}",
+                            status_code=303)
 
 
 @router.get("/runs", response_class=HTMLResponse)
@@ -225,17 +275,28 @@ def export_run_log(world_id: int, run_id: int, level: str = Form("")):
 
 @router.get("/logs", response_class=HTMLResponse)
 def call_logs(request: Request):
+    # rglob, because a run's calls live in `call_logs/run-<id>/` since
+    # 2026-09-06. Sorted by name rather than path so the newest call is first
+    # whichever run made it — the file name starts with its timestamp.
     files = []
     if CALL_LOG_DIR.is_dir():
-        for p in sorted(CALL_LOG_DIR.glob("*.json"), reverse=True)[:100]:
-            files.append({"name": p.name, "size_kb": p.stat().st_size // 1024})
+        found = sorted(CALL_LOG_DIR.rglob("*.json"),
+                       key=lambda p: p.name, reverse=True)[:100]
+        for p in found:
+            files.append({"name": p.relative_to(CALL_LOG_DIR).as_posix(),
+                          "size_kb": p.stat().st_size // 1024})
     return render(request, "logs.html", files=files, entry=None)
 
 
-@router.get("/logs/{name}", response_class=HTMLResponse)
+@router.get("/logs/{name:path}", response_class=HTMLResponse)
 def call_log_view(request: Request, name: str):
+    # `:path` so `run-12/2026...json` reaches this at all. That makes the
+    # containment check load-bearing rather than incidental: resolve first,
+    # then require the result to sit under the log directory, which is what
+    # stops `../` from reading anything else on disk.
+    root = CALL_LOG_DIR.resolve()
     path = (CALL_LOG_DIR / name).resolve()
-    if path.parent != CALL_LOG_DIR.resolve() or not path.is_file():
+    if not path.is_relative_to(root) or not path.is_file():
         return web.notice(
             request, "error", "That call log is not there any more.",
             remedy="Call logs are files on disk, so one can be deleted or "

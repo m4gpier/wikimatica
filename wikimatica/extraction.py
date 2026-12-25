@@ -7,7 +7,7 @@ the new-entity candidate list, and only the notes attached to that cast.
 import json
 import sqlite3
 
-from . import budget, candidates, ai, db
+from . import budget, call as call_mod, candidates, ai, db, profiles
 
 EXTRACTION_SCHEMA = """{
   "entities_present": [
@@ -27,7 +27,8 @@ EXTRACTION_SCHEMA = """{
 
 def allowed_types(con: sqlite3.Connection, world_id: int) -> list[str]:
     """Built-in entity types plus the world's custom ones."""
-    return (["character", "location", "faction", "concept", "item"]
+    return (["character", "species", "location", "faction", "concept",
+             "item"]
             + [r["key"] for r in con.execute(
                 "SELECT key FROM entity_types WHERE world_id=? ORDER BY key",
                 (world_id,)).fetchall()])
@@ -48,7 +49,7 @@ def build_roster(con: sqlite3.Connection, world_id: int, chapter_text: str) -> t
     all_aliases: set[str] = set()
     for e in con.execute(
         "SELECT id, name, type, summary, debut_chapter, retired_after_chapter "
-        "FROM entities WHERE world_id=? AND status != 'pending_approval'",
+        "FROM entities WHERE world_id=? AND status != 'obsolete'",
             (world_id,)).fetchall():
         pairs = alias_map.get(e["id"], [])
         plain = [a for a, _ in pairs]
@@ -123,7 +124,7 @@ def shared_name_variants(con: sqlite3.Connection, world_id: int, text: str,
     for e in con.execute(
         "SELECT id, name, summary, clarifier, debut_chapter, "
         "retired_after_chapter FROM entities "
-        "WHERE world_id=? AND status IN ('active','dormant')", (world_id,)).fetchall():
+        "WHERE world_id=? AND status != 'obsolete'", (world_id,)).fetchall():
         if exclude_ids and e["id"] in exclude_ids:
             continue
         names = [(e["name"], "always")] + [
@@ -169,7 +170,8 @@ def build_prompt(con: sqlite3.Connection, world_id: int, chapter_title: str,
     open_threads = []
     if story_id:
         open_threads = con.execute(
-            "SELECT id, description FROM threads WHERE story_id=? AND status='open' "
+            "SELECT id, description FROM threads WHERE story_id=? AND "
+            "thread_state='open' AND status != 'obsolete' "
             "ORDER BY id DESC LIMIT 80", (story_id,)).fetchall()
 
     # Retirement: an entity whose active life ended before this chapter is
@@ -338,19 +340,50 @@ def same_type(con: sqlite3.Connection, a: int, b: int) -> bool:
 
 
 def prune_cross_type_relationships(con: sqlite3.Connection, world_id: int) -> int:
-    """Delete AI-authored relationships that join two different entity types.
+    """Refile AI relationships whose ends the TIE TABLE refuses, as `other`.
     Author-made rows are left alone: if the author deliberately linked a
-    character to a place, that is their call to unmake."""
-    doomed = [r["id"] for r in con.execute(
-        "SELECT r.id FROM relationships r "
-        "JOIN entities ea ON r.entity_a = ea.id "
-        "JOIN entities eb ON r.entity_b = eb.id "
-        "WHERE ea.world_id = ? AND r.authority = 'ai' AND ea.type != eb.type",
-        (world_id,)).fetchall()]
-    for rid in doomed:
-        con.execute("DELETE FROM relationships WHERE id=?", (rid,))
+    character to a place, that is their call to unmake.
+
+    REWRITTEN 2026-09-06, and the old rule was eating the door's work. This
+    predates `ties.py`: it deleted any AI edge whose ends differed in TYPE,
+    exempting only `has` (the 2026-08-31 patch) - while P4a's table admits
+    cross-type ties BY DESIGN: `pet` joins a character to a species,
+    `member_of` a character to a faction, `is_from` a character to a place.
+    The door placed them; this deleted them, 29 on his first full Cydonia
+    run, and not one `member_of`, `is_from` or `lives_in` row survived in a
+    book about a duke, factions and provinces. THE TABLE IS THE ONE
+    AUTHORITY on which ends fit: this now asks `ties.place`, exactly as the
+    door does, so the two cannot disagree.
+
+    AND IT REFILES RATHER THAN DELETES (rule 4): a tie the table cannot
+    place becomes `other` carrying the why, which is what the door would
+    have done with it - the model committed to a real relationship, and
+    losing it is worse than filing it imprecisely. Rows already `other` are
+    the door's own catch-all decisions and are never touched; a directed
+    tie stored the wrong way round is left for the door's swap and the
+    consolidation pass, whose job duplicates are.
+    """
+    from . import ties
+    changed = 0
+    for r in con.execute(
+            "SELECT r.id, r.type, ea.type AS ta, eb.type AS tb "
+            "FROM relationships r "
+            "JOIN entities ea ON r.entity_a = ea.id "
+            "JOIN entities eb ON r.entity_b = eb.id "
+            "WHERE ea.world_id = ? AND r.authority = 'ai' "
+            "AND r.type != 'other'", (world_id,)).fetchall():
+        name = ties.clean(r["type"])
+        if name == "other":
+            continue        # a legacy spelling the table maps to its catch-all
+        placed, _swap, why = ties.place(name, r["ta"] or "", r["tb"] or "")
+        if placed == "other":
+            con.execute(
+                "UPDATE relationships SET type='other', "
+                "note=COALESCE(NULLIF(note, ''), ?) WHERE id=?",
+                (why[:200], r["id"]))
+            changed += 1
     con.commit()
-    return len(doomed)
+    return changed
 
 
 def find_entity(con: sqlite3.Connection, world_id: int, name: str) -> int | None:
@@ -583,7 +616,7 @@ def apply_extraction(con: sqlite3.Connection, world_id: int, story_id: int,
         import time as _time
         cur = con.execute(
             "INSERT INTO entities (world_id, type, name, status, summary, "
-            "dup_hint_entity_id, created_at) VALUES (?, ?, ?, 'pending_approval', ?, ?, ?)",
+            "dup_hint_entity_id, created_at) VALUES (?, ?, ?, 'provisional', ?, ?, ?)",
             (world_id, etype, name, ent.get("summary", ""), hint, _time.time()))
         eid = cur.lastrowid
         known_new = {name.lower()}
@@ -607,9 +640,17 @@ def apply_extraction(con: sqlite3.Connection, world_id: int, story_id: int,
             stats["dup_facts_skipped"] += 1
             continue
         import time as _time
+        # `status` IS EXPLICIT NOW, and must be. Both pipelines write to one
+        # `facts` table whose default changed to `provisional` when the
+        # records merged - so this one, which has NO review step and never
+        # had one, silently started producing rows its own surfaces could not
+        # see. The OLD pipeline's output is canon by its own design; the new
+        # one's is provisional until oversight promotes it. Neither may lean
+        # on a column default to say which it is.
         con.execute(
-            "INSERT INTO facts (entity_id, chapter_id, statement, model, created_at) "
-            "VALUES (?, ?, ?, ?, ?)", (eid, chapter_id, statement, model, _time.time()))
+            "INSERT INTO facts (entity_id, chapter_id, statement, model, "
+            "status, created_at) VALUES (?, ?, ?, ?, 'canon', ?)",
+            (eid, chapter_id, statement, model, _time.time()))
         stats["facts"] += 1
         fact_owners[eid] = fact_owners.get(eid, 0) + 1
     # Who the facts landed on, by RESOLVED name — the run log shows this so a
@@ -657,17 +698,17 @@ def apply_extraction(con: sqlite3.Connection, world_id: int, story_id: int,
         get a Queue proposal, authorial ones stay untouched."""
         row = con.execute(
             "SELECT authority FROM threads WHERE id=? AND story_id=? "
-            "AND status='open'", (thread_id, story_id)).fetchone()
+            "AND thread_state='open'", (thread_id, story_id)).fetchone()
         if not row:
             return
         if row["authority"] == "ai":
             con.execute(
-                "UPDATE threads SET status='paid_off', resolved_chapter=? WHERE id=?",
+                "UPDATE threads SET thread_state='paid_off', resolved_chapter=? WHERE id=?",
                 (chapter_id, thread_id))
         elif row["authority"] == "semi":
             authority_mod.propose(
                 con, world_id, "thread", thread_id, "update",
-                proposed=json.dumps({"status": "paid_off",
+                proposed=json.dumps({"thread_state": "paid_off",
                                      "resolved_chapter": chapter_id}),
                 reason="a scan judged this thread paid off")
 
@@ -677,7 +718,7 @@ def apply_extraction(con: sqlite3.Connection, world_id: int, story_id: int,
             _resolve_thread(int(item))
             continue
         row = con.execute(
-            "SELECT id FROM threads WHERE story_id=? AND status='open' AND description LIKE ? "
+            "SELECT id FROM threads WHERE story_id=? AND thread_state='open' AND description LIKE ? "
             "LIMIT 1", (story_id, f"%{str(item).strip()[:40]}%")).fetchone()
         if row:
             _resolve_thread(row["id"])
@@ -741,7 +782,7 @@ def name_cluster(con: sqlite3.Connection, world_id: int, entity_id: int,
             for r in con.execute(
                 "SELECT DISTINCT e.id FROM entities e "
                 "LEFT JOIN aliases a ON a.entity_id=e.id "
-                "WHERE e.world_id=? AND e.status IN ('active','dormant') "
+                "WHERE e.world_id=? AND e.status != 'obsolete' "
                 "AND (e.name=? COLLATE NOCASE OR a.alias=? COLLATE NOCASE)",
                     (world_id, n, n)).fetchall():
                 if r["id"] not in seen and len(seen) < cap:
@@ -847,9 +888,12 @@ def redistribute_facts(con: sqlite3.Connection, run_id: int | None, world_id: in
         if not allowed:
             totals["blocked"] = reason
             break
-        data, usage = ai.call_json(prompt, model, run_id=run_id, task="ownership")
-        budget.record(con, run_id, "ownership", model, world_id,
-                      usage["input_tokens"], usage["output_tokens"], overridden)
+        # THROUGH THE MATRIX, since 2026-09-05. `ownership` floors at STRICT
+        # in `matrix.CALLS` — it moves facts between entities — and that
+        # floor had never been applied, because this call resolved nothing.
+        data, _res, usage = call_mod.ask(
+            con, "ownership", prompt, model=model, run_id=run_id,
+            profile=profiles.active(con, world_id))
         by_id = {f["id"]: f for f in facts}
         c = {"label": label, "moved": 0, "proposed": 0, "flagged": 0,
              "skipped": 0, "unplaced": 0}
@@ -1004,7 +1048,7 @@ def route_retirement_strays(con: sqlite3.Connection,
     for r in con.execute(
         "SELECT id, debut_chapter, retired_after_chapter FROM entities "
         "WHERE world_id=? AND (retired_after_chapter IS NOT NULL "
-        "OR debut_chapter IS NOT NULL) AND status IN ('active','dormant')",
+        "OR debut_chapter IS NOT NULL) AND status != 'obsolete'",
             (world_id,)).fetchall():
         strays = [dict(f) for f in con.execute(
             "SELECT id, entity_id, statement, authority, chapter_id FROM facts "
@@ -1049,8 +1093,8 @@ def world_cleanup(con: sqlite3.Connection, world_id: int) -> dict:
     stats["groups_merged"] = gstats["merged"]
     stats["groups_dropped"] = gstats["dropped"]
     entity_ids = [r["id"] for r in con.execute(
-        "SELECT id FROM entities WHERE world_id=? AND status IN "
-        "('active','dormant')", (world_id,)).fetchall()]
+        "SELECT id FROM entities WHERE world_id=? AND status != "
+        "'obsolete'", (world_id,)).fetchall()]
     stats["dup_pairs"] = file_duplicate_proposals(con, world_id, entity_ids)
     stats["strays_queued"], stats["strays_flagged"] = \
         route_retirement_strays(con, world_id)
@@ -1158,17 +1202,28 @@ def normalize_rel_type(raw: str) -> tuple[str, str]:
 
 
 def consolidate_relationships(con: sqlite3.Connection, world_id: int) -> int:
-    """Mechanical one-row-per-pair enforcement over EXISTING data: scans used
-    to add a fresh row per reworded type, so a pair could hold seven. Keeps
-    the best row of each pair (authority first, then a refinement-written
-    overview, then age), folds the losers' distinct types into its note, and
-    deletes only ai-authored losers — an author-curated row is never removed.
-    Returns how many rows were merged away."""
-    pairs: dict[tuple[int, int], list[dict]] = {}
+    """Mechanical one-row-per-pair-PER-TYPE enforcement over EXISTING data:
+    scans used to add a fresh row per reworded type, so a pair could hold
+    seven. Keeps the best row of each group (authority first, then a
+    refinement-written overview, then age), folds the losers' distinct types
+    into its note, and deletes only ai-authored losers — an author-curated row
+    is never removed. Returns how many rows were merged away.
+
+    PER TYPE, since 2026-08-31, his ruling: the group is the pair plus the
+    CANONICAL type, not the pair alone. The rewordings this was written for
+    ("uneasy ally", "ally", "watcher/restrictor") all normalise to the same
+    canonical type and still collapse to one row. What no longer collapses is
+    a pair genuinely holding two DIFFERENT ties - `ally` and `family` - which
+    the rebuilt schema allows on purpose: its uniqueness is
+    UNIQUE(entity_a, entity_b, type). This pass runs at the end of every scan
+    now, so the old rule would have quietly deleted one of the two each time.
+    """
+    pairs: dict[tuple, list[dict]] = {}
     for r in con.execute(
         "SELECT r.* FROM relationships r JOIN entities e ON r.entity_a=e.id "
         "WHERE e.world_id=?", (world_id,)).fetchall():
-        pairs.setdefault((r["entity_a"], r["entity_b"]), []).append(dict(r))
+        key = (r["entity_a"], r["entity_b"], normalize_rel_type(r["type"])[0])
+        pairs.setdefault(key, []).append(dict(r))
     merged = 0
     for rows in pairs.values():
         if len(rows) < 2:
@@ -1202,7 +1257,8 @@ def consolidate_relationships(con: sqlite3.Connection, world_id: int) -> int:
 
 
 def find_duplicate_facts(con: sqlite3.Connection,
-                         entity_ids: list[int]) -> list[dict]:
+                         entity_ids: list[int],
+                         include_unruled: bool = False) -> list[dict]:
     """Mechanical duplicate detection, no LLM: GROUP canon facts of the SAME
     entity that restate each other (fact_similarity with the same-chapter
     leniency). Greedy over (authority, age): the best-established fact anchors
@@ -1214,9 +1270,22 @@ def find_duplicate_facts(con: sqlite3.Connection,
     score, entity_id}] for groups of two or more."""
     groups = []
     for eid in entity_ids:
+        # CANON ONLY BY DEFAULT, because the world sweep is tidying a settled
+        # record and a provisional row is already on its way to him.
+        #
+        # `include_unruled` exists for the one caller that needs the opposite:
+        # a REFINE has just written ninety provisional facts, and the whole
+        # point of its duplicate stage is to say which of them restate what is
+        # already there. Canon-only made that stage blind to every fact the run
+        # had just created -- measured on his run 11, which produced 90 new
+        # facts, 19 real duplicate groups on the entity, and filed NOTHING.
+        # His report: "repeating facts that already exist ... not properly
+        # judging and combining them itself before suggesting them".
         facts = [dict(r) for r in con.execute(
             "SELECT id, statement, authority, chapter_id FROM facts "
-            "WHERE entity_id=? AND status='canon'", (eid,)).fetchall()]
+            "WHERE entity_id=? AND (status='canon' OR (? AND "
+            "status='provisional'))", (eid, 1 if include_unruled else 0)
+        ).fetchall()]
         facts.sort(key=lambda f: (-_AUTH_RANK.get(f["authority"], 0), f["id"]))
         # Pairs the author has already ruled can coexist never regroup — a
         # ruling has to stick, or every cleanup re-asks the same question.
@@ -1261,7 +1330,8 @@ def find_duplicate_facts(con: sqlite3.Connection,
 
 def file_duplicate_proposals(con: sqlite3.Connection, world_id: int,
                              entity_ids: list[int],
-                             run_id: int | None = None) -> int:
+                             run_id: int | None = None,
+                             include_unruled: bool = False) -> int:
     """The approval path for duplicates: every detected GROUP becomes one
     Queue 'dedup' proposal (target = the computed keeper, proposed = every
     member id), so the author picks which wording survives — two or ten — and
@@ -1269,7 +1339,8 @@ def file_duplicate_proposals(con: sqlite3.Connection, world_id: int,
     Returns the number filed."""
     from . import authority as authority_mod
     filed = 0
-    for g in find_duplicate_facts(con, entity_ids):
+    for g in find_duplicate_facts(con, entity_ids,
+                                  include_unruled=include_unruled):
         # A group already waiting in the Queue stays as it is — re-filing
         # would reset it and make every rerun report old work as new.
         q = ",".join("?" * len(g["members"]))
@@ -1300,9 +1371,9 @@ def extract_chapter(con: sqlite3.Connection, run_id: int, world_id: int, story_i
         text = mark_scenes(text)
     prompt = build_prompt(con, world_id, chapter_title, text, is_excerpt, focus,
                           story_id=story_id, chapter_id=chapter_id)
-    data, usage = ai.call_json(prompt, model, run_id=run_id, task="extract")
-    budget.record(con, run_id, "extract", model, world_id,
-                  usage["input_tokens"], usage["output_tokens"], overridden)
+    data, _res, usage = call_mod.ask(
+        con, "extract", prompt, model=model, run_id=run_id,
+        chapter_id=chapter_id, profile=profiles.active(con, world_id))
     if not isinstance(data, dict):
         raise ai.ClaudeError("extraction returned a non-object")
     stats = apply_extraction(con, world_id, story_id, chapter_id, data, model)

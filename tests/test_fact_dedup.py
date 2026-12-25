@@ -98,7 +98,7 @@ print("sweep grouping + keeper selection OK")
 # --- findings are Queue GROUPS: tick what to keep, Accept retires the rest ---
 n = extraction.file_duplicate_proposals(con, 1, [julia])
 assert n == len(groups) and n >= 3, (n, len(groups))
-page = c.get("/world/1/queue").text
+page = c.get("/world/1/queue/classic").text
 assert "mechanical duplicate" in page and "duplicate facts" in page
 assert 'type="checkbox" name="keep_' in page, "members are multi-select"
 assert "3 facts restate each other" in page, "the group reports its size"
@@ -189,7 +189,7 @@ fact("Julia keeps a small garden behind the bakery.")
 fact("Julia keeps a little garden behind the bakery.")
 con.commit()
 r = c.post("/world/1/entity/%d/dedup" % julia, follow_redirects=False)
-assert r.status_code == 303 and "/world/1/queue" in r.headers["location"]
+assert r.status_code == 303 and "/world/1/queue/classic" in r.headers["location"]
 con.execute("INSERT INTO entities (world_id, type, name, status, created_at) "
             "VALUES (1, 'character', 'Loner', 'active', ?)", (time.time(),))
 loner = con.execute("SELECT last_insert_rowid() AS id").fetchone()["id"]
@@ -199,7 +199,7 @@ assert "No%20duplicate" in r.headers["location"], r.headers["location"]
 print("entity dedup endpoint OK")
 
 # --- Accept can also move the survivor to another entity entirely ---
-page = c.get("/world/1/queue").text
+page = c.get("/world/1/queue/classic").text
 assert "dd-sendto" in page and 'id="sendto-dlg"' in page
 assert "move kept to…" in page
 # The a-group's card: keep the ai wording, which retires the authorial one —

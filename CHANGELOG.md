@@ -1,10 +1,196 @@
 # Changelog
 
-<!-- How to write an entry, from 0.3.0 on:
-     Short. A list of what changed, not an explanation of why it matters.
-     Neutral third person: "Snapshots of databases", never "your database".
-     No subtitle, no opening paragraph, no closing flourish.
-     0.2.0 and earlier predate this and are left as they were. -->
+## 1.0.0
+
+The record and the reading pipeline are rebuilt: every claim cites the
+sentence it came from, a confidence score decides what is filed without
+asking, and named profiles set how carefully a scan works. Build wiki runs the
+whole job in one press, and a world can be published as a website for its
+readers. Updating from 0.3.0 starts a fresh record: the first launch offers
+to carry manuscripts, notes and settings across, the wiki is rebuilt by
+scanning, and the earlier database file is never changed.
+
+### The record
+- Facts, events, relationships and plot threads cite the numbered sentence
+  they came from, not just the chapter. An edited or deleted source sentence
+  is detected and the citation re-anchored or marked broken.
+- Confidence is scored from measurable signals, shown in five plain bands,
+  with the full breakdown on every card.
+- Every model-made row records which model, profile, pass and run produced
+  it, and what protects it from later machine edits.
+- A rejected claim is remembered and does not return on the next scan.
+- A mention is counted once. A name inside a longer recognised name counts
+  for the longer one, and a name two entities claim equally is credited to
+  neither.
+- Merging keeps an alias's scope, never drops a written page, and can be
+  undone. Several entities can be merged into one at once.
+- Duplicates: likely duplicate entities found without a model, to merge or
+  keep separate. A shared name can be ruled per chapter or for the whole
+  world.
+- Identity relationships (incarnation, counterpart, predecessor, fragment,
+  alter ego) keep articles and counts separate.
+- A fact can carry a property and value. Common ones (eye colour, age,
+  occupation, birthplace) are read from the wording with no LLM call, and a
+  world's own recurring properties can be discovered and switched on.
+- Word counts are counted, not estimated from characters.
+
+### Scanning
+- A census counts every name in the whole book before any model runs; the
+  cast list shows the result and takes rulings.
+- Claims are checked against their cited sentence; on fuller profiles the
+  model reads the citation rather than trusting word overlap.
+- Voice and speaker are recorded on facts, read across the whole chapter,
+  so a claim made in dialogue is attributed to who said it.
+- Relationships use a sixteen-type vocabulary with typed ends. A world's own
+  kinds are offered to the model by name, and species is an optional kind.
+- A stopped scan resumes mid-chapter; a revised chapter is re-read only
+  where the text moved; in-world dates can be collected while reading.
+- Citation reads can run in parallel; a Detect button measures what the
+  machine supports and recommends a number.
+
+### Review
+- One queue, two views: a list and one card at a time, with the same rulings
+  everywhere (keep, remove, skip, edit, merge), plus undo, whole-chapter
+  rulings and an exception list.
+- Oversight levels decide what is filed without asking; per-kind bars, a
+  protection bar and a sampled audit sit under each level.
+- A second look judges what a scan produced (retyping, closing, cutting)
+  without re-reading the whole manuscript.
+- Plot threads are questions the story asks, closed with the answer and its
+  citation. No shipped profile reads them during a scan; the dials switch
+  that on.
+
+### Build wiki
+- Build wiki runs the whole job in one press: read the chapters that need
+  it, give every entity a mechanical article, write articles above the
+  cutoff, check them, and rebuild the website where one is switched on.
+- One setting decides when it waits: Automatic, Exceptions (pauses when the
+  Queue holds anything) or By stage.
+- A rebuild rewrites only written articles whose facts have changed. A
+  hand-written page is never rewritten.
+- Verify counts unsupported sections, contradictions, broken citations and
+  empty articles, with no LLM call. Preview builds the website beside the
+  published folder.
+
+### Articles
+- Inline chapter references render as citation marks that open the source,
+  and each chapter is cited by the number the book gives it.
+- Article style, per world: whole-article writing, section by section, or
+  every section in one call; optional fact-checked trivia; each kind's
+  section order and headings. One article can have its own.
+- Editing one section of a written article keeps that section through later
+  rewrites; the rest still updates.
+- Infobox views: an entity can have several, each with its own fields,
+  portraits and up to three key relationships.
+- Portraits can be placed in the article, beside a paragraph or in a gallery.
+  An entity holds up to 40.
+- A character's appearances say Present or Mentioned for each chapter.
+- The writer is told whose claim a spoken fact is. A Last rewrite view shows
+  what the latest regeneration changed.
+- Writing stats are counted from the manuscript: chapter lengths, reading
+  time, dialogue share, vocabulary, frequent words and phrases, and how the
+  word count changed between revisions. No LLM calls.
+
+### Website
+- A world can be published as a website: a folder of plain HTML for any
+  static host. Off for every world until switched on. It replaces the static
+  export.
+- The build is staged, checked and swapped in. A refused build leaves the
+  last one untouched, and the previous build is kept beside it.
+- Only the reviewed record is published. Unreviewed entries, author notes,
+  note files, situational aliases and anything past the publication cutoff
+  are left out.
+- Reader template: a category bar, search, an all-articles index, a homepage
+  spotlight and world guide, stub notices, appearances by work, and a
+  first-appearance warning a reader can switch off. Embedded pages and
+  external links can be added to the bar.
+- Article addresses are kept across rebuilds and renames.
+- Forty category symbols. Factions and Items read Organisations and Objects.
+- Reader view is the built website. It opens in a new tab, served by the app
+  from the build folder, and asks to build first where publishing is off or
+  nothing is built. The in-app reader mode is gone.
+
+### Manuscripts
+- Manuscripts have their own page: rename, reorder, move between stories,
+  and delete with a way back. Files on disk are never touched.
+- A chapter or a whole manuscript is classified Manuscript, Reference
+  material or Excluded.
+- A chapter keeps the number its heading gives it, so Chapter 7.5 stays 7.5.
+- A manuscript can be a continuation of, prequel to or parallel to another.
+  The Timeline follows story-time order; reading order is unchanged.
+- Google Docs linking: read-only, refreshed when a document changes, read
+  whole or one tab to a chapter. It needs a Google OAuth client of the
+  author's own.
+- Project folders: a world can be saved as a self-contained folder, opened
+  on restart, and imported back into the Library. A saved copy carries no
+  backend keys.
+
+### Interface
+- The app always opens on the Library, as cards or a list. The setup wizard
+  is a button on it.
+- A world's first page is the Overview: a notice board of what is waiting,
+  each manuscript as a bar of chapters, the categories, the website's last
+  build, and an activity calendar.
+- The sidebar is Workspace (Overview, Manuscripts, Wiki, Queue, Website,
+  Build wiki) and Tools, and lists the articles last opened.
+- The author interface has a neutral light or dark frame. On a wide window
+  the Author Tools open as a panel beside the article.
+
+### Profiles and settings
+- Nine named profiles, from Quick to Everything. Two first-run questions
+  pick one; any single run can override it.
+- Every setting is on screen: the dials page shows each one with where its
+  value came from, the everyday ones first.
+- Backend settings are rows, not syntax: models with nicknames and
+  visibility, prices per model, model weights and banned phrases.
+- One press in the sidebar moves scan, prose and utility to one model.
+- A fresh install starts on the local server and runs nothing until Setup is
+  done. The Claude Code CLI was the default; it is used, and its models
+  listed, only once chosen. An existing install keeps the backend it has.
+
+### Model Lab
+- Each model's recorded work on a world, side by side: speed, re-asks, time
+  per chapter and for the whole book, and what became of what it made.
+- An answer key built from approved rows scores coverage and accuracy
+  separately. Sample runs test a model on the opening chapters in a sandbox
+  world.
+- The Drowned Coast: a six-chapter challenge manuscript with an answer key.
+
+### LLM optimisation
+- Prompts share one prefix per chapter, so a local server's cache holds
+  between the calls of a chapter.
+- Batching dials trade calls for tokens; the Minimal Calls profile runs
+  every check of Exacting in a handful of calls per chapter, for metered
+  backends.
+- Structured output is used on every backend that supports it, with a
+  repair-then-narrow ladder instead of blind retries when a reply is
+  malformed.
+- A hosted backend that answers busy (503, 429) is asked again, twice,
+  before a run ends.
+- Usage is charged to the backend that answered the call.
+
+### Runs
+- The run page says what a run was for and what it did, with links to what
+  it made. The log reads newest first.
+- Failures are named: a backend that is not running, or whose sign-in has
+  lapsed, ends the log with one sentence and the fix, not a stack trace. A
+  stopped run is recorded as stopped.
+- Force stop, offered while a run is stopping, abandons it immediately.
+- A run that will cost more than the set thresholds stops and asks first.
+
+### Installing and updating
+- Setup and hosted backends work behind an antivirus that inspects HTTPS:
+  the operating system's certificate store is trusted as well as the
+  bundled list. Checking stays on.
+- An update installs the packages the new version needs before it runs that
+  version's tests, and runs the tests several at a time.
+- A copy updated by unzipping over the old folder sets up what the new
+  version needs on its next start.
+- Setup and updates name a missing Microsoft Visual C++ runtime and give
+  Microsoft's link for it.
+- Coming from 0.3.0, notes carry across unfiled and portraits are set aside
+  in `portraits/earlier`: the entries they belonged to are rebuilt by
+  scanning.
 
 ## 0.3.0
 

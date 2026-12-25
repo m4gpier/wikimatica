@@ -1,0 +1,37 @@
+{% extends "base.html" %}
+{% block title %}Sections · {{ entity.name | named }} · {{ world.name }}{% endblock %}
+{% block content %}
+<style>
+  .as-box{background:var(--surface); border:1px solid var(--line); border-radius:8px;
+          padding:12px 14px; margin:0 0 12px; max-width:34rem}
+  .as-row{display:grid; grid-template-columns:3.2rem 1fr 5rem; gap:6px; align-items:center; margin:4px 0}
+  .as-row input[type=number]{width:3.2rem}
+  .as-row input[type=text]{width:100%}
+  .as-row span{color:var(--ink-soft); font-size:.82rem; text-align:right}
+</style>
+<div class="page-head">
+  <h1>Sections <a href="/world/{{ world.id }}/entity/{{ entity.id }}" style="font-size:1rem">{{ entity.name | named }}</a></h1>
+  <button type="submit" form="as-form">Save</button>
+</div>
+<p class="muted">{{ 'Own' if own else kind_label ~ ' default' }}. Order and heading
+  for this article only. An empty section is left out.
+  <a href="/world/{{ world.id }}/articles/style">Article style</a></p>
+<form id="as-form" method="post" action="/world/{{ world.id }}/entity/{{ entity.id }}/sections">
+<div class="as-box">
+  {% for g, h in rows %}
+  <div class="as-row" title="{{ g }}">
+    <input type="number" name="o_a" value="{{ loop.index }}" min="0" max="99" step="any" aria-label="Order">
+    <input type="hidden" name="g_a" value="{{ g }}">
+    <input type="text" name="h_a" value="{{ h }}" maxlength="40" aria-label="Heading for {{ g }}">
+    <span>{{ used.get(g, 0) }} facts</span>
+  </div>
+  {% endfor %}
+</div>
+</form>
+{% if own %}
+<form method="post" action="/world/{{ world.id }}/entity/{{ entity.id }}/sections">
+  <input type="hidden" name="reset" value="1">
+  <button class="quiet">{{ kind_label }} default</button>
+</form>
+{% endif %}
+{% endblock %}

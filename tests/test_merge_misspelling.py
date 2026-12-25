@@ -20,13 +20,13 @@ con.execute("INSERT INTO worlds (name) VALUES ('W')")
 con.execute("INSERT INTO entities (world_id, type, name, status) VALUES "
             "(1, 'faction', 'Avoisan Church', 'active')")
 con.execute("INSERT INTO entities (world_id, type, name, status) VALUES "
-            "(1, 'faction', 'Aviotican', 'pending_approval')")
+            "(1, 'faction', 'Aviotican', 'provisional')")
 con.execute("INSERT INTO entities (world_id, type, name, status) VALUES "
             "(1, 'faction', 'Aviosian', 'active')")
 con.commit()
 
 # Queue merge with misspelling checked.
-r = c.post("/world/1/queue/2", data={"action": "merge", "merge_into": "1",
+r = c.post("/world/1/queue/classic/2", data={"action": "merge", "merge_into": "1",
                                      "misspelling": "true"})
 assert r.status_code in (200, 303)
 row = con.execute("SELECT misspelling FROM aliases WHERE entity_id=1 AND alias='Aviotican'"

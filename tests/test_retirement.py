@@ -8,6 +8,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import wikimatica.db as db
 
@@ -17,6 +18,7 @@ db.init()
 from fastapi.testclient import TestClient
 
 from wikimatica import extraction, mentions
+import _fakecall as fakecall  # noqa: E402
 from wikimatica.app import app
 
 c = TestClient(app)
@@ -53,7 +55,9 @@ jch = sorted(r["chapter_id"] for r in con.execute(
 assert jch == chs[:2], (jch, chs)
 pch = sorted(r["chapter_id"] for r in con.execute(
     "SELECT chapter_id FROM mentions WHERE entity_id=?", (pinklia,)).fetchall())
-assert pch == chs, "the successor keeps counting all the way through"
+# ONE OCCURRENCE, ONE ENTITY (2026-12-19). While the original is active the
+# name is hers; the successor takes it from the chapter she is gone.
+assert pch == chs[2:], "the successor takes the name once the original retires"
 print("retire route + mention cutoff OK")
 
 # --- apply: nothing attaches to the retired page past the cutoff ---
@@ -106,7 +110,9 @@ r = c.post("/world/1/entity/%d/debut" % pinklia, data={"chapter_id": str(chs[2])
 assert r.status_code == 303 and "first%20appears%20in%20Ch%203" in r.headers["location"]
 pch = sorted(x["chapter_id"] for x in con.execute(
     "SELECT chapter_id FROM mentions WHERE entity_id=?", (pinklia,)).fetchall())
-assert pch == chs[2:], (pch, chs)
+# The original is active throughout again, so every 'Julia' is hers: the
+# debut window can only narrow what the successor is credited with.
+assert pch == [], (pch, chs)
 stats = extraction.apply_extraction(con, 1, 1, chs[0], {
     "entities_present": [{"name": "Pinklia", "new_aliases": ["Pinky"]}],
     "facts": [{"entity": "Pinklia", "statement": "Pinklia bought a lamp."}],
@@ -123,12 +129,15 @@ assert stats["facts"] == 1 and stats["retired_skips"] == 0, stats
 early = extraction.build_prompt(con, 1, "Ch1", "Julia walks.", False,
                                 chapter_id=chs[0])
 assert "[NOT YET IN THE STORY" in early and "first appears in Ch 3" in early
-# Clearing restores everything.
+# Clearing removes the window. The name is still the original's, in every
+# chapter, so the successor is credited with none of it.
 c.post("/world/1/entity/%d/debut" % pinklia, data={"chapter_id": ""},
        follow_redirects=False)
+assert con.execute("SELECT debut_chapter FROM entities WHERE id=?",
+                   (pinklia,)).fetchone()["debut_chapter"] is None
 assert sorted(x["chapter_id"] for x in con.execute(
     "SELECT chapter_id FROM mentions WHERE entity_id=?",
-    (pinklia,)).fetchall()) == chs
+    (pinklia,)).fetchall()) == []
 page = c.get("/world/1/entity/%d" % pinklia).text
 assert "first appears" in page and "/debut" in page
 # It sits directly before the retire control in the Audit tab.
@@ -161,7 +170,7 @@ def fake(prompt, model, run_id=None, task=None):
             {"input_tokens": 1, "output_tokens": 1})
 
 
-with patch("wikimatica.ai.call_json", side_effect=fake):
+with fakecall.patched(fake):
     own = extraction.redistribute_facts(con, None, 1, ["Julia"], "m", False)
 assert "[OUTSIDE ITS OWNER'S LIFE — must be reassigned]" in captured["p"]
 assert "RETIRED after Ch 2" in captured["p"]
@@ -184,7 +193,7 @@ stray2 = tfact(julia, chs[3], "Julia bought petunias at the harvest fair.")
 lock = tfact(julia, chs[3], "Julia's harvest-day vow is sacred ground truth.")
 con.execute("UPDATE facts SET authority='authorial' WHERE id=?", (lock,))
 con.commit()
-with patch("wikimatica.ai.call_json",
+with fakecall.patched(
            return_value=({"moves": []}, {"input_tokens": 1, "output_tokens": 1})):
     own = extraction.redistribute_facts(con, None, 1, ["Julia"], "m", False)
 assert own["unplaced"] == 2, own
@@ -197,7 +206,7 @@ flag = con.execute(
     "AND entity_id=? AND status='open'", (julia,)).fetchone()
 assert flag and "could not place" in flag["detail"], flag
 # Re-running stacks neither proposals (propose() collapses) nor flags.
-with patch("wikimatica.ai.call_json",
+with fakecall.patched(
            return_value=({"moves": []}, {"input_tokens": 1, "output_tokens": 1})):
     extraction.redistribute_facts(con, None, 1, ["Julia"], "m", False)
 assert con.execute(
@@ -207,7 +216,7 @@ assert con.execute(
     "SELECT COUNT(*) n FROM flags WHERE world_id=1 AND kind='continuity' "
     "AND entity_id=?", (julia,)).fetchone()["n"] == 1
 # The card shows the fact PLAIN (a move is not a deletion) with the picker.
-qpage = c.get("/world/1/queue").text
+qpage = c.get("/world/1/queue/classic").text
 assert "change target…" in qpage
 assert "<del>Julia bought petunias" not in qpage \
     and "<del class=\"muted\">Julia bought petunias" not in qpage
@@ -222,7 +231,7 @@ con.execute("INSERT INTO entities (world_id, type, name, status, created_at) "
 harbor = con.execute("SELECT last_insert_rowid() AS id").fetchone()["id"]
 stray3 = tfact(julia, chs[3], "Julia's ledger ended up in the harbor office.")
 con.commit()
-with patch("wikimatica.ai.call_json",
+with fakecall.patched(
            return_value=({"moves": []}, {"input_tokens": 1, "output_tokens": 1})):
     extraction.redistribute_facts(con, None, 1, ["Julia"], "m", False)
 mv3 = next(p for p in authority.pending(con, 1)

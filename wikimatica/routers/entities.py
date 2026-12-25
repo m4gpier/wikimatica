@@ -10,8 +10,9 @@ from fastapi import APIRouter, File, Form, Request, UploadFile
 from fastapi.responses import (FileResponse, HTMLResponse, JSONResponse,
                                RedirectResponse)
 
-from .. import (ai, asof, authority, budget, consolidate, db, extraction,
-                grouping, mentions, pages, runner, web)
+from .. import (ai, asof, authority, budget, consolidate, db, extract,
+                extraction, grouping, infobox, instrument, intake, mentions,
+                pages, pictures, review, runner, ties, web)
 from ..web import (PORTRAIT_EXTS, TYPE_ORDER, db_conn, get_or_404,
                    portrait_file, render)
 
@@ -35,7 +36,7 @@ def asof_set(world_id: int, chapter_id: str = Form(""), back: str = Form("")):
 def random_article(request: Request, world_id: int):
     with db_conn() as con:
         ids = [r["id"] for r in con.execute(
-            "SELECT id FROM entities WHERE world_id=? AND status='active'",
+            "SELECT id FROM entities WHERE world_id=? AND entity_state='active'",
             (world_id,)).fetchall()]
         state = asof.get(request, con, world_id)
         if state:
@@ -68,10 +69,11 @@ def wiki_index(request: Request, world_id: int):
         dormant: list[dict] = []
         counts = {"prose": 0, "stub": 0, "manual": 0, "none": 0}
         for e in con.execute(
-            "SELECT e.id, e.name, e.type, e.status, e.summary, e.refined_model, "
+            "SELECT e.id, e.name, e.type, e.status, e.entity_state, e.summary, "
+            "e.refined_model, "
             "p.kind AS page_kind, p.generated_at "
             "FROM entities e LEFT JOIN pages p ON p.entity_id = e.id "
-            "WHERE e.world_id=? AND e.status IN ('active','dormant') "
+            "WHERE e.world_id=? AND e.status != 'obsolete' "
             "ORDER BY e.name COLLATE NOCASE", (world_id,)).fetchall():
             if visible is not None and e["id"] not in visible:
                 continue
@@ -85,12 +87,13 @@ def wiki_index(request: Request, world_id: int):
                 "last_chapter": s.get("last_chapter"),
                 "new_facts": outdated.get(e["id"], 0),
             }
-            counts[e["page_kind"] or "none"] = counts.get(e["page_kind"] or "none", 0) + 1
+            kind = e["page_kind"] if e["page_kind"] in ("prose", "manual") else "stub"
+            counts[kind] += 1
             # Dormant is a STATE, not a category: an offstage character is still
             # a character, and pulling them into a section of their own filed
             # them by the one thing they have in common with a dormant city.
             # They sit with their kind and carry a badge.
-            if e["status"] == "dormant":
+            if e["entity_state"] == "dormant":
                 dormant.append(row)
             groups.setdefault(e["type"], []).append(row)
         threads = [dict(r) for r in con.execute(
@@ -104,7 +107,7 @@ def wiki_index(request: Request, world_id: int):
         # Featured article: most-mentioned entity with a prose page, else most-mentioned.
         # Featured never picks a dormant entity: offstage is the point of it.
         candidates_ = sorted((r for rows in groups.values() for r in rows
-                              if r["status"] != "dormant"),
+                              if r["entity_state"] != "dormant"),
                              key=lambda r: r["total_mentions"], reverse=True)
         featured = next((r for r in candidates_ if r["page_kind"] == "prose"),
                         candidates_[0] if candidates_ else None)
@@ -123,7 +126,18 @@ def wiki_index(request: Request, world_id: int):
                                        if x["id"] in visible]) >= 2]
             dismissed_groups = []
     total = sum(len(v) for v in groups.values())
+    # What the article cutoff chooses between: the mention total of every
+    # entity a batch would write for. The dialog charts it.
+    with db_conn() as con:
+        cutoff_counts = sorted((r["n"] for r in con.execute(
+            "SELECT COALESCE(SUM(m.count),0) n FROM entities e "
+            "LEFT JOIN mentions m ON m.entity_id=e.id "
+            "LEFT JOIN pages p ON p.entity_id=e.id "
+            "WHERE e.world_id=? AND e.entity_state='active' "
+            "AND (p.kind IS NULL OR p.kind='stub') GROUP BY e.id",
+            (world_id,)).fetchall()), reverse=True)
     return render(request, "wiki.html", world=dict(world), groups=groups,
+                  cutoff_counts=cutoff_counts,
                   dormant=dormant, counts=counts, total=total, threads=threads,
                   type_order=web.type_order(world_id), featured=featured,
                   group_list=group_list,
@@ -136,11 +150,13 @@ def wiki_index(request: Request, world_id: int):
 def entity_create(world_id: int, name: str = Form(...), etype: str = Form("character"),
                   aliases: str = Form(""), summary: str = Form("")):
     with db_conn() as con:
-        if etype not in ("character", "location", "faction", "concept", "item"):
+        if etype not in ("character", "species", "location", "faction",
+                         "concept", "item"):
             etype = "character"
         cur = con.execute(
+            # He typed it, so nothing has to rule on it.
             "INSERT INTO entities (world_id, type, name, status, summary, created_at) "
-            "VALUES (?, ?, ?, 'active', ?, ?)",
+            "VALUES (?, ?, ?, 'canon', ?, ?)",
             (world_id, etype, name.strip(), summary.strip(), time.time()))
         eid = cur.lastrowid
         for a in aliases.split(","):
@@ -166,7 +182,7 @@ def _claimable_facts(con, world_id: int, entity_id: int) -> list[dict]:
         if len(n.strip()) < 3:
             continue
         for f in con.execute(
-            "SELECT f.id, f.statement, e.name AS owner, c.ordinal FROM facts f "
+            "SELECT f.id, f.statement, e.name AS owner, c.ordinal, c.label FROM facts f "
             "JOIN entities e ON f.entity_id=e.id "
             "LEFT JOIN chapters c ON f.chapter_id=c.id "
             "WHERE e.world_id=? AND f.entity_id != ? AND f.status='canon' "
@@ -214,23 +230,39 @@ def claim_apply(world_id: int, entity_id: int, fact_ids: list[int] = Form([])):
         "success" if n else "info")
 
 
+@router.get("/world/{world_id}/entity/{entity_id}/rewrite",
+            response_class=HTMLResponse)
+def entity_rewrite(request: Request, world_id: int, entity_id: int):
+    """What the last rewrite changed. Read-only, from `pages.prior_html`,
+    which has been stored on every regenerate since the column existed and
+    read by nothing until now."""
+    with db_conn() as con:
+        world = get_or_404(con.execute(
+            "SELECT * FROM worlds WHERE id=?", (world_id,)).fetchone(), "world")
+        e = get_or_404(con.execute("SELECT id, name FROM entities WHERE id=?",
+                                   (entity_id,)).fetchone(), "entity")
+        changes = pages.page_changes(con, entity_id)
+    return render(request, "rewrite.html", world=dict(world), e=dict(e),
+                  ch=changes)
+
+
 @router.get("/world/{world_id}/entity/{entity_id}", response_class=HTMLResponse)
 def entity_page(request: Request, world_id: int, entity_id: int):
     with db_conn() as con:
         world = get_or_404(con.execute(
             "SELECT * FROM worlds WHERE id=?", (world_id,)).fetchone(), "world")
-        get_or_404(con.execute("SELECT id FROM entities WHERE id=?",
-                               (entity_id,)).fetchone(), "entity")
+        get_or_404(con.execute("SELECT id FROM entities WHERE id=? AND world_id=?",
+                               (entity_id, world_id)).fetchone(), "entity")
         asof_state = asof.get(request, con, world_id)
         allowed = asof_state["allowed"] if asof_state else None
         view = pages.entity_view(con, entity_id, world_id, allowed=allowed)
         view["entity"] = dict(view["entity"])
         prose_model = ai.prose_model(con)
         others = [dict(r) for r in con.execute(
-            "SELECT id, name FROM entities WHERE world_id=? AND status IN ('active','dormant') "
+            "SELECT id, name FROM entities WHERE world_id=? AND status != 'obsolete' "
             "AND id != ? ORDER BY name COLLATE NOCASE", (world_id, entity_id)).fetchall()]
         obsolete_facts = [dict(r) for r in con.execute(
-            "SELECT f.id, f.statement, c.ordinal FROM facts f "
+            "SELECT f.id, f.statement, c.ordinal, c.label FROM facts f "
             "LEFT JOIN chapters c ON f.chapter_id=c.id "
             "WHERE f.entity_id=? AND f.status='obsolete' ORDER BY c.ordinal",
             (entity_id,)).fetchall()]
@@ -266,12 +298,57 @@ def entity_page(request: Request, world_id: int, entity_id: int):
             f"SELECT id, ordinal FROM chapters WHERE id IN ({q_ord})", order)}
         chapter_options = [{"id": cid, "label": f"Ch {ord_by_id[cid]}"}
                            for cid in order if cid in ord_by_id]
-    return render(request, "entity.html", world=dict(world), v=view,
+        # THE PICKER'S LISTS (plan 9.4): the kinds this world allows, the
+        # relationship vocabulary, who says each situational alias, and the
+        # chapter choices with their current labels.
+        labels = web.type_labels(world_id)
+        kind_options = [{"id": k, "label": labels.get(k, k)}
+                        for k in extract.allowed_types(con, world_id)]
+        # HOW A TIE READS, not what it is called in the code. `pet` is
+        # a name for a programmer; "keeps" is what a writer is
+        # choosing between, and `ties.reads` is the same wording the
+        # queue card, the entity page and the article prompt use.
+        rel_type_options = [{"id": t.name, "label": t.reads or t.name}
+                            for t in ties.AUTHOR_TABLE]
+        alias_speakers: dict = {}
+        for r in con.execute(
+                "SELECT u.alias_id, e.id, e.name FROM alias_uses u "
+                "JOIN aliases a ON a.id=u.alias_id "
+                "JOIN entities e ON e.id=u.speaker_id "
+                "WHERE a.entity_id=? GROUP BY u.alias_id, e.id "
+                "ORDER BY e.name COLLATE NOCASE", (entity_id,)):
+            alias_speakers.setdefault(r["alias_id"], []).append(
+                {"id": r["id"], "name": r["name"]})
+        # The reading copy has its pictures; the stored article never does.
+        view["gallery"] = ""
+        if allowed is None:
+            view["page_marked"], view["gallery"] = pictures.place(
+                view["page_marked"], infobox.pictures(con, entity_id))
+        by_id = {c["id"]: c["label"] for c in chapter_options}
+        debut_label = by_id.get(view["entity"].get("debut_chapter"),
+                                "from the start")
+        retire_label = by_id.get(view["entity"].get("retired_after_chapter"),
+                                 "never")
+    page = render(request, "entity.html", world=dict(world), v=view,
                   prose_model=prose_model, others=others, my_groups=my_groups,
                   obsolete_facts=obsolete_facts, asof=asof_state,
                   gen_est=gen_est, chapter_options=chapter_options,
                   gen_lengths=gen_lengths,
-                  portrait=portrait_file(entity_id) is not None)
+                  gen_depths=__import__(
+                      "wikimatica.call_depth", fromlist=["call_depth"]
+                  ).offered(),
+                  portrait=portrait_file(entity_id) is not None,
+                  kind_options=kind_options,
+                  rel_type_options=rel_type_options,
+                  alias_speakers=alias_speakers,
+                  debut_label=debut_label, retire_label=retire_label)
+    # RECENT ARTICLES: ids only, per world, newest first. The sidebar lists
+    # them from the next page on.
+    page.set_cookie(f"recent_{world_id}", ".".join(
+        str(i) for i in web.recent_ids(
+            request.cookies.get(f"recent_{world_id}", ""), entity_id)),
+        max_age=60 * 60 * 24 * 90, samesite="lax")
+    return page
 
 
 @router.get("/world/{world_id}/entity/{entity_id}/preview.json")
@@ -373,7 +450,9 @@ def _estimate_page_seconds(con, model: str) -> int:
 @router.post("/world/{world_id}/entity/{entity_id}/generate")
 def entity_generate(request: Request, world_id: int, entity_id: int,
                     model: str = Form(...), override: bool = Form(False),
-                    length: str = Form("standard")):
+                 confirm: bool = Form(False),
+                    length: str = Form("standard"),
+                    depth: str = Form("")):
     wants_json = "application/json" in request.headers.get("accept", "")
     with db_conn() as con:
         # Same estimate the Generation tab previewed, so what it showed as
@@ -387,8 +466,13 @@ def entity_generate(request: Request, world_id: int, entity_id: int,
                                 f"/world/{world_id}/entity/{entity_id}",
                                 "Back to the entity")
         est = _estimate_page_seconds(con, model)
-    depth = pages.DEPTHS.get(length, 1.0)
-    run_id = runner.start_generate(world_id, [entity_id], model, override, depth)
+    length_scale = pages.DEPTHS.get(length, 1.0)
+    # BLANK MEANS THE PROFILE DECIDES, which is what it did before this
+    # control existed. A named level is a per-run override, and outranks it
+    # exactly as a run-layer dial outranks a profile everywhere else.
+    run_id = runner.start_generate(world_id, [entity_id], model, override,
+                                   length_scale, confirmed=confirm,
+                                   call_depth=depth)
     if wants_json:
         return JSONResponse({"run_id": run_id, "est_seconds": est})
     return RedirectResponse(f"/world/{world_id}/entity/{entity_id}", status_code=303)
@@ -396,7 +480,8 @@ def entity_generate(request: Request, world_id: int, entity_id: int,
 
 @router.post("/world/{world_id}/entity/{entity_id}/consolidate")
 def entity_consolidate(request: Request, world_id: int, entity_id: int,
-                       model: str = Form(""), override: bool = Form(False)):
+                       model: str = Form(""), override: bool = Form(False),
+                 confirm: bool = Form(False)):
     """The record-judging pass, deliberately NOT part of writing the article:
     mechanical detection picks the candidates, one small call rules on each,
     and every ruling lands in the Queue rather than in the facts table."""
@@ -449,9 +534,13 @@ def entity_edit(world_id: int, entity_id: int, body: str = Form(...)):
 def section_edit(request: Request, world_id: int, entity_id: int,
                  section_index: int = Form(...), html_body: str = Form(...)):
     """In-place edit of one article section (0 = the lead, then one per h2).
-    Saving converts the page to manual — the author owns it from here on."""
+    On a written article the section becomes the author's and the rest can
+    still be rewritten; on a stub the whole page becomes manual."""
     with db_conn() as con:
         ok = pages.splice_section(con, entity_id, section_index, html_body)
+        row = con.execute("SELECT kind FROM pages WHERE entity_id=?",
+                          (entity_id,)).fetchone()
+        still_written = bool(row) and row["kind"] == "prose"
     if "application/json" in request.headers.get("accept", ""):
         return JSONResponse({"ok": ok}, status_code=200 if ok else 400)
     if not ok:
@@ -460,22 +549,39 @@ def section_edit(request: Request, world_id: int, entity_id: int,
             "That section could not be saved: the article has changed "
             "underneath this edit.",
             "blocked")
+    return web.flash(
+        f"/world/{world_id}/entity/{entity_id}",
+        "Section saved. A rewrite will keep this section and update the rest."
+        if still_written else
+        "Section saved. The article is yours now, and generation will not "
+        "overwrite it.", "success")
+
+
+@router.post("/world/{world_id}/entity/{entity_id}/section/release")
+def section_release(world_id: int, entity_id: int, key: str = Form("")):
+    """Hand an edited section back: the next rewrite may replace it."""
+    with db_conn() as con:
+        pages.release_section(con, entity_id, key)
     return web.flash(f"/world/{world_id}/entity/{entity_id}",
-                     "Section saved. The article is yours now, and generation "
-                     "will not overwrite it.", "success")
+                     "Released. The next rewrite may replace it.", "success")
 
 
 @router.post("/world/{world_id}/entity/{entity_id}/status")
-def entity_status(world_id: int, entity_id: int, status: str = Form(...)):
+def entity_status(world_id: int, entity_id: int,
+                  entity_state: str = Form(...)):
+    """Onstage or offstage. NOT the same axis as `status`, which says whether
+    the row has been ruled on - an entity can be provisional and onstage, or
+    canon and dormant, and conflating the two is what the split undid."""
     with db_conn() as con:
-        if status not in ("active", "dormant"):
+        if entity_state not in ("active", "dormant"):
             return web.flash(f"/world/{world_id}/entity/{entity_id}",
-                             f"“{status}” is not a status an entity can have.",
+                             f"“{entity_state}” is not a state an entity can be in.",
                              "blocked")
-        con.execute("UPDATE entities SET status=? WHERE id=?", (status, entity_id))
+        con.execute("UPDATE entities SET entity_state=? WHERE id=?",
+                    (entity_state, entity_id))
         con.commit()
     said = ("Marked dormant. It stays on the record but drops out of the "
-            "staleness table." if status == "dormant"
+            "staleness table." if entity_state == "dormant"
             else "Marked active again.")
     return web.flash(f"/world/{world_id}/entity/{entity_id}", said, "success")
 
@@ -498,7 +604,8 @@ def entity_narrative_status(world_id: int, entity_id: int,
 
 @router.post("/world/{world_id}/batch_generate")
 def batch_generate(request: Request, world_id: int, min_mentions: int = Form(20),
-                   model: str = Form(""), override: bool = Form(False)):
+                   model: str = Form(""), override: bool = Form(False),
+                 confirm: bool = Form(False)):
     wants_json = "application/json" in request.headers.get("accept", "")
     with db_conn() as con:
         model = model or ai.prose_model(con)
@@ -506,7 +613,7 @@ def batch_generate(request: Request, world_id: int, min_mentions: int = Form(20)
             "SELECT e.id, COALESCE(SUM(m.count),0) n FROM entities e "
             "LEFT JOIN mentions m ON m.entity_id=e.id "
             "LEFT JOIN pages p ON p.entity_id=e.id "
-            "WHERE e.world_id=? AND e.status='active' "
+            "WHERE e.world_id=? AND e.entity_state='active' "
             "AND (p.kind IS NULL OR p.kind='stub') "
             "GROUP BY e.id HAVING n >= ?", (world_id, min_mentions)).fetchall()]
         if not candidates_:
@@ -525,7 +632,7 @@ def batch_generate(request: Request, world_id: int, min_mentions: int = Form(20)
         return web.over_cap(request, reason, f"/world/{world_id}/wiki",
                             "Back to the wiki",
                             scope=f"({len(candidates_)} articles) ")
-    run_id = runner.start_generate(world_id, candidates_, model, override)
+    run_id = runner.start_generate(world_id, candidates_, model, override, confirmed=confirm)
     if wants_json:
         return JSONResponse({"run_id": run_id, "est_seconds": est})
     return RedirectResponse(f"/world/{world_id}/runs", status_code=303)
@@ -533,15 +640,19 @@ def batch_generate(request: Request, world_id: int, min_mentions: int = Form(20)
 
 @router.post("/world/{world_id}/batch_regenerate_outdated")
 def batch_regenerate_outdated(request: Request, world_id: int,
-                              min_new_facts: int = Form(3),
-                              model: str = Form(""), override: bool = Form(False)):
+                              min_changes: int = Form(3),
+                              model: str = Form(""), override: bool = Form(False),
+                 confirm: bool = Form(False)):
     with db_conn() as con:
         model = model or ai.prose_model(con)
         outdated = pages.outdated_counts(con, world_id)
-        targets = [eid for eid, n in outdated.items() if n >= min_new_facts]
+        # ADDED PLUS REMOVED, which is what `outdated_counts` returns and
+        # what the form now says: a fact the article rests on and the record
+        # has withdrawn leaves it as out of date as a fact recorded since.
+        targets = [eid for eid, n in outdated.items() if n >= min_changes]
         wants_json = "application/json" in request.headers.get("accept", "")
         if not targets:
-            msg = f"No articles have {min_new_facts}+ new facts."
+            msg = f"No articles have {min_changes}+ fact changes."
             if wants_json:
                 return JSONResponse({"error": msg}, status_code=409)
             return web.flash(f"/world/{world_id}/wiki", msg, "info")
@@ -555,7 +666,7 @@ def batch_regenerate_outdated(request: Request, world_id: int,
         return web.over_cap(request, reason, f"/world/{world_id}/wiki",
                             "Back to the wiki",
                             scope=f"({len(targets)} articles) ")
-    run_id = runner.start_generate(world_id, targets, model, override)
+    run_id = runner.start_generate(world_id, targets, model, override, confirmed=confirm)
     if wants_json:
         return JSONResponse({"run_id": run_id, "est_seconds": est})
     return RedirectResponse(f"/world/{world_id}/runs", status_code=303)
@@ -564,7 +675,8 @@ def batch_regenerate_outdated(request: Request, world_id: int,
 @router.post("/world/{world_id}/generate_selected")
 def generate_selected(request: Request, world_id: int,
                       entity_ids: list[int] = Form(...),
-                      model: str = Form(""), override: bool = Form(False)):
+                      model: str = Form(""), override: bool = Form(False),
+                 confirm: bool = Form(False)):
     wants_json = "application/json" in request.headers.get("accept", "")
     with db_conn() as con:
         model = model or ai.prose_model(con)
@@ -578,7 +690,7 @@ def generate_selected(request: Request, world_id: int,
         return web.over_cap(request, reason, f"/world/{world_id}/wiki",
                             "Back to the wiki",
                             scope=f"({len(entity_ids)} articles) ")
-    run_id = runner.start_generate(world_id, entity_ids, model, override)
+    run_id = runner.start_generate(world_id, entity_ids, model, override, confirmed=confirm)
     if wants_json:
         return JSONResponse({"run_id": run_id, "est_seconds": est})
     return RedirectResponse(f"/world/{world_id}/runs", status_code=303)
@@ -586,11 +698,12 @@ def generate_selected(request: Request, world_id: int,
 
 @router.post("/world/{world_id}/batch_summaries")
 def batch_summaries(request: Request, world_id: int, model: str = Form(""),
-                    override: bool = Form(False)):
+                    override: bool = Form(False),
+                 confirm: bool = Form(False)):
     wants_json = "application/json" in request.headers.get("accept", "")
     with db_conn() as con:
         model = model or ai.utility_model(con)
-        n = con.execute("SELECT COUNT(*) n FROM entities WHERE world_id=? AND status='active'",
+        n = con.execute("SELECT COUNT(*) n FROM entities WHERE world_id=? AND entity_state='active'",
                         (world_id,)).fetchone()["n"]
         raw = 400 * n
         allowed, reason = budget.check(con, raw, model, override)
@@ -600,7 +713,7 @@ def batch_summaries(request: Request, world_id: int, model: str = Form(""),
             return JSONResponse({"error": reason}, status_code=409)
         return web.over_cap(request, reason, f"/world/{world_id}/wiki",
                             "Back to the wiki")
-    run_id = runner.start_summaries(world_id, model, override)
+    run_id = runner.start_summaries(world_id, model, override, confirmed=confirm)
     if wants_json:
         return JSONResponse({"run_id": run_id, "est_seconds": est})
     return RedirectResponse(f"/world/{world_id}/runs", status_code=303)
@@ -608,14 +721,37 @@ def batch_summaries(request: Request, world_id: int, model: str = Form(""),
 
 # ---------- Approval queue ----------
 
-@router.get("/world/{world_id}/queue", response_class=HTMLResponse)
+@router.get("/world/{world_id}/queue/classic", response_class=HTMLResponse)
 def queue(request: Request, world_id: int):
+    """The entity queue. STILL LIVE, and deliberately.
+
+    MOVED OFF `/world/{id}/queue` on 2026-09-01, his ruling that legacy
+    retires - the unified queue took that URL, which is where the sidebar
+    points and where he expects the Queue to be. This screen keeps working at
+    `/classic` until the fourteen features listed below are ported, and the
+    unified queue links to it by name so nothing here is unreachable in the
+    meantime. Retiring it is deleting this function, and that is the last step
+    rather than the first: unifying by REMOVING function is the one thing he
+    ruled against.
+
+    His ruling is to unify - *"make sure you unify all the existing queues so
+    they can all do everything and do it well"* - and the second half of that
+    sentence is what keeps this here for now. `/queue` holds every kind and
+    takes the same rulings, but this screen still does four things it does
+    not: it shows a duplicate hint IN PLACE with the name it collides with,
+    it surfaces spin-off proposals, it lets a type be corrected while ruling,
+    and it sets an alias's kind in the same click.
+
+    Redirecting before those are ported would unify by REMOVING function,
+    which is the opposite of what he asked for. The banner at the top of this
+    screen points at the unified queue meanwhile.
+    """
     with db_conn() as con:
         world = get_or_404(con.execute(
             "SELECT * FROM worlds WHERE id=?", (world_id,)).fetchone(), "world")
         pending = []
         for e in con.execute(
-            "SELECT * FROM entities WHERE world_id=? AND status='pending_approval' ORDER BY id",
+            "SELECT * FROM entities WHERE world_id=? AND status='provisional' ORDER BY id",
             (world_id,)).fetchall():
             aliases = [r["alias"] for r in con.execute(
                 "SELECT alias FROM aliases WHERE entity_id=?", (e["id"],)).fetchall()]
@@ -638,9 +774,11 @@ def queue(request: Request, world_id: int):
                 dup_name = row["name"] if row else None
             pending.append({**dict(e), "aliases": aliases, "spinoff": spinoff,
                             "dup_name": dup_name})
-        # One grouped picker serves every card's merge dialog, so the active
-        # cast is fetched once no matter how big the queue is.
-        groups = web.entity_groups(con, world_id)
+        # One grouped picker serves every card's merge dialog, so the settled
+        # cast is fetched once no matter how big the queue is. `canon` only:
+        # the other cards on this page are themselves unruled, and offering
+        # one queued entity as the home for another is not a decision.
+        groups = web.entity_groups(con, world_id, lifecycle=("canon",))
         proposals = authority.pending(con, world_id)
         # Alias triage: names scans collected that are NOT mechanical variants
         # of the entity's own name (those auto-approve). Pending entities'
@@ -648,7 +786,7 @@ def queue(request: Request, world_id: int):
         pending_aliases = [dict(r) for r in con.execute(
             "SELECT a.id AS rid, a.alias, e.id AS eid, e.name "
             "FROM aliases a JOIN entities e ON a.entity_id=e.id "
-            "WHERE e.world_id=? AND a.approved=0 AND e.status != 'pending_approval' "
+            "WHERE e.world_id=? AND a.approved=0 AND e.status != 'obsolete' "
             "ORDER BY e.name COLLATE NOCASE, a.alias COLLATE NOCASE",
             (world_id,)).fetchall()]
     ptypes = sorted({p["type"] for p in pending})
@@ -678,37 +816,48 @@ def _approve_pending(con, world_id: int, entity_id: int,
     bulk run reindexes once at the end instead of once per entity."""
     if etype and etype in web.type_order(world_id):
         con.execute("UPDATE entities SET type=? WHERE id=?", (etype, entity_id))
-    con.execute("UPDATE entities SET status='active' WHERE id=?", (entity_id,))
-    con.execute("UPDATE aliases SET approved=1 WHERE entity_id=?", (entity_id,))
-    # Approved spin-off: the nominated facts move from the source entity.
-    sp = _pop_spinoff(con, entity_id)
+    # ONE APPROVAL, wherever it is pressed. This screen and the two rebuilt
+    # views had separate implementations of what approving an entity MEANS,
+    # and they disagreed: `review.approve` set the row canon and stopped, so
+    # an entity ruled there came out with no article, its aliases still
+    # waiting, and a spin-off's facts still under the entity they were being
+    # taken off. Two copies of a ruling is how the two `entity_check` branches
+    # came to mean opposite things; this screen is retiring, and until it does
+    # it must not be a second definition.
+    #
+    # `propagate=False`: this button rules on the row in front of him. The
+    # card view's near-duplicate propagation is its own affordance.
+    source = None
+    sp = con.execute("SELECT source_entity_id FROM spinoff_proposals "
+                     "WHERE entity_id=?", (entity_id,)).fetchone()
     if sp:
-        fact_ids = json.loads(sp["fact_ids"])
-        if fact_ids:
-            q2 = ",".join("?" * len(fact_ids))
-            con.execute(
-                f"UPDATE facts SET entity_id=? WHERE id IN ({q2}) AND entity_id=?",
-                (entity_id, *fact_ids, sp["source_entity_id"]))
-        _refresh_stub_if_stub(con, sp["source_entity_id"])
+        source = sp["source_entity_id"]
+    review.approve(con, "entity", entity_id, world_id=world_id,
+                   propagate=False)
+    # The SOURCE's stub is this screen's own extra, and it stays here: it is
+    # about the entity the facts left, which `review.approve` has no reason to
+    # know about.
+    if source:
+        _refresh_stub_if_stub(con, source)
     con.commit()
-    # Stub page appears the moment an entity is approved. Free, no LLM call.
-    pages.save_page(con, entity_id, pages.render_stub(con, entity_id), "stub")
 
 
 def _reject_pending(con, world_id: int, entity_id: int) -> None:
     """Drop one queued entity and everything extracted for it, remembering the
     name in tombstones so a rerun doesn't re-propose it."""
-    _pop_spinoff(con, entity_id)
-    row = con.execute("SELECT name FROM entities WHERE id=?", (entity_id,)).fetchone()
-    if not row:
-        return
-    con.execute("INSERT OR IGNORE INTO tombstones (world_id, kind, value, created_at) "
-                "VALUES (?, 'entity', ?, ?)", (world_id, row["name"], time.time()))
-    for table in ("aliases", "facts", "mentions", "pages"):
-        con.execute(f"DELETE FROM {table} WHERE entity_id=?", (entity_id,))
-    con.execute("DELETE FROM relationships WHERE entity_a=? OR entity_b=?",
-                (entity_id, entity_id))
-    con.execute("DELETE FROM entities WHERE id=?", (entity_id,))
+    # ONE REJECTION, for the same reason as approval above - and this one is
+    # the stricter of the two: `review.reject` also clears the CITATIONS of
+    # every fact and relationship it deletes, which this copy never did.
+    # `citations` has no foreign key (one table cites four kinds), so those
+    # rows survived their subject and SQLite handed the freed ids to the next
+    # fact along - a claim inheriting a dead one's evidence. `purge_orphans`
+    # sweeps it at startup, which means the record was briefly wrong rather
+    # than permanently, but rejecting is not supposed to need a sweep.
+    #
+    # The article goes with the entity. Deleting it here first meant undo had
+    # no copy of it to put back.
+    review.reject(con, "entity", entity_id, world_id=world_id,
+                  propagate=False)
 
 
 def _needs_own_ruling(con, row) -> bool:
@@ -766,13 +915,13 @@ async def aliases_bulk(request: Request, world_id: int, action: str = Form(...),
     extras = [f"{n} {k}" for k, n in tallies.items() if n]
     if extras:
         msg = msg[:-1] + f" ({', '.join(extras)})."
-    return RedirectResponse(f"/world/{world_id}/queue?msg={quote(msg)}",
+    return RedirectResponse(f"/world/{world_id}/queue/classic?msg={quote(msg)}",
                             status_code=303)
 
 
 # Registered BEFORE /queue/{entity_id}: FastAPI matches in registration order,
 # and the literal path would otherwise be eaten by the int converter.
-@router.post("/world/{world_id}/queue/bulk")
+@router.post("/world/{world_id}/queue/classic/bulk")
 def queue_bulk(world_id: int, action: str = Form(...),
                entity_ids: list[int] = Form([])):
     """Rule on a run of queued entities at once. Approval SKIPS anything
@@ -786,7 +935,7 @@ def queue_bulk(world_id: int, action: str = Form(...),
         for eid in entity_ids:
             row = con.execute(
                 "SELECT id, dup_hint_entity_id FROM entities WHERE id=? AND "
-                "world_id=? AND status='pending_approval'",
+                "world_id=? AND status='provisional'",
                 (eid, world_id)).fetchone()
             if not row:
                 continue
@@ -811,11 +960,11 @@ def queue_bulk(world_id: int, action: str = Form(...),
     # The natural next step after approving cast is refining them — the queue
     # page turns this into a one-click chip.
     chip = ("&refine=" + ",".join(map(str, approved_ids))) if approved_ids else ""
-    return RedirectResponse(f"/world/{world_id}/queue?msg={quote(msg)}{chip}",
+    return RedirectResponse(f"/world/{world_id}/queue/classic?msg={quote(msg)}{chip}",
                             status_code=303)
 
 
-@router.post("/world/{world_id}/queue/{entity_id}")
+@router.post("/world/{world_id}/queue/classic/{entity_id}")
 def queue_action(world_id: int, entity_id: int, action: str = Form(...),
                  etype: str = Form(None), merge_into: int = Form(None),
                  misspelling: bool = Form(False)):
@@ -847,7 +996,7 @@ def queue_action(world_id: int, entity_id: int, action: str = Form(...),
         con.commit()
         mentions.reindex_world(con, world_id)
     chip = f"?refine={entity_id}" if action == "approve" else ""
-    return web.flash(f"/world/{world_id}/queue{chip}", msg, sev)
+    return web.flash(f"/world/{world_id}/queue/classic{chip}", msg, sev)
 
 
 @router.post("/world/{world_id}/entity/{entity_id}/debut")
@@ -927,7 +1076,7 @@ def entity_dedup(world_id: int, entity_id: int):
     if n:
         msg = (f"{n} duplicate pair{'' if n == 1 else 's'} filed in the Queue "
                "for your ruling.")
-        return RedirectResponse(f"/world/{world_id}/queue?msg={quote(msg)}",
+        return RedirectResponse(f"/world/{world_id}/queue/classic?msg={quote(msg)}",
                                 status_code=303)
     return RedirectResponse(
         f"/world/{world_id}/entity/{entity_id}?msg="
@@ -941,75 +1090,56 @@ def _refresh_stub_if_stub(con, entity_id: int) -> None:
 
 
 # ---------- On-demand entity audit ----------
-
-AUDIT_PROMPT = """You audit one story-wiki entity's facts for INTERNAL \
-contradictions — two facts that cannot both be true (a character can change over \
-time; that alone is not a contradiction unless the facts claim the same moment). \
-Respond with ONLY a JSON array, empty if consistent:
-[{{"a": <fact id>, "b": <fact id>, "why": "<one short sentence>"}}]
-
-Entity: {name} ({etype})
-Facts:
-{facts}"""
-
+#
+# THE PROMPT AND THE FILING NOW LIVE IN `refine.audit` (plan §18.9), which
+# fixed four faults this route had:
+#   1. it asked whether two facts claim the SAME MOMENT and never told the
+#      model when either was from -- the chapter is one join away
+#   2. it read canon only, so the claims nobody had checked, which are the
+#      likeliest to be wrong, were the ones it could not see
+#   3. it capped at 120 facts SILENTLY and then said "internally consistent"
+#   4. it wrote `flags` rows directly, going round the one decision model
+#
+# This route is now the one-entity door onto that. It stays synchronous
+# because it is one call and the button expects an answer.
 
 @router.post("/world/{world_id}/entity/{entity_id}/audit")
 def entity_audit(request: Request, world_id: int, entity_id: int,
-                 override: bool = Form(False)):
-    """One utility-model call re-checks this entity's facts against each
-    other; contradictions land as flags on the item (the Disputed state)."""
+                 override: bool = Form(False),
+                 confirm: bool = Form(False)):
+    """One call re-checks this entity's facts against each other."""
     from urllib.parse import quote
+    from .. import db_next, refine as refine_mod
+    back = f"/world/{world_id}/entity/{entity_id}"
     with db_conn() as con:
-        e = get_or_404(con.execute(
-            "SELECT * FROM entities WHERE id=? AND world_id=?",
+        get_or_404(con.execute(
+            "SELECT id FROM entities WHERE id=? AND world_id=?",
             (entity_id, world_id)).fetchone(), "entity")
-        facts = con.execute(
-            "SELECT id, statement FROM facts WHERE entity_id=? AND status='canon' "
-            "ORDER BY id LIMIT 120", (entity_id,)).fetchall()
-        if len(facts) < 2:
-            return RedirectResponse(
-                f"/world/{world_id}/entity/{entity_id}?msg="
-                + quote("Nothing to audit: fewer than two canon facts."),
-                status_code=303)
-        listing = "\n".join(f"[{f['id']}] {f['statement']}" for f in facts)
-        prompt = AUDIT_PROMPT.format(name=e["name"], etype=e["type"], facts=listing)
-        raw = budget.with_output(budget.estimate_tokens(prompt) + 500)
-        model = ai.utility_model(con)
-        allowed, reason = budget.check(con, raw, model, override)
-        if not allowed:
-            return web.over_cap(request, reason,
-                                f"/world/{world_id}/entity/{entity_id}",
-                                "Back to the entity")
+    rec = db_next.connect()
+    try:
+        model = ai.utility_model(rec)
+        out = refine_mod.audit(rec, world_id, [entity_id], model=model,
+                               authority="queue")
+        rec.commit()
+    except ai.ClaudeError as err:
+        rec.close()
+        return RedirectResponse(
+            back + "?msg=" + quote(f"Audit failed: {str(err)[:400]}"),
+            status_code=303)
+    finally:
         try:
-            data, usage = ai.call_json(prompt, model, timeout=300, task="continuity")
-            budget.record(con, None, "audit", model, world_id,
-                          usage["input_tokens"], usage["output_tokens"], override)
-        except ai.ClaudeError as err:
-            return RedirectResponse(
-                f"/world/{world_id}/entity/{entity_id}?msg="
-                + quote(f"Audit failed: {str(err)[:400]}"), status_code=303)
-        by_id = {f["id"]: f["statement"] for f in facts}
-        found = 0
-        for v in (data if isinstance(data, list) else []):
-            try:
-                a, b = int(v.get("a")), int(v.get("b"))
-            except (TypeError, ValueError):
-                continue
-            if a not in by_id or b not in by_id or a == b:
-                continue
-            why = str(v.get("why") or "").strip()[:200]
-            con.execute(
-                "INSERT INTO flags (kind, detail, entity_id, world_id) "
-                "VALUES ('audit', ?, ?, ?)",
-                (f"Audit dispute: \"{by_id[a]}\" vs \"{by_id[b]}\""
-                 + (f" — {why}" if why else ""), entity_id, world_id))
-            found += 1
-        con.commit()
-    msg = (f"Audit finished: {found} contradiction(s) flagged — rule on them "
-           f"from the dashboard." if found
-           else "Audit finished: the facts are internally consistent.")
-    return RedirectResponse(f"/world/{world_id}/entity/{entity_id}?msg={quote(msg)}",
-                            status_code=303)
+            rec.close()
+        except Exception:                                     # noqa: BLE001
+            pass
+    if not out["asked"]:
+        msg = ("Nothing to audit: this entity has fewer than two facts to "
+               "compare.")
+    elif out["pairs"]:
+        msg = (f"Audit finished: {out['pairs']} contradiction(s) proposed — "
+               f"rule on them in the Queue.")
+    else:
+        msg = "Audit finished: the facts are internally consistent."
+    return RedirectResponse(back + "?msg=" + quote(msg), status_code=303)
 
 
 # ---------- Split workspace ----------
@@ -1025,7 +1155,7 @@ def split_view(request: Request, world_id: int, entity_id: int):
             "SELECT * FROM entities WHERE id=? AND world_id=?",
             (entity_id, world_id)).fetchone(), "entity")
         own_facts = [dict(r) for r in con.execute(
-            "SELECT f.id, f.statement, c.ordinal FROM facts f "
+            "SELECT f.id, f.statement, c.ordinal, c.label FROM facts f "
             "LEFT JOIN chapters c ON f.chapter_id=c.id "
             "WHERE f.entity_id=? AND f.status='canon' "
             "ORDER BY c.ordinal, f.id", (entity_id,)).fetchall()]
@@ -1037,15 +1167,27 @@ def split_view(request: Request, world_id: int, entity_id: int):
             "WHERE r.entity_a=? OR r.entity_b=?", (entity_id, entity_id)).fetchall()]
         for r in rels:
             r["other_name"] = r["b_name"] if r["entity_a"] == entity_id else r["a_name"]
+        own_aliases = [dict(r) for r in con.execute(
+            "SELECT id, alias, scope FROM aliases WHERE entity_id=? "
+            "ORDER BY alias", (entity_id,)).fetchall()]
+    labels = web.type_labels(world_id)
     return render(request, "split.html", world=dict(world), entity=dict(entity),
                   own_facts=own_facts, other_facts=other_facts, rels=rels,
-                  etypes=web.type_order(world_id))
+                  own_aliases=own_aliases,
+                  identity_ties=[{"id": t.name, "label": t.reads}
+                                 for t in ties.IDENTITY],
+                  etypes=[(t, labels.get(t, t))
+                          for t in web.type_order(world_id)])
 
 
 @router.post("/world/{world_id}/entity/{entity_id}/split")
 async def split_apply(request: Request, world_id: int, entity_id: int):
     form = await request.form()
     created: list[tuple[int, str]] = []  # (entity id, name) per defined row
+    # The form's own row number -> the entity made from it. The selects post
+    # the ROW, and a blank row above a filled one used to shift every
+    # assignment onto the wrong entity.
+    slots: dict[str, int] = {}
     with db_conn() as con:
         source = get_or_404(con.execute(
             "SELECT * FROM entities WHERE id=? AND world_id=?",
@@ -1061,7 +1203,7 @@ async def split_apply(request: Request, world_id: int, entity_id: int):
                 etype = source["type"]
             cur = con.execute(
                 "INSERT INTO entities (world_id, type, name, status, summary, "
-                "authority, created_at) VALUES (?, ?, ?, 'active', ?, ?, ?)",
+                "authority, created_at) VALUES (?, ?, ?, 'canon', ?, ?, ?)",
                 (world_id, etype, name,
                  str(form.get(f"new_summary_{i}") or "").strip(),
                  default_auth, time.time()))
@@ -1071,9 +1213,33 @@ async def split_apply(request: Request, world_id: int, entity_id: int):
                     con.execute("INSERT OR IGNORE INTO aliases (entity_id, alias, "
                                 "approved) VALUES (?, ?, 1)", (eid, a.strip()))
             created.append((eid, name))
+            slots[str(i)] = eid
+            # HOW THE NEW ENTRY STANDS TO THE OLD ONE: a fragment of it, its
+            # successor, another identity. Stated as `new <reads> source`.
+            tie = str(form.get(f"new_tie_{i}") or "")
+            if tie in ties.IDENTITY_TYPES:
+                con.execute(
+                    "INSERT OR IGNORE INTO relationships (entity_a, entity_b, "
+                    "type, note, directed_from, authority) VALUES (?, ?, ?, '', ?, ?)",
+                    (min(eid, entity_id), max(eid, entity_id), tie,
+                     None if ties.BY_NAME[tie].symmetric else eid,
+                     default_auth))
+
+        # NAMES GO WITH WHOEVER THEY MEAN. An alias moved here keeps its
+        # scope and its misspelling mark.
+        renamed = 0
+        by_slot = slots
+        for key, value in form.multi_items():
+            if not key.startswith("alias_assign_") or str(value) not in by_slot:
+                continue
+            alias_id = int(key.removeprefix("alias_assign_"))
+            cur = con.execute(
+                "UPDATE OR IGNORE aliases SET entity_id=? WHERE id=? AND entity_id=?",
+                (by_slot[str(value)], alias_id, entity_id))
+            renamed += cur.rowcount
 
         moved = 0
-        by_index = {str(i): eid for i, (eid, _n) in enumerate(created)}
+        by_index = slots
         touched = {entity_id}
         for key, value in form.multi_items():
             if not key.startswith("fact_assign_"):
@@ -1119,6 +1285,7 @@ async def split_apply(request: Request, world_id: int, entity_id: int):
     from urllib.parse import quote
     names = ", ".join(n for _e, n in created)
     msg = quote(f"Split applied: created {names}; moved {moved} fact(s)"
+                + (f", {renamed} name(s)" if renamed else "")
                 + (f", rewired {rewired} relationship(s)" if rewired else "") + ".")
     dest = (f"/world/{world_id}/entity/{created[0][0]}" if len(created) == 1
             else f"/world/{world_id}/entity/{entity_id}")
@@ -1149,6 +1316,33 @@ def authority_cycle(request: Request, world_id: int, kind: str = Form(...),
     back = request.headers.get("referer", f"/world/{world_id}")
     return RedirectResponse(back if back.startswith("http") or back.startswith("/")
                             else f"/world/{world_id}", status_code=303)
+
+
+@router.post("/world/{world_id}/pin")
+def pin_field(request: Request, world_id: int, table: str = Form(...),
+              item_id: int = Form(...), column: str = Form(...)):
+    """Pin or release one COLUMN of one row (schema `frozen_fields`).
+
+    THE ROW-LEVEL BADGE'S FINER TWIN. `authority` owns a whole row; this pins
+    one field and leaves the rest machine-editable — the schema's own example
+    being an event whose date is fixed while its description is not. It was
+    read by `extract` and settable by nothing until he asked for it to be
+    armed (2026-09-03).
+    """
+    with db_conn() as con:
+        if table not in authority.FREEZABLE or                 column not in authority.FREEZABLE[table]:
+            return JSONResponse({"ok": False}, status_code=400)
+        have = authority.frozen(con, table, item_id)
+        now = authority.freeze(con, table, item_id, column,
+                               on=column not in have)
+    on = column in now
+    if "application/json" in request.headers.get("accept", ""):
+        return JSONResponse({"ok": True, "pinned": on,
+                             "label": authority.FREEZABLE[table][column]})
+    back = request.headers.get("referer", f"/world/{world_id}")
+    return RedirectResponse(
+        back if back.startswith(("http", "/")) else f"/world/{world_id}",
+        status_code=303)
 
 
 # Declared BEFORE the {proposal_id} route: FastAPI matches in registration
@@ -1182,13 +1376,13 @@ async def proposals_bulk(request: Request, world_id: int,
     from urllib.parse import quote
     if not proposal_ids:
         return RedirectResponse(
-            f"/world/{world_id}/queue?msg={quote('Nothing was selected.')}",
+            f"/world/{world_id}/queue/classic?msg={quote('Nothing was selected.')}",
             status_code=303)
     keeps, sendtos = _dedup_fields(await request.form())
     with db_conn() as con:
         msg = authority.resolve_many(con, proposal_ids, ruling=action,
                                      keeps=keeps, sendtos=sendtos)
-    return RedirectResponse(f"/world/{world_id}/queue?msg={quote(msg)}",
+    return RedirectResponse(f"/world/{world_id}/queue/classic?msg={quote(msg)}",
                             status_code=303)
 
 
@@ -1201,11 +1395,34 @@ async def proposal_resolve(request: Request, world_id: int, proposal_id: int,
                                 keep=keeps.get(proposal_id),
                                 send_to=sendtos.get(proposal_id))
     from urllib.parse import quote
-    return RedirectResponse(f"/world/{world_id}/queue?msg={quote(msg)}",
+    return RedirectResponse(f"/world/{world_id}/queue/classic?msg={quote(msg)}",
                             status_code=303)
 
 
 # ---------- Facts ----------
+
+@router.post("/world/{world_id}/fact/{fact_id}/property")
+def fact_property(world_id: int, fact_id: int, property: str = Form(""),
+                  value: str = Form("")):
+    """Set the infobox property a fact states. Blank hands it back to the
+    mechanical reading; `-` says the fact states none."""
+    with db_conn() as con:
+        row = get_or_404(con.execute(
+            "SELECT f.entity_id FROM facts f JOIN entities e ON e.id=f.entity_id "
+            "WHERE f.id=? AND e.world_id=?", (fact_id, world_id)).fetchone(),
+            "fact")
+        prop, val = property.strip()[:40], value.strip()[:80]
+        back = f"/world/{world_id}/entity/{row['entity_id']}"
+        if prop and prop != "-" and not val:
+            return web.flash(back, "A property needs a value.", "error")
+        if not prop or prop == "-":
+            val = ""
+        con.execute("UPDATE facts SET property=?, value=? WHERE id=?",
+                    (prop, val, fact_id))
+        con.commit()
+        _refresh_stub_if_stub(con, row["entity_id"])
+    return web.flash(back, "Saved.", "success")
+
 
 @router.post("/world/{world_id}/fact/{fact_id}/edit")
 def fact_edit(request: Request, world_id: int, fact_id: int, statement: str = Form(...),
@@ -1222,8 +1439,8 @@ def fact_edit(request: Request, world_id: int, fact_id: int, statement: str = Fo
     changed."""
     ok, detail, out = False, "", {}
     with db_conn() as con:
-        row = con.execute("SELECT entity_id, statement, chapter_id FROM facts "
-                          "WHERE id=?", (fact_id,)).fetchone()
+        row = con.execute("SELECT entity_id, statement, chapter_id, origin "
+                          "FROM facts WHERE id=?", (fact_id,)).fetchone()
         ok = bool(row and statement.strip())
         if ok:
             old_owner = row["entity_id"]
@@ -1273,6 +1490,16 @@ def fact_edit(request: Request, world_id: int, fact_id: int, statement: str = Fo
                 else:
                     ok, detail = False, "Unknown target entity."
             if ok:
+                # A CORRECTION IS DATA (2026-09-04): what the model wrote
+                # and what he made of it, kept before the overwrite. The
+                # helper drops the no-change and author-origin cases itself.
+                instrument.correction(con, "fact", fact_id, "statement",
+                                      row["statement"], statement.strip(),
+                                      origin=row["origin"])
+                if new_owner != old_owner:
+                    instrument.correction(con, "fact", fact_id, "entity_id",
+                                          old_owner, new_owner,
+                                          origin=row["origin"])
                 con.execute(f"UPDATE facts SET {', '.join(sets)} WHERE id=?",
                             (*params, fact_id))
                 con.commit()
@@ -1318,9 +1545,12 @@ def fact_add(world_id: int, entity_id: int, statement: str = Form(...),
         if not statement.strip():
             return web.flash(f"/world/{world_id}/entity/{entity_id}",
                              "Type the fact before adding it.", "warning")
+        # A fact HE TYPED is canon the moment he types it - there is nobody
+        # left to review it. Explicit for the same reason as the extractor:
+        # the shared table's default now means "unreviewed".
         con.execute(
             "INSERT INTO facts (entity_id, chapter_id, statement, curated, "
-            "authority, created_at) VALUES (?, ?, ?, 1, ?, ?)",
+            "authority, status, created_at) VALUES (?, ?, ?, 1, ?, 'canon', ?)",
             (entity_id, chapter_id, statement.strip(),
              authority.author_default(con), time.time()))
         con.commit()
@@ -1360,8 +1590,14 @@ def clarifier_save(world_id: int, entity_id: int, clarifier: str = Form(""),
 def fact_move(world_id: int, fact_id: int, target_entity: int = Form(...)):
     msg, sev = "That fact is gone.", "error"
     with db_conn() as con:
-        old = con.execute("SELECT entity_id FROM facts WHERE id=?", (fact_id,)).fetchone()
+        old = con.execute("SELECT entity_id, origin FROM facts WHERE id=?",
+                          (fact_id,)).fetchone()
         if old and _same_world(con, world_id, old["entity_id"], target_entity):
+            # A CORRECTION IS DATA (2026-09-04): the model filed it under one
+            # owner and he moved it. Ids, as the record does everywhere.
+            instrument.correction(con, "fact", fact_id, "entity_id",
+                                  old["entity_id"], target_entity,
+                                  origin=old["origin"])
             con.execute("UPDATE facts SET entity_id=? WHERE id=?", (target_entity, fact_id))
             con.commit()
             _refresh_stub_if_stub(con, old["entity_id"])
@@ -1396,6 +1632,39 @@ def fact_status(world_id: int, fact_id: int, status: str = Form(...)):
             msg, sev = f"“{status}” is not a status a fact can have.", "blocked"
     return web.flash(
         f"/world/{world_id}/entity/{row['entity_id'] if row else 0}", msg, sev)
+
+
+@router.post("/world/{world_id}/fact/{fact_id}/refile")
+def fact_refile(world_id: int, fact_id: int):
+    """This happened once: keep it, filed as an event (2026-09-04).
+
+    `review.refile_fact` is the ONE implementation - the queue verb and an
+    accepted proposal land in the same place - so a hand refile here carries
+    exactly an author's force: the event is canon, the fact goes with its
+    rejection remembered, and the queue's undo can put it back.
+    """
+    from .. import review
+    msg, sev = "That fact is gone.", "error"
+    entity_id = 0
+    with db_conn() as con:
+        row = con.execute("SELECT entity_id, origin FROM facts WHERE id=?",
+                          (fact_id,)).fetchone()
+        if row:
+            entity_id = row["entity_id"]
+            # A CORRECTION IS DATA (2026-09-04): the model filed a moment as
+            # a fact and he moved it to the events shelf by hand.
+            if row["origin"] == "ai":
+                instrument.correction(con, "fact", fact_id, "kind",
+                                      "fact", "event", origin=row["origin"])
+            got = review.refile_fact(con, fact_id, world_id=world_id,
+                                     by="author")
+            if got.get("error"):
+                msg, sev = got["error"], "blocked"
+            else:
+                _refresh_stub_if_stub(con, entity_id)
+                msg = "Refiled as an event. It is on the timeline now."
+                sev = "success"
+    return web.flash(f"/world/{world_id}/entity/{entity_id}", msg, sev)
 
 
 # ---------- Aliases ----------
@@ -1668,3 +1937,308 @@ def entity_merge(world_id: int, entity_id: int, merge_into: int = Form(...),
         f"“{gone_name}” merged into “{kept['name']}”{tail}"
         if kept else f"“{gone_name}” merged.",
         "success")
+
+
+@router.post("/world/{world_id}/entity/{entity_id}/absorb")
+async def entity_absorb(request: Request, world_id: int, entity_id: int):
+    """Merge several entities into this one in one press."""
+    form = await request.form()
+    names = []
+    with db_conn() as con:
+        for raw in form.getlist("merge_from"):
+            try:
+                src = int(raw)
+            except (TypeError, ValueError):
+                continue
+            row = con.execute("SELECT name FROM entities WHERE id=? AND world_id=?",
+                              (src, world_id)).fetchone()
+            if row and mentions.merge_entities(con, world_id, src, entity_id):
+                names.append(row["name"])
+        if names:
+            _refresh_stub_if_stub(con, entity_id)
+    if not names:
+        return web.flash(f"/world/{world_id}/entity/{entity_id}",
+                         "Pick the entities to merge in first.", "warning")
+    return web.flash(f"/world/{world_id}/entity/{entity_id}",
+                     f"Merged in: {', '.join(names)}.", "success")
+
+
+@router.get("/world/{world_id}/duplicates", response_class=HTMLResponse)
+def duplicates(request: Request, world_id: int):
+    """Find duplicates: pairs that may be one thing, found without a model,
+    and the merges that can still be undone."""
+    with db_conn() as con:
+        world = get_or_404(con.execute(
+            "SELECT * FROM worlds WHERE id=?", (world_id,)).fetchone(), "world")
+        pairs = mentions.find_duplicates(con, world_id)
+        recent = mentions.merges(con, world_id)
+        # SHARED NAMES: a name several entities claim equally. Its uses are
+        # credited to nobody until one of them stops claiming it.
+        shared = mentions.unresolved(con, world_id)
+        names = {r["id"]: r["name"] for r in con.execute(
+            "SELECT id, name FROM entities WHERE world_id=?", (world_id,))}
+        for s in shared:
+            s["claimants"] = [{"id": e, "name": names[e]}
+                              for e in s["entities"] if e in names]
+            s["options"] = [{"id": x["id"], "label": web.display_name(x["name"])}
+                            for x in s["claimants"]]
+        ruled = mentions.ruled_names(con, world_id)
+    return render(request, "duplicates.html", world=dict(world), pairs=pairs,
+                  merges=recent, shared=shared, ruled=ruled)
+
+
+@router.post("/world/{world_id}/names/rule")
+def name_rule(world_id: int, surface: str = Form(...),
+              entity_id: str = Form(""), chapter_id: str = Form("")):
+    """Say who a shared name means: everywhere, or in one chapter. A blank
+    entity takes the ruling back."""
+    eid = int(entity_id) if entity_id.strip().isdigit() else None
+    cid = int(chapter_id) if chapter_id.strip().isdigit() else 0
+    with db_conn() as con:
+        if eid is not None and not con.execute(
+                "SELECT 1 FROM entities WHERE id=? AND world_id=?",
+                (eid, world_id)).fetchone():
+            return web.flash(f"/world/{world_id}/duplicates",
+                             "That entity is not in this world.", "blocked")
+        mentions.rule_name(con, world_id, surface, eid, cid)
+        pages.refresh_stubs(con, world_id)
+    return web.flash(f"/world/{world_id}/duplicates",
+                     "Name ruled. Mentions recounted." if eid is not None
+                     else "Ruling removed. Mentions recounted.")
+
+
+@router.post("/world/{world_id}/duplicates/merge")
+async def duplicates_merge(request: Request, world_id: int):
+    """Merge every ticked pair. A pair is `absorbed:survivor`; a survivor that
+    an earlier pair in the same press absorbed is followed to where it went."""
+    form = await request.form()
+    done, went = 0, {}
+    with db_conn() as con:
+        for raw in form.getlist("pair"):
+            try:
+                src, into = (int(x) for x in str(raw).split(":"))
+            except ValueError:
+                continue
+            while into in went:
+                into = went[into]
+            while src in went:
+                src = went[src]
+            if src == into:
+                continue
+            if mentions.merge_entities(con, world_id, src, into):
+                went[src] = into
+                done += 1
+                _refresh_stub_if_stub(con, into)
+    if not done:
+        return web.flash(f"/world/{world_id}/duplicates",
+                         "Tick the pairs to merge first.", "warning")
+    return web.flash(f"/world/{world_id}/duplicates",
+                     f"{done} merged.", "success")
+
+
+@router.post("/world/{world_id}/duplicates/separate")
+def duplicates_separate(world_id: int, a: int = Form(...), b: int = Form(...)):
+    with db_conn() as con:
+        both = con.execute("SELECT COUNT(*) n FROM entities WHERE world_id=? "
+                           "AND id IN (?, ?)", (world_id, a, b)).fetchone()["n"]
+        if both == 2:
+            mentions.keep_separate(con, world_id, a, b)
+    return web.flash(f"/world/{world_id}/duplicates", "Kept separate.", "success")
+
+
+@router.post("/world/{world_id}/merges/{merge_id}/undo")
+def merge_undo(world_id: int, merge_id: int):
+    with db_conn() as con:
+        ok, said = mentions.unmerge(con, world_id, merge_id)
+        if ok:
+            row = con.execute("SELECT source_id, target_id FROM entity_merges "
+                              "WHERE id=?", (merge_id,)).fetchone()
+            for eid in (row["source_id"], row["target_id"]):
+                _refresh_stub_if_stub(con, eid)
+    return web.flash(f"/world/{world_id}/duplicates", said,
+                     "success" if ok else "warning")
+
+
+# ==========================================================================
+# THE ENTITY CONTROLS (plan 4.5, P2a, 2026-09-02). His ruling: everything
+# about an entity is editable without a model call. Pure Python, every one.
+# ==========================================================================
+
+@router.post("/world/{world_id}/entity/{entity_id}/rename")
+def entity_rename(world_id: int, entity_id: int, name: str = Form(...),
+                  keep_alias: bool = Form(False)):
+    name = " ".join(name.split()).strip()
+    back = f"/world/{world_id}/entity/{entity_id}"
+    with db_conn() as con:
+        row = con.execute("SELECT name, origin FROM entities WHERE id=? AND "
+                          "world_id=?", (entity_id, world_id)).fetchone()
+        if not row:
+            return web.flash(f"/world/{world_id}/wiki", "That entity is gone.",
+                             "error")
+        if not name or name == row["name"]:
+            return web.flash(back, "The name is unchanged.", "info")
+        clash = con.execute(
+            "SELECT id, name FROM entities WHERE world_id=? AND name=? "
+            "COLLATE NOCASE AND id != ? AND status != 'obsolete'",
+            (world_id, name, entity_id)).fetchone()
+        if clash:
+            return web.flash(
+                back, f"“{name}” is already the name of another entity. "
+                      "Merge into it instead.", "blocked")
+        # A CORRECTION IS DATA (2026-09-04): the model named it one thing and
+        # he named it another - kept in the instrument before the overwrite.
+        instrument.correction(con, "entity", entity_id, "name",
+                              row["name"], name, origin=row["origin"])
+        con.execute("UPDATE entities SET name=? WHERE id=?", (name, entity_id))
+        # The new name may have been one of this entity's own aliases; it is
+        # the name now, not an alias of itself.
+        con.execute("DELETE FROM aliases WHERE entity_id=? AND alias=? "
+                    "COLLATE NOCASE", (entity_id, name))
+        if keep_alias:
+            con.execute(
+                "INSERT OR IGNORE INTO aliases (entity_id, alias, approved, "
+                "status, origin) VALUES (?, ?, 1, 'canon', 'author')",
+                (entity_id, row["name"]))
+        con.commit()
+        mentions.reindex_world(con, world_id)
+        _refresh_stub_if_stub(con, entity_id)
+    tail = (f", and “{row['name']}” stays as an alias." if keep_alias
+            else ".")
+    return web.flash(back, f"Renamed to “{name}”{tail}", "success")
+
+
+@router.post("/world/{world_id}/entity/{entity_id}/retype")
+def entity_retype(world_id: int, entity_id: int, etype: str = Form(...)):
+    back = f"/world/{world_id}/entity/{entity_id}"
+    with db_conn() as con:
+        allowed = extract.allowed_types(con, world_id)
+        if etype not in allowed:
+            return web.flash(back, f"“{etype}” is not a category this world "
+                                   "knows.", "blocked")
+        # A CORRECTION IS DATA (2026-09-04): "model said concept, he said
+        # character" is a labelled example, kept before the overwrite.
+        row = con.execute("SELECT type, origin FROM entities WHERE id=? AND "
+                          "world_id=?", (entity_id, world_id)).fetchone()
+        if row:
+            instrument.correction(con, "entity", entity_id, "type",
+                                  row["type"], etype, origin=row["origin"])
+        con.execute("UPDATE entities SET type=? WHERE id=? AND world_id=?",
+                    (etype, entity_id, world_id))
+        con.commit()
+        _refresh_stub_if_stub(con, entity_id)
+        label = web.type_labels(world_id).get(etype, etype)
+    return web.flash(back, f"Now filed under {label}.", "success")
+
+
+@router.post("/world/{world_id}/entity/{entity_id}/delete")
+def entity_delete(world_id: int, entity_id: int, banish: bool = Form(False)):
+    """Gone: the entity and everything filed under it. With `banish`, the
+    name is tombstoned so no scan and no picker recreates it (plan 4.5).
+    Foreign keys cascade the owned rows; the polymorphic ones (citations,
+    proposals) and the pointers (speakers, census owners) are handled here."""
+    with db_conn() as con:
+        row = con.execute("SELECT name FROM entities WHERE id=? AND world_id=?",
+                          (entity_id, world_id)).fetchone()
+        if not row:
+            return web.flash(f"/world/{world_id}/wiki", "That entity is "
+                             "already gone.", "info")
+        fact_ids = [r["id"] for r in con.execute(
+            "SELECT id FROM facts WHERE entity_id=?", (entity_id,))]
+        rel_ids = [r["id"] for r in con.execute(
+            "SELECT id FROM relationships WHERE entity_a=? OR entity_b=?",
+            (entity_id, entity_id))]
+        for kind, ids in (("fact", fact_ids), ("relationship", rel_ids)):
+            if ids:
+                marks = ",".join("?" * len(ids))
+                con.execute(f"DELETE FROM citations WHERE target_kind=? AND "
+                            f"target_id IN ({marks})", (kind, *ids))
+        con.execute("DELETE FROM relationships WHERE entity_a=? OR entity_b=?",
+                    (entity_id, entity_id))
+        con.execute("DELETE FROM proposals WHERE world_id=? AND "
+                    "target_kind='entity' AND target_id=?",
+                    (world_id, entity_id))
+        con.execute("DELETE FROM alias_uses WHERE speaker_id=? OR alias_id IN "
+                    "(SELECT id FROM aliases WHERE entity_id=?)",
+                    (entity_id, entity_id))
+        for table in ("facts", "events"):
+            con.execute(f"UPDATE {table} SET speaker_id=NULL WHERE speaker_id=?",
+                        (entity_id,))
+        con.execute("UPDATE cast_candidates SET ruled_owner=NULL WHERE "
+                    "ruled_owner=?", (entity_id,))
+        con.execute("DELETE FROM group_members WHERE entity_id=?", (entity_id,))
+        con.execute("DELETE FROM aliases WHERE entity_id=?", (entity_id,))
+        con.execute("DELETE FROM mentions WHERE entity_id=?", (entity_id,))
+        con.execute("DELETE FROM facts WHERE entity_id=?", (entity_id,))
+        con.execute("DELETE FROM entities WHERE id=?", (entity_id,))
+        if banish:
+            con.execute(
+                "INSERT OR IGNORE INTO tombstones (world_id, kind, entity_id, "
+                "value, created_at) VALUES (?, 'entity', ?, ?, ?)",
+                (world_id, entity_id, row["name"], time.time()))
+        con.commit()
+        mentions.reindex_world(con, world_id)
+    from .. import infobox as _infobox, sectionwriter as _sw
+    _infobox.remove_portraits(entity_id)
+    # An id can be reused; the article's own sections must not be inherited.
+    with db_conn() as con:
+        _sw.set_article_template(con, world_id, entity_id, None)
+    return web.flash(
+        f"/world/{world_id}/wiki",
+        f"“{row['name']}” deleted"
+        + (", and no scan will recreate it." if banish else "."), "success")
+
+
+@router.post("/world/{world_id}/entity/{entity_id}/facts/move")
+def facts_move(world_id: int, entity_id: int, target_entity: int = Form(...),
+               fact_ids: list[int] = Form([])):
+    back = f"/world/{world_id}/entity/{entity_id}#tool-facts"
+    if not fact_ids:
+        return web.flash(back, "Tick the facts to move first.", "info")
+    with db_conn() as con:
+        if not _same_world(con, world_id, entity_id, target_entity):
+            return web.flash(back, "That entity is not in this world, so "
+                                   "nothing was moved.", "blocked")
+        marks = ",".join("?" * len(fact_ids))
+        cur = con.execute(
+            f"UPDATE facts SET entity_id=? WHERE entity_id=? AND id IN ({marks})",
+            (target_entity, entity_id, *fact_ids))
+        con.commit()
+        _refresh_stub_if_stub(con, entity_id)
+        _refresh_stub_if_stub(con, target_entity)
+        to = con.execute("SELECT name FROM entities WHERE id=?",
+                         (target_entity,)).fetchone()
+    n = cur.rowcount or 0
+    return web.flash(back, f"{n} fact{'s' if n != 1 else ''} moved to "
+                           f"“{to['name'] if to else target_entity}”.",
+                     "success" if n else "info")
+
+
+@router.post("/world/{world_id}/entity/{entity_id}/alias/{alias_id}/speakers")
+def alias_speakers(world_id: int, entity_id: int, alias_id: int,
+                   speaker_ids: list[int] = Form([])):
+    """Who calls this entity by this alias, set by hand. Hand-set rows carry
+    no sentence; the scan's own attributions (plan 4.3) sit beside them."""
+    back = f"/world/{world_id}/entity/{entity_id}#tool-aliases"
+    with db_conn() as con:
+        a = con.execute("SELECT alias FROM aliases WHERE id=? AND entity_id=?",
+                        (alias_id, entity_id)).fetchone()
+        if not a:
+            return web.flash(back, "That alias is gone.", "info")
+        con.execute("DELETE FROM alias_uses WHERE alias_id=? AND "
+                    "sentence_id IS NULL", (alias_id,))
+        names = []
+        for sid in dict.fromkeys(speaker_ids):
+            who = con.execute(
+                "SELECT name FROM entities WHERE id=? AND world_id=?",
+                (sid, world_id)).fetchone()
+            if not who:
+                continue
+            con.execute("INSERT INTO alias_uses (alias_id, speaker_id, "
+                        "sentence_id) VALUES (?, ?, NULL)", (alias_id, sid))
+            names.append(who["name"])
+        con.commit()
+    if not names:
+        return web.flash(back, f"“{a['alias']}” now has nobody attributed.",
+                         "info")
+    return web.flash(back, f"“{a['alias']}” is said by {', '.join(names)}.",
+                     "success")

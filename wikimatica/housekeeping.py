@@ -32,9 +32,22 @@ from . import db, snapshots
 
 # EVERY table this module may delete from. Adding one here is a deliberate
 # act; anything absent cannot be pruned by any code path below.
+#
+# `call_resolutions` AND `instrument_events` JOINED 2026-09-05. Both are
+# per-CALL machinery the rebuild added after this policy was written, both
+# key on `run_id`, and neither was in the set - so pruning a run left its
+# resolutions and its instrument rows behind for ever, which is precisely the
+# "orphan rows left by past deletions" this module's own docstring promises
+# to sweep. Measured on his record before the change: 1,600 resolutions and
+# 1,187 instrument events against ONE surviving run.
+#
+# They are machinery by the same test as everything else here - regenerable
+# or history whose value decays. A resolution is the trail of a call that has
+# already happened, and the instrument is a measurement, not a claim.
 PRUNABLE = frozenset({
     "token_log", "runs", "run_events", "scene_digests", "fact_digests",
     "mentions", "proposals", "dedup_ok", "spinoff_proposals", "tombstones",
+    "call_resolutions", "instrument_events",
 })
 
 # The record. Named explicitly so the guarantee is testable rather than
@@ -56,6 +69,10 @@ POLICY = {
     # Per-call logs on disk. The biggest count and the least durable value:
     # they exist to debug a run that just happened.
     "prune_call_logs_days": 30,
+    # ...but a SUCCESS is what that means. Failed calls are exempt from both
+    # this and the count below, because they are the reason the directory is
+    # read at all and they are a small share of its size.
+    "prune_call_logs_keep": 2000,
     "prune_backups_keep": 10,
 }
 
@@ -77,6 +94,15 @@ def policy(con) -> dict:
         except (TypeError, ValueError):
             out[k] = default
     return out
+
+
+def _exists(con, table: str) -> bool:
+    """Is this table in THIS database? Neither schema is a superset of the
+    other (finding 21b), so a table the rebuild added is absent from a
+    `db.init()`-only connection and a bare DELETE would raise there."""
+    return bool(con.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
+        (table,)).fetchone())
 
 
 def _n(con, sql, args=()) -> int:
@@ -115,6 +141,21 @@ def survey(con, pol: dict | None = None) -> dict:
          "n": _n(con, "SELECT COUNT(*) FROM token_log WHERE created_at < ?", (tok_cut,)),
          "why": f"older than {p['prune_tokens_days']} days. The budget window "
                 f"is measured in hours, so these are history, not accounting"},
+        # THE PER-CALL TRAIL of the runs above. Counted separately because it
+        # is by far the biggest of them — one resolution and several
+        # instrument rows per LLM call, against one row per run — and his
+        # rule is that no number is hidden behind another.
+        {"key": "call_trail", "label": "call resolutions and measurements",
+         "n": _n(con, f"SELECT COUNT(*) FROM call_resolutions WHERE run_id IN "
+                      f"(SELECT id FROM runs WHERE status != 'running' "
+                      f"AND created_at < ? AND id NOT IN ({q}))",
+                 (run_cut, *keep_ids))
+              + _n(con, f"SELECT COUNT(*) FROM instrument_events WHERE run_id "
+                        f"IN (SELECT id FROM runs WHERE status != 'running' "
+                        f"AND created_at < ? AND id NOT IN ({q}))",
+                   (run_cut, *keep_ids)),
+         "why": "the resolved dials and the measurements for calls made by "
+                "the runs above. They go when the run does"},
         {"key": "digests", "label": "cached scene and fact digests",
          "n": _n(con, "SELECT COUNT(*) FROM scene_digests WHERE entity_id NOT IN "
                       "(SELECT id FROM entities)")
@@ -156,10 +197,16 @@ def survey(con, pol: dict | None = None) -> dict:
 
 def call_log_survey(p: dict) -> dict:
     from .ai import LOG_DIR
+    from .providers.base import is_error_log
 
+    # rglob since a run's calls live in `call_logs/run-<id>/`, and FAILED
+    # calls are exempt: the count-based prune in `providers.base` keeps every
+    # one of them, and an age rule that deleted them anyway would undo that
+    # thirty days later. A failure is the thing a log is opened for.
     cut = time.time() - p["prune_call_logs_days"] * 86400
-    old = [f for f in LOG_DIR.glob("*.json")
-           if f.stat().st_mtime < cut] if LOG_DIR.is_dir() else []
+    old = [f for f in LOG_DIR.rglob("*.json")
+           if f.stat().st_mtime < cut and not is_error_log(f.name)] \
+        if LOG_DIR.is_dir() else []
     return {"n": len(old), "mb": round(sum(f.stat().st_size for f in old) / 1e6, 1),
             "files": old}
 
@@ -186,7 +233,22 @@ def prune(con) -> dict:
         # run_events and token_log reference runs, so they go first or the
         # foreign key aborts the delete — the same ordering the world delete
         # already learned.
-        for table in ("run_events", "token_log"):
+        #
+        # AND SO DO `call_resolutions` AND `instrument_events`, added
+        # 2026-09-05. `call_resolutions.run_id` is a plain `REFERENCES
+        # runs(id)` with NO ACTION, so once a doomed run had a single
+        # resolution this whole prune would have raised FOREIGN KEY — finding
+        # 20 exactly, latent only because the table is younger than the
+        # policy and his record still holds one run. `instrument_events`
+        # cascades and would have gone anyway; it is listed so the count
+        # reported to him is the truth rather than a silent side effect.
+        #
+        # `_exists` because neither schema is a superset (finding 21b): a
+        # test running `db.init()` alone has `token_log` and neither of these.
+        for table in ("run_events", "token_log",
+                      "call_resolutions", "instrument_events"):
+            if not _exists(con, table):
+                continue
             removed[table] = con.execute(
                 f"DELETE FROM {_guard(table)} WHERE run_id IN ({rq})",
                 doomed).rowcount

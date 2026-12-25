@@ -1,5 +1,7 @@
 {% extends "base.html" %}
-{% block title %}Ch {{ ch.ordinal }} · {{ world.name }}{% endblock %}
+{% from "_picker.html" import picker %}
+{% from "_confidence.html" import band_dot %}
+{% block title %}Ch {{ chapter_no(ch) }} · {{ world.name }}{% endblock %}
 {% block main_class %}main-wide{% endblock %}
 {% set type_labels = type_labels_srv %}
 {% block content %}
@@ -8,16 +10,23 @@
     <a href="/world/{{ world.id }}/wiki">{{ world.name }} wiki</a> ›
     <a href="/world/{{ world.id }}/chapters">Chapters</a> ›
     <a href="/world/{{ world.id }}/book/{{ ch.work_id }}">{{ ch.work_title }}</a> ›
-    Ch {{ ch.ordinal }}</p>
+    Ch {{ chapter_no(ch) }}</p>
   <div class="ch-nav">
     {% if prev_id %}
     <a class="ch-btn" href="/world/{{ world.id }}/chapter/{{ prev_id }}"
        title="Chapter {{ ch.ordinal - 1 }}">← Previous</a>
     {% else %}<span class="ch-btn off">← Previous</span>{% endif %}
     <div class="ch-titles">
-      <h1 class="ch-title">Ch {{ ch.ordinal }}{% if ch.title %} · {{ ch.title }}{% endif %}</h1>
+      <h1 class="ch-title">Ch {{ chapter_no(ch) }}{% if ch.title %} · {{ ch.title }}{% endif %}</h1>
       <p class="ch-sub">{{ ch.work_title }} · {{ "{:,}".format(words) }} words
         · {{ n_scenes }} scene{{ 's' if n_scenes != 1 }}</p>
+      <form method="post" action="/world/{{ world.id }}/chapter/{{ ch.id }}/role"
+            class="inline" data-loading="Recounting mentions"
+            title="Manuscript is read and is part of the story's order. Reference material is read and is not. Excluded is not read.">
+        {{ picker('role', 'enum', world_id=world.id, value=ch.role,
+                  label=chapter_role_label.get(ch.role, 'Manuscript'),
+                  options=chapter_roles, submit=true) }}
+      </form>
     </div>
     {% if next_id %}
     <a class="ch-btn" href="/world/{{ world.id }}/chapter/{{ next_id }}"
@@ -218,7 +227,7 @@
   <div class="row">
     {% for e in cast %}
     <span class="pill">
-      <a href="/world/{{ world.id }}/entity/{{ e.id }}">{{ e.name }}</a>
+      <a href="/world/{{ world.id }}/entity/{{ e.id }}">{{ e.name | named }}</a>
       <span class="muted">×{{ e.count }}</span></span>
     {% else %}<span class="muted">No indexed entities in this chapter.</span>{% endfor %}
   </div>
@@ -230,8 +239,8 @@
   <div class="row">
     {% for e in debuts %}
     <span class="pill ok">
-      <a href="/world/{{ world.id }}/entity/{{ e.id }}">{{ e.name }}</a>
-      <span class="muted">{{ e.type }}</span></span>
+      <a href="/world/{{ world.id }}/entity/{{ e.id }}">{{ e.name | named }}</a>
+      <span class="muted">{{ kind_word(e.type) }}</span></span>
     {% endfor %}
   </div>
 </section>
@@ -290,8 +299,8 @@
   <h2>Connections formed here <span class="n">{{ rels_formed | length }}</span></h2>
   <ul>
     {% for r in rels_formed %}
-    <li><a href="/world/{{ world.id }}/entity/{{ r.a_id }}">{{ r.a_name }}</a> ↔
-        <a href="/world/{{ world.id }}/entity/{{ r.b_id }}">{{ r.b_name }}</a>
+    <li><a href="/world/{{ world.id }}/entity/{{ r.a_id }}">{{ r.a_name | named }}</a> ↔
+        <a href="/world/{{ world.id }}/entity/{{ r.b_id }}">{{ r.b_name | named }}</a>
         {%- if r.type %} <span class="muted">— {{ r.type }}</span>{% endif %}
         {%- if r.overview %}<div class="muted" style="font-size:0.82rem">{{ r.overview }}</div>{% endif %}</li>
     {% endfor %}
@@ -304,10 +313,50 @@
   <h2>Facts established here <span class="n">{{ facts | length }}</span></h2>
   <ul>
     {% for f in facts %}
-    <li><a href="/world/{{ world.id }}/entity/{{ f.eid }}"><strong>{{ f.entity }}</strong></a>:
+    <li>{{ band_dot(f.status, f.band, f.band_key, f.confidence) }}<a
+        href="/world/{{ world.id }}/entity/{{ f.eid }}"><strong>{{ f.entity }}</strong></a>:
         {{ f.html | safe }}</li>
     {% endfor %}
   </ul>
+</section>
+{% endif %}
+
+{# EVERY SENTENCE THAT DID WORK, and what came out of it - his ask,
+   2026-08-30. An article's appendix links a fact to `#s<idx>` here, so this
+   is where "where did that come from" gets answered: the sentence in its own
+   place, with everything else it produced beside it. #}
+{% if sourced %}
+<section class="mg" id="chapter-sources">
+  <h2>Sentences the record rests on <span class="n">{{ sourced | length }}</span></h2>
+  <p class="muted" style="margin:-0.4rem 0 0.7rem; font-size:0.82rem">
+    Every sentence something cites, in the order they appear, with what each
+    one produced.</p>
+  <style>
+    .src-row { border-top:1px solid var(--line); padding:0.6rem 0; }
+    .src-row:target { background:var(--code-bg); border-radius:6px;
+                      padding-left:0.5rem; padding-right:0.5rem; }
+    .src-n { color:var(--ink-soft); font-size:0.76rem; font-variant-numeric:tabular-nums; }
+    .src-text { margin:0.15rem 0 0.4rem; }
+    .src-backs { margin:0; padding-left:1rem; }
+    .src-backs li { margin:0.15rem 0; }
+    .src-kind { font-size:0.7rem; text-transform:uppercase; letter-spacing:0.05em;
+                color:var(--ink-soft); }
+  </style>
+  {% for s in sourced %}
+  <div class="src-row" id="s{{ s.idx }}">
+    <div class="src-n">sentence {{ s.idx }}</div>
+    <p class="src-text">{{ s.text }}</p>
+    <ul class="src-backs">
+      {% for b in s.backs %}
+      <li>
+        <span class="src-kind">{{ b.kind }}</span>
+        {{ band_dot(b.status, b.band, b.band_key, b.confidence) }}
+        {{ b.claim }}
+      </li>
+      {% endfor %}
+    </ul>
+  </div>
+  {% endfor %}
 </section>
 {% endif %}
 

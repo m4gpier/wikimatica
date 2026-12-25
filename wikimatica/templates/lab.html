@@ -1,0 +1,157 @@
+{% extends "base.html" %}
+{% from "_confidence.html" import band_score %}
+{% block title %}Model Lab · {{ world.name }}{% endblock %}
+
+{# MODEL LAB. One box per model the ledger holds for this world, built by
+   lab.models from recorded work only. With an answer key (labkey) each box
+   also says what the model found and missed. A sample run reads the opening
+   chapters in a sandbox world; nothing else here calls a model. #}
+{% macro scorecard(sc) %}
+    {% for skey, slabel in sections %}{% set s = sc[skey] %}
+    <div class="lab-row" title="Coverage: how much of the answer key was found. Accuracy: how much of what was made in the key's chapters is in the key.">
+      <span>{{ slabel }} {{ s.found }}/{{ s.total }}</span>
+      <b>{{ s.coverage ~ '%' if s.coverage is not none else 'None in key' }} found{% if s.accuracy is not none %} · {{ s.accuracy }}% in key{% endif %}</b></div>
+    {% if s.missed_n or s.extra_n %}
+    <details class="lab-more"><summary>{{ s.missed_n }} missed · {{ s.extra_n }} not in key</summary>
+      {% if s.missed %}<div class="lab-sub">Missed</div><ul>{% for x in s.missed %}<li>{{ x }}</li>{% endfor %}</ul>{% endif %}
+      {% if s.extra %}<div class="lab-sub">Not in key</div><ul>{% for x in s.extra %}<li>{{ x }}</li>{% endfor %}</ul>{% endif %}
+    </details>
+    {% endif %}
+    {% endfor %}
+    <div class="lab-row" title="Found entities filed under the kind the key gives them."><span>Kind right</span><b>{{ sc.entities.type_right }}/{{ sc.entities.typed }}</b></div>
+{% endmacro %}
+
+{% block content %}
+<style>
+  .lab { columns:24rem auto; column-gap:0.8rem; }
+  .lab-box { break-inside:avoid; border:1px solid var(--line); border-radius:10px;
+             background:var(--surface); padding:0.7rem 0.85rem; margin:0 0 0.8rem; }
+  .lab-box h2 { margin:0 0 0.5rem; font-size:1rem; overflow-wrap:anywhere; }
+  .lab-row { display:flex; justify-content:space-between; gap:0.8rem;
+             padding:0.16rem 0; font-size:0.9rem; }
+  .lab-row b { font-weight:600; text-align:right; }
+  .lab-more { font-size:0.85rem; margin:0 0 0.3rem; }
+  .lab-more summary { cursor:pointer; color:var(--ink-soft); }
+  .lab-more ul { margin:0.2rem 0 0.4rem 1.1rem; padding:0; }
+  .lab-form { display:flex; flex-wrap:wrap; gap:0.5rem; align-items:center; margin:0.4rem 0; }
+  .lab-sub { margin:0.55rem 0 0.2rem; font-size:0.72rem; letter-spacing:0.08em;
+             text-transform:uppercase; color:var(--ink-soft); }
+</style>
+<div class="page-head">
+  <h1>Model Lab</h1>
+  <span class="muted">{{ models | length }} model{{ '' if models | length == 1 else 's' }}</span>
+</div>
+<p class="muted" style="margin-top:0">Recorded work on this world{% if key %}, scored
+  against the answer key{% else %}. Shows what each model produced, not what it
+  missed, until there is an answer key{% endif %}.</p>
+
+<div class="lab">
+  <div class="lab-box" id="lab-key">
+    <h2>Answer key</h2>
+    {% if key %}
+    <div class="lab-row"><span>Chapters</span><b>{{ 'First ' ~ key.chapters if key.chapters else 'All' }}</b></div>
+    <div class="lab-row"><span>Entities</span><b>{{ key.entities | length }}</b></div>
+    <div class="lab-row"><span>Facts</span><b>{{ key.facts | length }}</b></div>
+    <div class="lab-row"><span>Relationships</span><b>{{ key.relationships | length }}</b></div>
+    {% else %}
+    <p class="muted" style="margin:0 0 0.4rem">None. Built from the rows you approved.</p>
+    {% endif %}
+    <form method="post" action="/world/{{ world.id }}/lab/key/draft" class="lab-form">
+      <label title="How many chapters from the start the key covers. 0 is the whole book.">First
+        <input type="number" name="chapters" min="0" max="{{ book_chapters }}"
+               value="{{ key.chapters if key else 0 }}" style="width:4.2rem"> chapters</label>
+      <button class="quiet">{{ 'Rebuild' if key else 'Build' }}</button>
+    </form>
+    <form method="post" action="/world/{{ world.id }}/lab/key/import"
+          enctype="multipart/form-data" class="lab-form">
+      <input type="file" name="keyfile" accept=".json,application/json" required>
+      <button class="quiet">Import</button>
+    </form>
+    {% if key %}
+    <div class="lab-form">
+      <a href="/world/{{ world.id }}/lab/key.json">Export</a>
+      <form method="post" action="/world/{{ world.id }}/lab/key/delete" class="inline">
+        <button class="quiet">Remove</button></form>
+    </div>
+    {% endif %}
+  </div>
+
+  <div class="lab-box" id="lab-challenge">
+    <h2>Challenge suite</h2>
+    {% if challenge %}
+    <div class="lab-row"><span>{{ challenge_name }}</span><b><a href="/world/{{ challenge.id }}/lab">Open</a></b></div>
+    {% else %}
+    <form method="post" action="/lab/challenge" class="lab-form" data-loading="Installing">
+      <span>{{ challenge_name }}</span><button class="quiet">Install</button>
+    </form>
+    {% endif %}
+    <p class="muted" style="font-size:0.85rem; margin:0.2rem 0 0">Six chapters written to be
+      misread: shared names, a lying narrator, a story told out of order. It comes with
+      an answer key, as a world of its own.</p>
+  </div>
+
+  <div class="lab-box" id="lab-sample">
+    <h2>Sample run</h2>
+    <form method="post" action="/world/{{ world.id }}/lab/sample" class="lab-form"
+          data-loading="Starting the sample run">
+      <label title="Read this many chapters from the start, in a sandbox world. 0 is the whole book.">First
+        <input type="number" name="chapters" min="0" max="{{ book_chapters }}"
+               value="{{ key.chapters if key and key.chapters else 3 }}" style="width:4.2rem"> chapters</label>
+      {{ model_select('model', '') }}
+      <button>Run</button>
+    </form>
+    <p class="muted" style="font-size:0.85rem; margin:0.2rem 0 0.4rem">Reads a copy of
+      the chapters into a world of its own. This world's record is not touched.</p>
+    {% for s in samples %}
+    <div class="lab-sub">{{ nick(s.model) }} · {{ s.chapters }} chapters · {{ s.status }}</div>
+    {% if s.score %}{{ scorecard(s.score) }}
+    <div class="lab-row"><span>Calls</span><b>{{ '{:,}'.format(s.score.efficiency.calls) }} · {{ '{:,}'.format(s.score.efficiency.tout) }} tokens out</b></div>
+    {% endif %}
+    <div class="lab-form">
+      <a href="/world/{{ s.sandbox }}/wiki">Wiki</a>
+      {% if s.run_id %}<a href="/world/{{ s.sandbox }}/runs/{{ s.run_id }}">Run</a>{% endif %}
+      <form method="post" action="/world/{{ world.id }}/lab/sample/{{ s.sandbox }}/delete" class="inline"
+            onsubmit="return confirm('Remove this sample run and its sandbox world?')">
+        <button class="quiet">Remove</button></form>
+    </div>
+    {% endfor %}
+  </div>
+</div>
+
+{% if not models %}
+<p class="muted">No model has worked on this world yet.</p>
+{% else %}
+<div class="lab">
+  {% for m in models %}
+  <div class="lab-box">
+    <h2 title="{{ m.model }}">{{ nick(m.model) }}</h2>
+    <div class="lab-row"><span>Runs</span><b>{{ m.runs }}</b></div>
+    <div class="lab-row"><span>Calls</span><b>{{ '{:,}'.format(m.calls) }}</b></div>
+    <div class="lab-row" title="Calls asked again because the first reply was refused or malformed."><span>Re-asks</span><b>{{ m.reasks }} · {{ m.reask_pct }}%</b></div>
+    <div class="lab-row"><span>Tokens</span><b>{{ '{:,}'.format(m.tin or 0) }} in · {{ '{:,}'.format(m.tout or 0) }} out</b></div>
+
+    <div class="lab-sub">Speed</div>
+    <div class="lab-row"><span>Time</span><b>{{ m.time }}</b></div>
+    <div class="lab-row"><span>Output</span><b>{{ m.speed ~ ' tokens/s' if m.speed else 'Not timed' }}</b></div>
+    <div class="lab-row"><span>Chapters read</span><b>{{ m.chapters }} of {{ m.book_chapters }}</b></div>
+    {% if m.per_chapter %}
+    <div class="lab-row"><span>Per chapter</span><b>{{ m.per_chapter }}</b></div>
+    <div class="lab-row" title="Per-chapter reading time times every chapter in this world."><span>Whole book</span><b>{{ m.whole_book }}</b></div>
+    {% endif %}
+
+    <div class="lab-sub">Made — {{ '{:,}'.format(m.made) }}</div>
+    {% for k in m.kinds %}
+    <div class="lab-row" title="Kept is approved. Waiting is unruled. Removed is retired or flagged. The last figure is mean confidence.">
+      <span>{{ k.label }} {{ '{:,}'.format(k.total) }}</span>
+      <b>{{ k.canon }} kept · {{ k.provisional }} waiting · {{ k.obsolete }} removed{% if k.confidence is not none %} · {{ band_score(k.confidence) }}{% endif %}</b></div>
+    {% endfor %}
+    <div class="lab-row" title="Rows this model made that were later retyped, renamed or edited by hand."><span>Corrected by hand</span><b>{{ m.corrected }}</b></div>
+    {% if m.score %}
+    <div class="lab-sub">Against the key</div>
+    {{ scorecard(m.score) }}
+    {% endif %}
+  </div>
+  {% endfor %}
+</div>
+{% endif %}
+{% endblock %}

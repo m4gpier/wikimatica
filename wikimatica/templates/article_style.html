@@ -1,0 +1,54 @@
+{% extends "base.html" %}
+{% block title %}Article style · {{ world.name }}{% endblock %}
+{% block content %}
+<style>
+  .as-cols{columns:340px auto; column-gap:12px}
+  .as-box{break-inside:avoid; background:var(--surface); border:1px solid var(--line);
+          border-radius:8px; padding:12px 14px; margin:0 0 12px}
+  .as-box h2{margin:0 0 8px; font-size:1.02rem}
+  .as-box h2 span{color:var(--muted); font-weight:400; font-size:.82rem}
+  .as-row{display:grid; grid-template-columns:3.2rem 1fr; gap:6px; align-items:center; margin:4px 0}
+  .as-row input[type=number]{width:3.2rem}
+  .as-row input[type=text]{width:100%}
+  .as-opt{display:block; margin:6px 0}
+  .as-opt small{display:block; color:var(--muted); margin-left:1.5rem}
+</style>
+<div class="page-head" style="justify-content:space-between">
+  <h1 style="margin:0">Article style</h1>
+  <button type="submit" form="as-form">Save</button>
+</div>
+<form id="as-form" method="post" action="/world/{{ world.id }}/articles/style">
+<div class="as-box">
+  <h2>Writing</h2>
+  {% for key, label in modes %}
+  <label class="as-opt"><input type="radio" name="mode" value="{{ key }}"
+         {% if style.mode == key %}checked{% endif %}> {{ label }}
+    <small>{% if key == 'whole' %}One call writes the article.{% elif key == 'sections' %}One call per section, each given only that section's facts. Headings, links and the relationship list are assembled without a call.{% else %}One call writes every section, each from its own facts. Assembled the same way.{% endif %}</small>
+  </label>
+  {% endfor %}
+  <label class="as-opt"><input type="checkbox" name="trivia" value="1"
+         {% if style.trivia %}checked{% endif %}> Trivia
+    <small>Not with Whole article. One more call per article. A line naming no recorded fact is dropped.</small>
+  </label>
+</div>
+<h2>Sections <span class="muted" style="font-weight:400;font-size:.85rem">{{ kinds|length }} kinds</span></h2>
+<p class="muted">Order and heading per kind. An empty section is left out of an article.</p>
+<div class="as-cols">
+  {% for k in kinds %}
+  <div class="as-box">
+    <h2>{{ k.label }} <span>{{ 'Own' if k.own else 'Default' }}</span></h2>
+    {% for g, h in k.rows %}
+    <div class="as-row" title="{{ g }}">
+      <input type="number" name="o_{{ k.key }}" value="{{ loop.index }}" min="0" max="99" step="any" aria-label="Order">
+      <input type="hidden" name="g_{{ k.key }}" value="{{ g }}">
+      <input type="text" name="h_{{ k.key }}" value="{{ h }}" maxlength="40" aria-label="Heading for {{ g }}">
+    </div>
+    {% endfor %}
+    {% if k.own %}
+    <label class="as-opt"><input type="checkbox" name="reset_{{ k.key }}" value="1"> Default</label>
+    {% endif %}
+  </div>
+  {% endfor %}
+</div>
+</form>
+{% endblock %}

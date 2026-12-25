@@ -34,15 +34,17 @@
       <th style="cursor:pointer" onclick="chSort('facts', this)">Facts <span class="sort-arrow"></span></th></tr>
   {% for c in chapters %}
   <tr data-ord="{{ c.ordinal }}" data-day="{{ c.story_day if c.story_day is not none else 999999 }}"
-      data-words="{{ (c.chars / 6) | int }}" data-cast="{{ c.cast_n }}"
+      data-words="{{ c.words }}" data-cast="{{ c.cast_n }}"
       data-events="{{ c.events_n }}" data-facts="{{ c.facts_n }}"
       data-search="{{ (c.title or '') | lower }}">
-    <td class="mono">{{ c.ordinal }}</td>
+    <td class="mono">{{ chapter_no(c) }}</td>
     <td><a href="/world/{{ world.id }}/chapter/{{ c.id }}">{{ c.title or 'untitled' }}</a>
+      {%- if c.role != 'manuscript' %}
+      <span class="pill" style="font-size:0.7rem">{{ chapter_role_label[c.role] }}</span>{% endif %}
       {%- if not (c.last_extracted_hash and c.last_extracted_hash == c.content_hash) %}
       <span class="pill warn" style="font-size:0.7rem">unscanned</span>{% endif %}</td>
     <td class="mono">{% if c.story_day is not none %}{{ '%g' | format(c.story_day) }}{% else %}<span class="muted">—</span>{% endif %}</td>
-    <td class="mono">{{ "{:,}".format((c.chars / 6) | int) }}</td>
+    <td class="mono">{{ "{:,}".format(c.words) }}</td>
     <td class="mono">{{ c.cast_n }}</td>
     <td class="mono">{{ c.events_n }}</td>
     <td class="mono">{{ c.facts_n }}</td>

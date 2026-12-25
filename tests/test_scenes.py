@@ -5,8 +5,10 @@ from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import wikimatica.db as db
+import _fakecall as fakecall  # noqa: E402
 
 db.DB_PATH = Path(tempfile.mkdtemp()) / "t.db"
 db.init()
@@ -52,7 +54,7 @@ assert pages.rank_facts(con, None, e, facts) == list(facts)
 many = [dict(id=i, chapter_id=1, statement=f"fact {i}", ordinal=i) for i in range(20)]
 from wikimatica.ai import ClaudeError
 
-with patch("wikimatica.ai.call_json", side_effect=ClaudeError("boom")):
+with fakecall.patched(side_effect=ClaudeError("boom")):
     try:
         got = pages.rank_facts(con, None, e, many)
     except Exception:

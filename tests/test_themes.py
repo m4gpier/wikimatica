@@ -114,10 +114,19 @@ con.commit()
 import wikimatica.routers.misc as misc_router
 
 wid = con.execute("SELECT id FROM worlds WHERE name='ThemeWorld'").fetchone()["id"]
+from wikimatica import publish
+publish.save(con, wid, {"enabled": True})
 r = c.post(f"/world/{wid}/export", follow_redirects=False)
 assert r.status_code in (200, 303), r.status_code
 index = (web_tmp / "ThemeWorld" / "index.html").read_text(encoding="utf-8")
 assert '<style id="theme">' in index and "--accent:" in index
+# A NAME WITH A DIGIT IN IT IS NOTHING WITHOUT QUOTES: `Source Sans 3` was
+# written bare and the browser set every page of the site in Times New Roman.
+css = themes.css_block({"vars": {}, "fonts": {
+    "display": "Oswald", "body": "Source Sans 3", "mono": '"IBM Plex Mono", monospace'}})
+assert '--font-body:"Source Sans 3"' in css.replace(": ", ":"), css[:600]
+assert '"IBM Plex Mono", monospace' in css and '""' not in css
+assert themes.css_block({"vars": {}, "fonts": {"body": "system-ui"}}).count('"system-ui"') == 0
 
 con.close()
 print("themes OK: engine, sanitizer, routes, export theming")

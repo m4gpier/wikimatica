@@ -15,6 +15,9 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+# Run on its own, this would reach a real backend: the health checks it renders
+# look for the real command lines.
+import _offline  # noqa: E402,F401
 
 import wikimatica.db as db
 
@@ -36,7 +39,7 @@ QUOTA_429 = (
 
 con = db.connect()
 con.execute("INSERT INTO worlds (id, name, source_folder) "
-            "VALUES (1, 'Monster Girls', 'C:\\\\Users\\\\Nate\\\\novel')")
+            "VALUES (1, 'Monster Girls', 'C:\\\\Users\\\\Author\\\\novel')")
 con.execute("INSERT INTO entities (id, world_id, name, type, status, created_at) "
             "VALUES (397, 1, ?, 'character', 'active', ?)",
             (CHARACTER, time.time()))
@@ -51,12 +54,12 @@ con.execute(
     "target_kind, target_id, log_file, created_at) "
     "VALUES (86, ?, 'failed', 1.2, ?, 'entity', 397, ?, ?)",
     (CHARACTER, QUOTA_429,
-     r"C:\Users\Nate\Desktop\Projects\Wikimatica\call_logs\x.json", time.time()))
+     r"C:\Users\Author\Desktop\Projects\Wikimatica\call_logs\x.json", time.time()))
 # A real API key in the provider config, exactly as a user's would be.
 cfg = json.loads(db.get_setting(con, "provider_gemini_api"))
 cfg["api_key"] = SECRET_KEY
 db.set_setting(con, "provider_gemini_api", json.dumps(cfg))
-db.set_setting(con, "local_server_command", r"C:\Users\Nate\llm\start.bat")
+db.set_setting(con, "local_server_command", r"C:\Users\Author\llm\start.bat")
 con.commit()
 
 data = diagnostics.bundle(con)
@@ -69,7 +72,7 @@ assert CHARACTER not in blob, \
 assert "burning hall" not in blob, "no fact text, ever"
 assert "Desktop\\Projects" not in blob and "call_logs" not in blob, \
     "log_file paths carry the user's directory structure and username"
-assert r"C:\Users\Nate\novel" not in blob, "nor where they keep the novel"
+assert r"C:\Users\Author\novel" not in blob, "nor where they keep the novel"
 assert "start.bat" not in blob, "nor local_server_command"
 print("no keys, no names, no prose, no paths OK")
 
@@ -242,7 +245,7 @@ print("the with-names file warns inside itself OK")
 # "sweep" reads the FINISHED text, so it catches what construction missed.
 # Proved on a string the field-by-field build would never have produced.
 swept = diagnostics.sweep(
-    con, "stray " + CHARACTER + " and " + r"C:\Users\Nate\Desktop\x.json" + " here")
+    con, "stray " + CHARACTER + " and " + r"C:\Users\Author\Desktop\x.json" + " here")
 assert CHARACTER not in swept, "the sweep must catch a name nothing else saw"
 assert r"C:\Users" not in swept and "<path>" in swept, "and every file trace"
 print("the sweep catches names and paths the build never wrote OK")
@@ -277,3 +280,58 @@ for lbl in ("Fully Anonymised", "ID Listed", "Fully Named"):
 print("the page offers all three and warns on the revealing one OK")
 
 print("test_diagnostics OK")
+
+
+# ----------------------------------------------- the probe never blocks a page
+# His ask, 2026-08-30: "the page can probe without stalling the whole thing".
+# What matters is not that the probe is fast - it cannot be, the answer lives
+# on another process - but that NO PAGE WAITS FOR IT.
+from wikimatica import health as _h  # noqa: E402
+
+_h.forget_server_state()
+assert _h.server_up("http://127.0.0.1:9/v1", cached_only=True) is None
+print("cached_only returns None rather than probing when nothing is known OK")
+
+# Point it at a port nothing is listening on, so a real probe would have to
+# wait out the connect timeout - and prove the page-facing call does not.
+import json as _json  # noqa: E402
+import time as _time  # noqa: E402
+
+_c = db.connect()
+db.set_setting(_c, "provider_openai_compat",
+               _json.dumps({"base_url": "http://127.0.0.1:9/v1",
+                            "models": ["m"]}))
+db.set_setting(_c, "ai_provider", "openai_compat")
+_c.commit()
+
+_h.forget_server_state()
+_t0 = _time.perf_counter()
+_state = _h.backend_state(_c, probe=False)
+_took = (_time.perf_counter() - _t0) * 1000
+assert _state["kind"] == "probing", _state
+assert _took < 100, f"a page-facing call waited {_took:.0f}ms"
+print(f"backend_state(probe=False) reports `probing` in {_took:.1f}ms rather "
+      "than waiting on a dead port OK")
+
+# And the probing call must not have poisoned the cache with a guess.
+assert _h.server_up("http://127.0.0.1:9/v1", cached_only=True) is None
+print("and it cached nothing, so the real answer is still to come OK")
+_c.close()
+
+
+# ------------------------------------- every lazy section SHOWS that it is busy
+# His ask, 2026-08-30: "a clear loading bar for the section that is loading so
+# the user has instant feedback that nothing has broken and things are just
+# loading." A section that goes blank while it waits reads as a bug.
+import pathlib as _pl  # noqa: E402
+
+_T = _pl.Path(__file__).resolve().parent.parent / "wikimatica" / "templates"
+assert ".wm-bar" in (_T / "base.html").read_text(encoding="utf-8"), \
+    "the shared bar must live in the shell, not be copied per page"
+for _name, _needle in (("settings.html", "health.pending"),
+                       ("setup.html", "health.pending"),
+                       ("library.html", "backend_probing")):
+    _src = (_T / _name).read_text(encoding="utf-8")
+    assert _needle in _src, f"{_name} lost its pending state"
+    assert "wm-bar" in _src, f"{_name} waits without showing a bar"
+print(f"all three lazy sections render the shared bar while they wait OK")

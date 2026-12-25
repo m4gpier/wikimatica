@@ -11,7 +11,39 @@ Everything the repo cannot do for itself. Work top to bottom.
      (worldbuilding, writing-tools, llm, fastapi, local-first)
 3. **Smoke `install.bat` on a machine or VM without Python** — branch 3
    (the uv path) could not be fully exercised on the dev box (its network
-   blocks uv's CPython download).
+   blocks uv's CPython download). Windows Sandbox is enough: it has no
+   Python, and it is thrown away when closed. Copy the release zip in, unzip
+   it, double-click `install.bat`, and go as far as one scanned chapter of the
+   Alice demo. Then run `install.bat` a second time (it must say "Environment
+   already set up"). Last, close the app, run
+   `.venv\Scripts\python.exe -m pip uninstall -y spacy` in that folder and
+   double-click `start.bat`: it must say "This version needs a few more
+   packages", put spaCy back and start, without rebuilding the environment.
+   That is the state an environment built for 0.3.0 is in. Uninstall it, do
+   not delete the `spacy` folder: its install record stays behind, pip counts
+   it as installed, and setup can then only say to delete `.venv`.
+
+   A clean machine also has no Microsoft Visual C++ runtime, which spaCy's
+   compiled parts load from Windows (`msvcp140.dll`) and nothing installed
+   brings. The first `install.bat` must stop and say so, with Microsoft's
+   link; install it and run `install.bat` again. The dev box has the runtime,
+   so this is the only place that message is ever seen. Before the scan, run
+   `.venv\Scripts\python.exe tests\run_all.py -j 2` there as well: that is
+   what an update does on a user's PC, on the Python 3.12 this branch gives.
+3a. **Run the previous release's updater against the new one** before
+   publishing. An installed copy runs the NEW version's `tests/run_all.py`
+   with the OLD version's updater, Python and packages, inside ten minutes
+   (0.3.0) or thirty (1.0.0 on), and installs only on a pass. Nothing in the
+   suite shows what that will do; only doing it does. 1.0.0 was the first
+   release it was done for, and the first attempt refused the update: the new
+   tests needed packages the old environment lacked, one test only passed in a
+   git checkout, one only with older libraries, and the plain test run was
+   five minutes long. In a scratch folder: `git archive` the previous tag and
+   unzip it, run its `scripts\bootstrap.ps1`, build the new zip from the
+   working tree, sign it with a THROWAWAY key, and call the installed
+   `updater.cli_apply(transport=...)` with a mock transport that serves that
+   zip and a patched `PUBKEY_HEX`. Then `python -m wikimatica.updater
+   --finish` and start it.
 4. **Publishing a version.** `public` is an orphan branch, so a plain merge
    refuses with "unrelated histories" — take main's tree instead. Run the
    whole sequence; the tag, the GitHub Release and the signed assets are all
@@ -23,20 +55,61 @@ Everything the repo cannot do for itself. Work top to bottom.
       Unreleased section under the new number. The tag must match that string
       exactly, with a `v` in front.
 
-      **How the entry is written** (Nate, 2026-08-29, after the 0.3.0 draft
-      came in at 4,230 characters): short, and a list of what changed rather
-      than an argument for why it matters. **Neutral third person** —
-      "Snapshots of databases", not "snapshots of your database". No
-      subtitle, no scene-setting paragraph, no closing flourish. The
-      changelog entry is the Release body verbatim, so writing it twice is
-      writing it wrong. 0.2.0 and earlier predate this rule and stay as they
-      are.
-   b. Copy main's tree onto `public` and push it:
-          git checkout public
-          git checkout main -- .
-          git commit -m "<release note>"
+      **How the entry is written** (Nate, 2026-08-29, in two passes: first
+      after the 0.3.0 draft came in at 4,230 characters, then after 0.3.0
+      shipped as one flat list). The shape, from 0.4.0 on:
+
+          ## 0.4.0
+
+          Two or three sentences naming the headline changes.
+
+          ### New features
+          - One line each.
+
+          ### LLM optimisation
+          - ...
+
+          ### Fixes
+          - ...
+
+      - **A brief opening paragraph**, then **categories**. Two or three
+        sentences saying what the release is — not why it is good, and not a
+        subtitle after the version number.
+      - **Categories come from the release**, not from a fixed list. His
+        examples: New features, Updates, LLM optimisation. Others that fit
+        this project: Fixes, Appearance, Performance. A release with four
+        things in it does not need four headings.
+      - **Neutral third person.** "Snapshots of databases", not "snapshots of
+        your database". "Never manuscripts", not "never your writing". "The
+        check can be turned off", not "turn the check off".
+      - **British spelling**, here as everywhere else in the project.
+      - Short. A list of what changed. No closing flourish.
+
+      The changelog entry is the Release body verbatim, so writing it twice
+      is writing it wrong. 0.3.0 and earlier predate this shape; they are
+      published and stay as they are, because the repo's entry and the
+      uploaded Release body have to keep matching.
+   b. Put main's tree on `public`, exactly, and push it. `public` is never
+      checked out: the commit is made straight from main's tree, so the two
+      cannot differ. (`git checkout main -- .` was the recipe until 1.0.0. It
+      adds and replaces and never removes, so every file main had deleted
+      since the last release stayed on `public`: four of them by 1.0.0.)
+
+          git fetch origin
+          git diff --stat public origin/public
+
+      If that prints anything, it is an edit made on GitHub that main does
+      not have. Bring it into main first, or publishing reverts it. Then, in
+      PowerShell:
+
+          git branch -f public origin/public
+          $c = git commit-tree "main^{tree}" -p public -m "Wikimatica 1.0.0"
+          git update-ref refs/heads/public $c
+          git diff --stat main public
           git push origin public
-          git checkout main
+
+      The second `git diff` must print nothing: that is the proof the trees
+      match.
    c. Tag the commit you just published, annotated, and push the tag:
           git tag -a v0.2.0 <public-commit-sha> -m "Wikimatica 0.2.0"
           git push origin v0.2.0
@@ -149,9 +222,10 @@ The order is therefore:
    `python scripts/make_signing_key.py ~/.wikimatica/release-signing-key-new.hex`
 2. Put the NEW public key into `updater.PUBKEY_HEX` and commit.
 3. Tag and archive that release, and sign it with the **OLD** key:
-   `python scripts/sign_release.py wikimatica-X.Y.Z.zip ~/.wikimatica/release-signing-key.hex`
-   (`sign_release.py` will warn that the key does not match `PUBKEY_HEX` —
-   here that is expected and correct, and the only time it is.)
+   `python scripts/sign_release.py wikimatica-X.Y.Z.zip ~/.wikimatica/release-signing-key.hex --rotating`
+   (`sign_release.py` refuses a key that does not match `PUBKEY_HEX`, because
+   that is otherwise always a mistake. `--rotating` says this is the one time
+   it is meant, and it signs with a warning.)
 4. Installs verify with the old key they already trust, adopt the release, and
    from then on trust the new one.
 5. Only now retire the old key file.

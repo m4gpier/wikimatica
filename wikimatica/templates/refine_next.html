@@ -1,0 +1,131 @@
+{% extends "base.html" %}
+{% block title %}Refine · {{ world.name }}{% endblock %}
+{% block main_class %}main-wide{% endblock %}
+{% block content %}
+<h1 style="margin-bottom:0.15rem">Refine · {{ world.name }}</h1>
+<p class="muted" style="margin:0.2rem 0 0.9rem">Go back over what the record
+already holds. Say what a run is about — any combination of the four below —
+then choose what it does. <strong>Previewing spends nothing.</strong></p>
+
+<style>
+  .sel-grid { display:grid; gap:0.7rem; grid-template-columns:repeat(auto-fit, minmax(15rem, 1fr));
+    margin:0 0 1rem; }
+  .sel-card { border:1px solid var(--line); border-radius:8px; padding:0.6rem 0.8rem; }
+  .sel-card h3 { margin:0 0 0.25rem; font-size:0.95rem; }
+  .sel-card p { margin:0.15rem 0 0.4rem; font-size:0.85rem; }
+  .mode-row { display:flex; gap:1rem; flex-wrap:wrap; align-items:flex-start;
+    margin:0.4rem 0 0.8rem; }
+  .mode-row label { font-size:0.9rem; }
+  .quote-num { font-size:1.5rem; font-weight:600; }
+</style>
+
+{# The selection form owns no layout: its controls sit in the cards and its
+   entity checkboxes in the picker below, joined by form="ref-pick". #}
+<form id="ref-pick" method="get" action="/world/{{ world.id }}/refine/next"></form>
+
+<div class="sel-grid">
+  <div class="sel-card">
+    <h3>Characters</h3>
+    <p class="muted">Pick them in the list below.</p>
+    <strong>{{ selected | length }}</strong> selected
+  </div>
+  <div class="sel-card">
+    <h3><label><input type="checkbox" name="doubtful" value="1" form="ref-pick"
+      {{ 'checked' if doubtful }}> Whatever is doubtful</label></h3>
+    <p class="muted">Scored low, still unruled, held back, or cited by something
+      nothing ever checked.</p>
+  </div>
+  <div class="sel-card">
+    <h3><label><input type="checkbox" name="flagged" value="1" form="ref-pick"
+      {{ 'checked' if flagged }}> Flagged</label></h3>
+    <p class="muted">What the scan itself recorded as trouble — held, refused,
+      collided, misfiled, composite.</p>
+  </div>
+  <div class="sel-card">
+    <h3>A stretch of book</h3>
+    <p class="muted">Chapters {{ lo }}–{{ hi }}. Leave blank for none.</p>
+    <label>from <input type="number" name="first" value="{{ first or '' }}"
+      form="ref-pick" min="{{ lo }}" max="{{ hi }}" style="width:4rem"></label>
+    <label>to <input type="number" name="last" value="{{ last or '' }}"
+      form="ref-pick" min="{{ lo }}" max="{{ hi }}" style="width:4rem"></label>
+  </div>
+</div>
+
+<div class="mode-row">
+  <span class="muted" style="font-size:0.85rem">what it does</span>
+  <label title="Go back to the manuscript with each character in focus"><input
+    type="checkbox" name="reread" value="1" form="ref-pick"
+    {{ 'checked' if 'reread' in modes }}> <strong>Re-read the source</strong></label>
+  <label title="Judge what is already recorded — second look's jobs, on this selection"><input
+    type="checkbox" name="judge" value="1" form="ref-pick"
+    {{ 'checked' if 'judge' in modes }}> Judge the record</label>
+  <label title="Read each character's facts against each other for contradictions"><input
+    type="checkbox" name="audit" value="1" form="ref-pick"
+    {{ 'checked' if 'audit' in modes }}> Check for contradictions</label>
+  <span class="ph-sep"></span>
+  <label title="What it may change on its own. The rest waits in the Queue.">may
+    <select name="authority" form="ref-pick">
+      <option value="" {{ 'selected' if not authority }}>as the profile says</option>
+      <option value="queue" {{ 'selected' if authority == 'queue' }}>only propose</option>
+      <option value="reversible" {{ 'selected' if authority == 'reversible' }}>apply what is undoable</option>
+      <option value="all" {{ 'selected' if authority == 'all' }}>apply everything</option>
+    </select></label>
+  <label title="How many of their densest chapters to re-read">deepest
+    <input type="number" name="max_chapters" value="{{ max_chapters }}" min="1"
+           max="99" form="ref-pick" style="width:3.6rem"> chapters</label>
+  <label title="By default a chapter whose text has not moved, and which already gave facts for this character, is skipped">
+    <input type="checkbox" name="force" value="1" form="ref-pick"
+      {{ 'checked' if force }}> read unchanged chapters anyway</label>
+  <button form="ref-pick">Preview cost</button>
+</div>
+
+{% if sel.empty %}
+<p class="muted">Nothing selected yet. Refine re-reads the manuscript, so it
+never quietly falls back to the whole world — pick a character or tick a
+selector above.</p>
+{% elif plan %}
+<form method="post" action="/world/{{ world.id }}/refine/next" id="ref-run"
+      data-run-modal="Refining {{ plan.selection.entities }} {{ 'entity' if plan.selection.entities == 1 else 'entities' }}"
+      data-run-done="run" data-run-done-label="See what changed">
+  {% for eid in selected %}<input type="hidden" name="entity_ids" value="{{ eid }}">{% endfor %}
+  <input type="hidden" name="doubtful" value="{{ doubtful }}">
+  <input type="hidden" name="flagged" value="{{ flagged }}">
+  <input type="hidden" name="first" value="{{ first }}">
+  <input type="hidden" name="last" value="{{ last }}">
+  <input type="hidden" name="force" value="{{ force }}">
+  <input type="hidden" name="max_chapters" value="{{ max_chapters }}">
+  <input type="hidden" name="authority" value="{{ authority }}">
+  {% for m in modes %}<input type="hidden" name="{{ m }}" value="1">{% endfor %}
+  <div class="card" style="border-color:var(--accent)">
+    <h2 style="margin-top:0; text-align:center">
+      <span class="quote-num">{{ plan.calls }}</span> call{{ 's' if plan.calls != 1 }}
+      · {{ plan.selection.entities }} entit{{ 'y' if plan.selection.entities == 1 else 'ies' }}
+      · {{ plan.chapters | length }} chapter{{ 's' if plan.chapters | length != 1 }}</h2>
+    <p class="muted" style="text-align:center">
+      {{ plan.reread_calls }} to re-read the source ·
+      {{ plan.judge_calls }} to judge the record ·
+      it may <strong>{{ {'queue':'only propose','reversible':'apply what is undoable','all':'apply everything'}[plan.authority] }}</strong>
+    </p>
+    {% if plan.skipped %}
+    {# NO SILENT CAPS. A run that quietly did a third of what was asked reads
+       as a run that found nothing. #}
+    <p class="muted" style="text-align:center">
+      {{ plan.skipped }} chapter-character pair{{ 's' if plan.skipped != 1 }}
+      will be skipped: unchanged since they were last read, and already giving
+      facts for that character. Tick <em>read unchanged chapters anyway</em> to
+      include them.</p>
+    {% endif %}
+    <div class="row" style="justify-content:center; margin-top:0.6rem">
+      {{ model_select('model', model_options.prose_default) }}
+      <button>Run refine</button>
+    </div>
+    <p class="muted" style="text-align:center; font-size:0.82rem; margin:0.5rem 0 0">
+      Selected by: {{ plan.selection.selectors | join(', ') }}.
+      {{ plan.selection.facts }} fact{{ 's' if plan.selection.facts != 1 }} are in scope.</p>
+  </div>
+</form>
+{% endif %}
+
+<h2 style="margin-top:1.4rem">Characters</h2>
+{{ entity_picker('entity_ids', groups, selected, height='none', columns=true, presets=presets, form_id='ref-pick') }}
+{% endblock %}

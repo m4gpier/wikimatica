@@ -6,6 +6,7 @@ and paragraph level (changed paragraphs + context; cosmetic edits skip extractio
 """
 import difflib
 import hashlib
+import json
 import re
 import sqlite3
 import string
@@ -15,7 +16,21 @@ from pathlib import Path
 from docx import Document
 
 CHAPTER_HEADING = re.compile(
-    r"^\s*(chapter|ch\.?|part)\s+(\d+|[ivxlc]+)\b([.:—–\s-]*)(.*)$", re.I)
+    r"^\s*(chapter|ch\.?|part)\s+(\d+(?:\.\d+)?|[ivxlc]+)\b([.:—–\s-]*)(.*)$",
+    re.I)
+
+
+def chapter_heading_label(line: str) -> str:
+    """The number a chapter heading carries, as written: '7.5' for
+    'Chapter 7.5: Interlude'. '' when the line is not a numbered chapter
+    heading. A manuscript's own numbering is kept apart from position, so an
+    interlude between 7 and 8 stays 7.5 wherever it is read."""
+    m = CHAPTER_HEADING.match(line or "")
+    if not m or m.group(1).lower() == "part":
+        return ""
+    if chapter_heading_title(line) is None:
+        return ""
+    return m.group(2) if m.group(2)[0].isdigit() else ""
 MD_HEADING = re.compile(r"^(#{1,3})\s+(.*)$")  # ATX levels 1-3 split chapters; deeper stays in-body
 
 
@@ -86,6 +101,7 @@ class ParsedChapter:
     ordinal: int
     title: str
     paragraphs: list[str] = field(default_factory=list)
+    label: str = ""
 
     @property
     def text(self) -> str:
@@ -112,7 +128,8 @@ def parse_docx(path: Path) -> list[ParsedChapter]:
         if style.startswith("heading") or regex_title is not None:
             ordinal += 1
             current = ParsedChapter(ordinal=ordinal,
-                                    title=regex_title if regex_title is not None else text)
+                                    title=regex_title if regex_title is not None else text,
+                                    label=chapter_heading_label(text))
             chapters.append(current)
             continue
         if current is None:
@@ -191,7 +208,11 @@ def _parse_plaintext(path: Path, headings: str) -> list[ParsedChapter]:
         if title is not None:
             flush_block()
             ordinal += 1
-            current = ParsedChapter(ordinal=ordinal, title=title)
+            inner = MD_HEADING.match(line)
+            current = ParsedChapter(
+                ordinal=ordinal, title=title,
+                label=chapter_heading_label(inner.group(2).strip() if inner
+                                            else line))
             chapters.append(current)
             continue
         block.append(line)
@@ -316,6 +337,116 @@ NOTES_DIRNAME = "_notes"
 NOTES_STORY = {"ord": 0, "sub": "", "timeline": "supplemental", "name": "Notes"}
 
 
+def is_note_file(source_path) -> bool:
+    """Is this work one of the author's note files rather than a manuscript?
+
+    Asked of the PATH, the way `parse_manuscript` asks it: a note file is
+    registered as a work of a supplemental story, exactly the shape of a
+    one-shot side story, and its story's name is only a convention."""
+    if not source_path:
+        return False
+    return Path(str(source_path)).parent.name.lower() == NOTES_DIRNAME
+
+
+def work_ignores(con, world_id: int) -> set[str]:
+    """Source paths the author DELETED from the wiki (2026-09-09, his ruling:
+    delete + remember). The files stay on disk — manuscripts are never
+    touched — so without this list the folder sync would quietly re-register
+    every one on the next visit."""
+    from . import db as db_mod
+    try:
+        data = json.loads(db_mod.get_setting(con, "work_ignores"))
+    except ValueError:
+        data = {}
+    vals = data.get(str(world_id), []) if isinstance(data, dict) else []
+    return {str(v) for v in vals}
+
+
+def _write_ignores(con, world_id: int, paths: set[str]) -> None:
+    from . import db as db_mod
+    try:
+        data = json.loads(db_mod.get_setting(con, "work_ignores"))
+    except ValueError:
+        data = {}
+    data = data if isinstance(data, dict) else {}
+    if paths:
+        data[str(world_id)] = sorted(paths)
+    else:
+        data.pop(str(world_id), None)
+    db_mod.set_setting(con, "work_ignores", json.dumps(data))
+
+
+def ignore_work(con, world_id: int, source_path: str) -> None:
+    _write_ignores(con, world_id,
+                   work_ignores(con, world_id) | {str(source_path)})
+
+
+def unignore_work(con, world_id: int, source_path: str) -> None:
+    _write_ignores(con, world_id,
+                   work_ignores(con, world_id) - {str(source_path)})
+
+
+def delete_chapters(con, ch: list[int]) -> int:
+    """Remove chapters and everything hanging off them, dependents first.
+    No commit. `delete_work` uses it for a whole work; a linked document
+    read tab by tab uses it for a tab that was left out."""
+    def _has(table: str) -> bool:
+        return bool(con.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
+            (table,)).fetchone())
+
+    if ch:
+        q = ",".join("?" * len(ch))
+        if _has("sentences"):
+            sent = [r["id"] for r in con.execute(
+                f"SELECT id FROM sentences WHERE source_kind='chapter' "
+                f"AND source_id IN ({q})", ch)]
+            if sent and _has("citations"):
+                sq = ",".join("?" * len(sent))
+                con.execute(
+                    f"DELETE FROM citations WHERE sentence_id IN ({sq})", sent)
+            con.execute(f"DELETE FROM sentences WHERE source_kind='chapter' "
+                        f"AND source_id IN ({q})", ch)
+        for t in [r["name"] for r in con.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'")]:
+            fks = [f for f in con.execute(f"PRAGMA foreign_key_list({t})")
+                   if f["table"] == "chapters"]
+            if not fks:
+                continue
+            notnull = {r["name"]: r["notnull"]
+                       for r in con.execute(f"PRAGMA table_info({t})")}
+            for f in fks:
+                col = f["from"]
+                if notnull.get(col):
+                    con.execute(f"DELETE FROM {t} WHERE {col} IN ({q})", ch)
+                else:
+                    con.execute(f"UPDATE {t} SET {col}=NULL "
+                                f"WHERE {col} IN ({q})", ch)
+        con.execute(f"DELETE FROM chapters WHERE id IN ({q})", ch)
+    return len(ch)
+
+
+def delete_work(con, work_id: int) -> dict:
+    """Remove one work and its chapters from the record. THE FILE IS NEVER
+    TOUCHED — manuscripts are the author's own; the caller remembers the
+    path (`ignore_work`) so the folder sync does not re-register it.
+
+    Finding 20's shape, dependents first — and the tables referencing
+    chapters are DISCOVERED (`PRAGMA foreign_key_list` over every table)
+    rather than written out, so the next table that gains a chapter
+    reference cannot be forgotten here. A NOT NULL reference loses its
+    rows; a nullable one is set NULL. Citations hang off sentences, two
+    hops from chapters, so they go first by name.
+    """
+    ch = [r["id"] for r in con.execute(
+        "SELECT id FROM chapters WHERE work_id=?", (work_id,))]
+    out = {"chapters": len(ch)}
+    delete_chapters(con, ch)
+    con.execute("DELETE FROM works WHERE id=?", (work_id,))
+    con.commit()
+    return out
+
+
 def discover_world(con, world_id: int, folder: Path) -> list[str]:
     """Auto-register stories and works from the world folder's layout:
 
@@ -331,6 +462,7 @@ def discover_world(con, world_id: int, folder: Path) -> list[str]:
     added: list[str] = []
     if not folder.is_dir():
         return added
+    ignored = work_ignores(con, world_id)
 
     def ensure_story(spec: dict) -> int:
         row = con.execute(
@@ -347,6 +479,19 @@ def discover_world(con, world_id: int, folder: Path) -> list[str]:
         return cur.lastrowid
 
     def ensure_work(story_id: int, title: str, ord_: int, path: Path) -> None:
+        # A file the author DELETED from the wiki stays deleted — the path
+        # is on the world's ignore list until Restore takes it back off.
+        if str(path) in ignored:
+            return
+        # THE PATH IS THE FILE'S IDENTITY (2026-09-09). A work he renamed or
+        # moved to another story in the app still points at this file, and
+        # matching by title alone would register the same file a second
+        # time beside it under its filename.
+        if con.execute(
+                "SELECT 1 FROM works w JOIN stories s ON w.story_id=s.id "
+                "WHERE s.world_id=? AND w.source_path=?",
+                (world_id, str(path))).fetchone():
+            return
         row = con.execute(
             "SELECT id, source_path FROM works WHERE story_id=? AND title=? COLLATE NOCASE",
             (story_id, title)).fetchone()
@@ -437,6 +582,12 @@ def sync_work(con, work_id: int, path: Path) -> list[dict]:
             (work_id,),
         ).fetchall()
     }
+    from . import writing
+    wid = con.execute("SELECT s.world_id FROM works w JOIN stories s ON s.id=w.story_id "
+                      "WHERE w.id=?", (work_id,)).fetchone()[0]
+    if existing and not writing.history(con, wid):
+        # A library created before word tracking needs its pre-edit baseline.
+        writing.record_manuscript(con, wid)
     by_hash = {r["content_hash"]: rid for rid, r in existing.items()}
     by_ordinal = {r["ordinal"]: rid for rid, r in existing.items()}
 
@@ -449,8 +600,8 @@ def sync_work(con, work_id: int, path: Path) -> list[dict]:
             # Identical content, possibly moved: update position only.
             claimed.add(rid)
             con.execute(
-                "UPDATE chapters SET ordinal=?, title=? WHERE id=?",
-                (ch.ordinal, ch.title, rid),
+                "UPDATE chapters SET ordinal=?, title=?, label=? WHERE id=?",
+                (ch.ordinal, ch.title, ch.label, rid),
             )
             results.append({"chapter_id": rid, "ordinal": ch.ordinal, "title": ch.title,
                             "delta": ChapterDelta("unchanged")})
@@ -461,16 +612,17 @@ def sync_work(con, work_id: int, path: Path) -> list[dict]:
             old = existing[rid]
             delta = diff_chapter(old["text"], ch.text)
             con.execute(
-                "UPDATE chapters SET title=?, text=?, content_hash=? WHERE id=?",
-                (ch.title, ch.text, h, rid),
+                "UPDATE chapters SET title=?, text=?, content_hash=?, label=? "
+                "WHERE id=?",
+                (ch.title, ch.text, h, ch.label, rid),
             )
             results.append({"chapter_id": rid, "ordinal": ch.ordinal, "title": ch.title,
                             "delta": delta})
             continue
         cur = con.execute(
-            "INSERT INTO chapters (work_id, ordinal, title, text, content_hash) "
-            "VALUES (?, ?, ?, ?, ?)",
-            (work_id, ch.ordinal, ch.title, ch.text, h),
+            "INSERT INTO chapters (work_id, ordinal, title, text, content_hash, "
+            "label) VALUES (?, ?, ?, ?, ?, ?)",
+            (work_id, ch.ordinal, ch.title, ch.text, h, ch.label),
         )
         results.append({"chapter_id": cur.lastrowid, "ordinal": ch.ordinal,
                         "title": ch.title, "delta": ChapterDelta("new")})
@@ -478,6 +630,8 @@ def sync_work(con, work_id: int, path: Path) -> list[dict]:
     con.execute("UPDATE works SET content_hash=? WHERE id=?",
                 (_hash("".join(c.content_hash for c in parsed)), work_id))
     con.commit()
+    if any(row["delta"].kind != "unchanged" for row in results):
+        writing.record_manuscript(con, wid)
     return results
 
 

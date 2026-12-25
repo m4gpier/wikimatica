@@ -99,7 +99,7 @@
 </div>
 
 <div class="card">
-  <h2 style="margin-top:0">What went wrong recently</h2>
+  <h2 style="margin-top:0">Recent errors</h2>
   {% set failed = events | selectattr('status', 'equalto', 'failed') | list %}
   {% if not failed %}
   <p class="muted">Nothing has failed in the last {{ events|length }} events.</p>

@@ -1,0 +1,109 @@
+{% extends "base.html" %}
+{# `model_select` needs no import: a macro defined at base.html's top level is
+   already in scope inside a child's blocks, and importing it re-runs base's
+   own top-level code without a context - which fails on `theme_paper`. #}
+{% block title %}Second look · {{ world.name }}{% endblock %}
+{% block content %}
+<div class="page-head">
+  <h1 style="margin:0">Second look · {{ world.name }}</h1>
+</div>
+<p class="muted" style="margin-top:0.3rem">A scan reads the manuscript and
+adds what it finds. This judges what a scan produced — cutting, retyping,
+closing and reconsidering — and re-reads the manuscript only where a row
+needs checking. It costs a fraction of a scan.</p>
+
+{# THE PASSES, one press each — his ask, 2026-09-04 (plan §15 q.15): "all
+   second look features are put onto one page, but the buttons linking to
+   them just auto apply the settings required". The loop reads
+   `secondlook.PRESETS`, so a ninth job appears here with no template edit,
+   and `pass_button` is the ONE implementation a button may use. The full
+   form below stays as it was: the ordinary path is one press, the power
+   user still gets every dial. #}
+<div class="card">
+  <h4 style="margin:0 0 0.4rem">The passes</h4>
+  <p class="muted" style="margin:0 0 0.6rem; font-size:0.88rem">One press runs
+    one pass with the settings it needs. Everything else follows your profile.</p>
+  <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(13rem, 1fr)); gap:0 1.2rem">
+    {% for key in presets %}
+    {{ pass_button(world.id, key) }}
+    {% endfor %}
+  </div>
+</div>
+
+<div class="card">
+  <p class="muted" style="margin-top:0">Your profile
+    <strong>{{ profile_name }}</strong> already answers all three of these.
+    Change one only for this run; nothing here is saved.</p>
+
+  <form method="post" action="/world/{{ world.id }}/secondlook"
+        data-run-modal="Taking a second look"
+        data-run-done="run" data-run-done-label="See what it did">
+    <div class="row" style="align-items:flex-start; gap:2rem; flex-wrap:wrap">
+
+      <div style="min-width:15rem">
+        <h4 style="margin:0 0 0.4rem">What it looks at</h4>
+        {% for key, label, blurb in job_options %}
+        <label class="row" style="gap:0.4rem; align-items:flex-start; margin-bottom:0.35rem">
+          <input type="checkbox" name="jobs" value="{{ key }}"
+                 {% if key in dials.jobs %}checked{% endif %}>
+          <span>{{ label }}<br>
+            <span class="muted" style="font-size:0.82rem">{{ blurb }}</span></span>
+        </label>
+        {% endfor %}
+      </div>
+
+      <div style="min-width:15rem">
+        <h4 style="margin:0 0 0.4rem">What it may do without asking</h4>
+        {% for key, label, blurb in apply_options %}
+        <label class="row" style="gap:0.4rem; align-items:flex-start; margin-bottom:0.35rem">
+          <input type="radio" name="apply" value="{{ key }}"
+                 {% if key == dials.apply %}checked{% endif %}>
+          <span>{{ label }}<br>
+            <span class="muted" style="font-size:0.82rem">{{ blurb }}</span></span>
+        </label>
+        {% endfor %}
+      </div>
+
+      <div style="min-width:15rem">
+        <h4 style="margin:0 0 0.4rem">What it runs over</h4>
+        {% for key, label, blurb in scope_options %}
+        <label class="row" style="gap:0.4rem; align-items:flex-start; margin-bottom:0.35rem">
+          <input type="radio" name="scope" value="{{ key }}"
+                 {% if key == dials.scope %}checked{% endif %}>
+          <span>{{ label }}<br>
+            <span class="muted" style="font-size:0.82rem">{{ blurb }}</span></span>
+        </label>
+        {% endfor %}
+        <label class="muted" style="font-size:0.85rem; display:block; margin-top:0.5rem">
+          chapters, if you chose a range
+          <input type="text" name="chapters" placeholder="e.g. 1-20"
+                 size="10" class="mono"></label>
+      </div>
+    </div>
+
+    <div class="row" style="margin-top:0.9rem; align-items:center; gap:1rem">
+      {# THE SHARED PICKER, and the reason this is not a hand-rolled loop:
+         `model_options` is a DICT - {groups, scan_default, prose_default,
+         utility_default} - so iterating it yields its KEYS, and the first
+         option's value was literally the string "groups". Submitting the form
+         sent that as the model and Ollama answered
+         `404: model 'groups' not found`. Reuse the macro; never re-copy it. #}
+      {{ model_select('model', model) }}
+      <button>TAKE A SECOND LOOK</button>
+      <span class="muted" style="font-size:0.88rem">
+        {{ counts.entities }} entities and {{ counts.threads }} threads are in
+        scope as it stands.</span>
+    </div>
+  </form>
+</div>
+
+<div class="card">
+  <h4 style="margin:0 0 0.4rem">What "reversible" covers</h4>
+  <p class="muted" style="margin:0">A retype, a sharpened wording, a thread
+  closed or retired, an alias folded, a duplicate hint: every one keeps the row
+  and can be put back from the queue's undo. <strong>Deleting a fact and
+  merging two entities cannot be</strong> — a merge moves facts and drops a
+  row — so those are what "the reversible" leaves for you, and what "everything"
+  performs on its own.</p>
+</div>
+{% endblock %}

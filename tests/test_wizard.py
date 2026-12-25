@@ -31,21 +31,23 @@ library_mod.DEMO_DIR = demo_src
 c = TestClient(app)
 con = db.connect()
 
-# Fresh install: the library hands off to the wizard.
+# Fresh install: the app opens on the Library, which offers Setup. It handed
+# off to the wizard until 2026-12-19.
 r = c.get("/", follow_redirects=False)
-assert r.status_code == 303 and r.headers["location"] == "/setup", r.status_code
+assert r.status_code == 200 and 'id="lib-fresh"' in r.text, r.status_code
+assert 'href="/setup"' in r.text
 
 # All four steps render.
 for step in (1, 2, 3, 4):
     r = c.get(f"/setup?step={step}")
     assert r.status_code == 200, (step, r.status_code)
-assert "Checking:" in c.get("/setup?step=3").text  # health panel present
+assert "Checking:" in c.get("/setup?step=4").text  # health panel present
 
 # Picking a backend with quick config lands it in the provider blob.
 r = c.post("/setup/backend", data={
     "provider": "openai_compat", "base_url": "http://localhost:11434/v1",
     "api_key": "", "model": "llama3.1:8b"}, follow_redirects=False)
-assert r.status_code == 303 and "step=3" in r.headers["location"]
+assert r.status_code == 303 and "step=4" in r.headers["location"]
 assert ai.active_provider_id(con) == "openai_compat"
 cfg = ai.provider_config(con, "openai_compat")
 assert "llama3.1:8b" in cfg["models"] and cfg["scan_model"] == "llama3.1:8b"

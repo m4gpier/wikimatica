@@ -6,8 +6,10 @@ from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import wikimatica.db as db
+import _fakecall as fakecall  # noqa: E402
 
 db.DB_PATH = Path(tempfile.mkdtemp()) / "t.db"
 db.init()
@@ -77,7 +79,7 @@ print("manual group create/delete OK")
 # Group prose pass: article + summary land, entity page footer links group.
 fake = {"article_html": "<h2>Overview</h2><p>Two Julias, one identity crisis.</p>",
         "summary": "The Julia identity cluster."}
-with patch("wikimatica.ai.call_json",
+with fakecall.patched(
            return_value=(fake, {"input_tokens": 900, "output_tokens": 400})):
     pages.generate_group_prose(con, None, gid, "sonnet")
 g = con.execute("SELECT * FROM groups WHERE id=?", (gid,)).fetchone()

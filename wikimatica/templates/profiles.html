@@ -1,0 +1,332 @@
+{% extends "base.html" %}
+{% block title %}Profiles{% endblock %}
+{% block main_class %}rv-full{% endblock %}
+{% block content %}
+
+{# HIS VISION: large cards in a grid, a geometric symbol on each, organised
+   into categories. One category for now - `default`, the basic three - and the
+   grouping is here already because the note in the plan says otherwise:
+   "eventually when more profiles land we'll have strict free form, strict
+   guided, etc etc." A grid that has to grow categories later is a rewrite.
+
+   THE CARD IS SPLIT IN HALF, his call: identity on the left (the symbol, the
+   name, the star ratings, the tags), the full case on the right. The left half
+   is what you compare ACROSS cards; the right half is what you read once one
+   of them has your attention. #}
+<style>
+  main.rv-full { max-width:none; }
+  .pf-note { color:var(--ink-soft); font-size:0.88rem; max-width:46rem;
+             margin:0.3rem 0 1.6rem; }
+  .pf-cat { margin-bottom:2rem; }
+  .pf-cat h2 { font-size:0.74rem; letter-spacing:0.08em;
+               text-transform:uppercase; color:var(--ink-soft);
+               font-weight:600; margin:0 0 0.7rem;
+               display:flex; align-items:center; gap:0.6rem; }
+  .pf-cat h2::after { content:""; flex:1; height:1px;
+                      background:var(--line); }
+
+  .pf-grid { display:grid; gap:1rem;
+             grid-template-columns:repeat(auto-fit, minmax(34rem, 1fr)); }
+  .pf-cell { display:flex; flex-direction:column; gap:0.35rem; }
+  .pf-cell .pf-card { flex:1; }
+  .pf-foot { display:flex; gap:0.7rem; align-items:center; padding:0 0.3rem;
+             font-size:0.74rem; color:var(--ink-soft); }
+  .pf-foot a { color:var(--ink-soft); }
+  /* The footer reads as one row of links, so a form button in it has to
+     look like the Export link beside it rather than like a control. The
+     forms are inline-only wrappers: a POST needs one, and a nested form
+     would break the card's own choose-this-profile form. */
+  .pf-foot .pf-inline { display:inline; margin:0; }
+  .pf-foot .linkish { background:none; border:0; padding:0; font:inherit;
+                      color:var(--ink-soft); text-decoration:underline;
+                      cursor:pointer; }
+  .pf-foot .linkish:hover { color:var(--ink); }
+  .pf-foot span:last-child { margin-left:auto; }
+  .pf-io { display:flex; gap:0.7rem; align-items:center; flex-wrap:wrap;
+           border:1px dashed var(--line); border-radius:12px;
+           padding:0.7rem 0.9rem; margin:0 0 1.6rem;
+           font-size:0.85rem; color:var(--ink-soft); }
+  .pf-first { border:1px solid var(--accent); border-radius:12px;
+              background:var(--surface); padding:0.9rem 1.1rem;
+              margin:0 0 1.4rem; display:flex; gap:0.9rem;
+              align-items:center; flex-wrap:wrap; }
+
+  /* A card is a button. The whole thing is the target - a wide card with a
+     small "select" link in one corner would be a smaller target than the card
+     it sits on. */
+  .pf-card { position:relative; display:grid; gap:1.5rem; text-align:left;
+             grid-template-columns:minmax(12rem, 16rem) minmax(0, 1fr);
+             align-items:stretch;
+             border:1px solid var(--line); border-radius:14px;
+             background:var(--surface); padding:1.5rem 1.4rem 1.3rem;
+             cursor:pointer; font:inherit; color:var(--ink);
+             transition:border-color .12s ease, transform .12s ease; }
+  .pf-card:hover { border-color:var(--ink-soft); transform:translateY(-2px); }
+  .pf-card.on { border-color:var(--accent);
+                box-shadow:0 0 0 1px var(--accent) inset; }
+  @media (prefers-reduced-motion:reduce) {
+    .pf-card { transition:none; } .pf-card:hover { transform:none; } }
+  @media (max-width:640px) {
+    .pf-card { grid-template-columns:1fr; gap:1rem; } }
+
+  /* IN USE sits in the card's own corner, his call - it is a fact about the
+     CARD, not about the name, and hanging it under the title made the title
+     jump between the selected card and the others. */
+  .pf-now { position:absolute; top:0.7rem; left:0.9rem; z-index:2;
+            font-size:0.68rem; letter-spacing:0.05em; text-transform:uppercase;
+            font-weight:700; padding:0.1rem 0.5rem; border-radius:999px;
+            background:var(--accent); color:var(--on-accent); }
+
+  /* ---- left: what you compare ACROSS cards --------------------------- */
+  .pf-left { display:flex; flex-direction:column; gap:0.9rem;
+             border-right:1px solid var(--line); padding-right:1.4rem; }
+  @media (max-width:640px) {
+    .pf-left { border-right:0; border-bottom:1px solid var(--line);
+               padding-right:0; padding-bottom:1rem; } }
+
+  /* The symbol and the name are CENTRED, his call: together they are the
+     card's identity, and an identity centred over its own column reads as one
+     thing rather than as two left-aligned rows. */
+  .pf-head { display:flex; flex-direction:column; align-items:center;
+             gap:0.5rem; text-align:center; }
+  /* No drop-shadow: a shape cut INTO the panel does not cast one onto it.
+     The depth comes from the gradient and the lip, inside the mark itself. */
+  .pf-mark { width:6.4rem; height:6.4rem; }
+  .pf-mark svg { display:block; width:100%; height:100%; }
+  .pf-id h3 { margin:0; font-size:1.7rem; line-height:1.1;
+              letter-spacing:-0.01em; }
+  .pf-sub { font-size:0.72rem; color:var(--ink-soft); display:flex;
+            gap:0.4rem; justify-content:center; margin-top:0.3rem;
+            flex-wrap:wrap; }
+  .pf-badge { border:1px solid var(--line); border-radius:999px;
+              padding:0.02rem 0.42rem; }
+
+  /* THE FIVE-STAR TRADE-OFFS, his call: the honest comparison. Filled and
+     empty pips rather than glyphs, so they line up and carry no font risk.
+     Left-aligned, unlike the identity above: these are DATA, and data that is
+     centred cannot be read down a column. */
+  .pf-stars { display:grid; grid-template-columns:auto 1fr; gap:0.24rem 0.6rem;
+              align-items:center; font-size:0.8rem; color:var(--ink-soft); }
+  .pf-pips { display:flex; gap:0.2rem; }
+  .pf-pip { width:0.66rem; height:0.66rem; border-radius:50%;
+            border:1px solid var(--ink-soft); }
+  .pf-pip.on { background:var(--accent); border-color:var(--accent); }
+
+  .pf-spec { display:flex; flex-wrap:wrap; gap:0.3rem; margin-top:auto;
+             padding-top:0.8rem; }
+  .pf-spec span { font-size:0.71rem; color:var(--ink-soft);
+                  border:1px solid var(--line); border-radius:999px;
+                  padding:0.05rem 0.45rem; white-space:nowrap; }
+
+  /* ---- right: the case, at reading size ------------------------------ */
+  .pf-right { display:flex; flex-direction:column; gap:1.1rem; }
+  .pf-promise { margin:0; font-size:1.38rem; line-height:1.35;
+                text-wrap:balance; }
+  .pf-part h4 { margin:0 0 0.3rem; font-size:0.76rem; letter-spacing:0.07em;
+                text-transform:uppercase; color:var(--ink-soft);
+                font-weight:700; }
+  .pf-part p { margin:0; font-size:1.08rem; line-height:1.55; }
+  .pf-part.give p { color:var(--ink-soft); }
+</style>
+
+{% macro mark(p) -%}
+{# DEBOSSED - dug into the card. TWO FLAT COLOURS AND AN OFFSET, no gradient.
+
+   The illusion is entirely in the offset. Light comes from the upper left, so
+   a groove is dark along the line itself and its far wall catches the light
+   just below and to the right. Draw the shape twice - near-white shifted down
+   and right, then the dark line on top of it - and the eye reads a cut.
+
+   Every gradient version of this (chrome fill, lined bevel, diagonal
+   hold-then-jump) was solving a problem the offset already solves, and each
+   one looked more like a rendering of a shape than like a shape pressed into
+   the panel. His call to strip it, and he was right.
+
+   Drawn with <use> over a <defs> shape so the geometry exists once: two
+   copies of eight polygons in one macro is one place to get them out of
+   step. The id carries the profile key because two <defs> sharing an id on a
+   page is one shape. #}
+{# HIS PORTFOLIO'S HERO TREATMENT, copied rather than reinvented. From
+   `portfolio/Source/src/styles/global.css`:
+
+     --heading-grad: linear-gradient(180deg,
+       var(--steel-700) 0%, var(--ink) 40%, var(--steel-700) 60%, var(--ink) 100%);
+     --heading-shadow: 0 1px 0 rgba(255,255,255,0.7),
+                       0 -1px 0 rgba(11,127,176,0.15);
+
+   Four alternating bands, then a 1px white lip BELOW and a 1px cool line
+   ABOVE. That pair of offsets is what makes it look pressed in - the same
+   trick I had arrived at with two <use> copies, at the same 1px scale, which
+   is why the copies stay and only their distances and colours change.
+
+   The two shadows become `<use>` copies because `text-shadow` has no meaning
+   on an SVG stroke. 1px on screen is ~1.1 viewBox units here (114 units drawn
+   at 6.4rem), so the offsets are 1.1 rather than my invented 2.6.
+
+   `--steel-700` has no counterpart in Wikimatica's palette; `--ink-soft` is
+   the same relationship to `--ink` - the dimmer of the two text inks - so the
+   ramp alternates between those. #}
+<svg viewBox="-8 -8 118 120" aria-hidden="true">
+  <defs>
+    <g id="sh-{{ p.key }}">
+      {% if p.shape == "circle" %}<circle cx="50" cy="50" r="44"/>
+      {% elif p.shape == "triangle" %}<polygon points="50,4 96,88 4,88"/>
+      {% elif p.shape == "square" %}<rect x="7" y="7" width="86" height="86" rx="8"/>
+      {% elif p.shape == "diamond" %}<polygon points="50,2 98,50 50,98 2,50"/>
+      {% elif p.shape == "pentagon" %}<polygon points="50,2 97,36 79,94 21,94 3,36"/>
+      {% elif p.shape == "hexagon" %}<polygon points="50,1 92,25 92,75 50,99 8,75 8,25"/>
+      {% elif p.shape == "octagon" %}<polygon points="31,3 69,3 97,31 97,69 69,97 31,97 3,69 3,31"/>
+      {% elif p.shape == "cross" %}<polygon points="35,3 65,3 65,35 97,35 97,65 65,65 65,97 35,97 35,65 3,65 3,35"/>
+      {% else %}<polygon points="50,2 62,36 98,36 69,58 80,94 50,72 20,94 31,58 2,36 38,36"/>
+      {% endif %}
+    </g>
+  </defs>
+  <g fill="none" stroke-linejoin="round">
+    {# THE LIPS ARE WIDER THAN THE LINE, and that is what makes the cut read.
+
+       His shadow is 1px on glyphs whose strokes are a few px wide. Ported
+       literally - 1.1 units under a 7-unit stroke - the lip peeked out by
+       about a pixel and vanished. Both copies are drawn at 9.5 against the
+       line's 7, so each stands ~1.2 units proud on EVERY side and the offset
+       then decides which side you see more of. That is an outline you can see
+       rather than a hairline you have to look for. #}
+    {# The cool line above - his `rgba(11,127,176,0.15)`, taken from the theme
+       so it is a tint of whatever accent is in play rather than one blue. #}
+    <use href="#sh-{{ p.key }}" transform="translate(0 -2)" stroke-width="9.5"
+         stroke="color-mix(in srgb, var(--accent) 34%, transparent)"/>
+    {# The lip below. HIS FILE INVERTS THIS BY HAND - white at 0.7 in light,
+       `rgba(0,0,0,0.5)` in dark (global.css:256) - because a white lip under a
+       light stroke is invisible. Taken from `--paper` instead, it inverts on
+       its own: the lip is always the PAGE catching light under the line, which
+       is what it is. Opaque: at 0.72 it was competing with the line it is
+       meant to separate from. #}
+    <use href="#sh-{{ p.key }}" transform="translate(0 2)" stroke-width="9.5"
+         stroke="var(--paper)"/>
+    {# FLAT `--accent`, his call: the banded ramp was the one gradient on a
+       site that has none, and it read as borrowed from somewhere else. The
+       cut survives it untouched - the depth was never in the gradient, it was
+       always the two offset lips above and below. #}
+    <use href="#sh-{{ p.key }}" stroke-width="7" stroke="var(--accent)"/>
+  </g>
+</svg>
+{%- endmacro %}
+
+<h1>Profiles</h1>
+<p class="pf-note">
+  How hard the machine works and how much it asks of you. Pick one for
+  <b>{{ world.name if world else "this world" }}</b> &mdash; each world keeps
+  its own, and a new one starts wherever you left off. Nothing here is
+  permanent: a profile sets defaults, and any single run can overrule them.
+</p>
+
+{% if not answered %}
+<div class="pf-first">
+  <strong>Not sure which?</strong>
+  <span class="muted">Answer two questions and Wikimatica picks for you.</span>
+  <a href="/profiles/start"><button type="button">Answer them</button></a>
+</div>
+{% endif %}
+
+<div class="pf-io">
+  <span>Take a profile somewhere else, or bring one in. An imported profile
+    always lands in your own folder, so it can never overwrite a shipped
+    one &mdash; it shadows it, and deleting it uncovers the original.</span>
+  <form method="post" action="/profiles/import" enctype="multipart/form-data"
+        style="display:flex; gap:0.5rem; align-items:center; margin-left:auto">
+    <input type="file" name="file" accept="application/json,.json" required>
+    <button type="submit">Import</button>
+  </form>
+</div>
+
+{% for cat in categories %}
+<div class="pf-cat">
+  <h2>{{ cat.name }}</h2>
+  <div class="pf-grid">
+    {% for p in cat.profiles %}
+    <div class="pf-cell">
+    <form method="post" action="/profiles/choose" style="display:contents">
+      <input type="hidden" name="key" value="{{ p.key }}">
+      <button class="pf-card {{ 'on' if p.key == active }}" type="submit">
+        {% if p.key == active %}<span class="pf-now">in use</span>{% endif %}
+
+        <span class="pf-left">
+          <span class="pf-head">
+            <span class="pf-mark">{{ mark(p) }}</span>
+            <span class="pf-id">
+              <h3>{{ p.name }}</h3>
+              <span class="pf-sub">
+                {% if p.key == default_key and p.key != active %}
+                <span class="pf-badge">shipped default</span>{% endif %}
+                {% if p.source == "user" %}<span class="pf-badge">yours</span>{% endif %}
+              </span>
+            </span>
+          </span>
+
+          <span class="pf-stars">
+            {% for key, label, help in axes %}
+            <span title="{{ help }}">{{ label }}</span>
+            <span class="pf-pips" aria-label="{{ label }} {{ p.stars[key] }} of 5">
+              {% for i in range(1, 6) %}
+              <span class="pf-pip {{ 'on' if i <= p.stars[key] }}"></span>
+              {% endfor %}
+            </span>
+            {% endfor %}
+          </span>
+
+          <span class="pf-spec">
+            {% for label, value in spec(p) %}
+            <span>{{ label }} {{ value }}</span>
+            {% endfor %}
+          </span>
+        </span>
+
+        <span class="pf-right">
+          <p class="pf-promise">{{ p.promise }}</p>
+          <span class="pf-part">
+            <h4>What you get</h4>
+            <p>{{ p.gain }}</p>
+          </span>
+          <span class="pf-part give">
+            <h4>What you give up</h4>
+            <p>{{ p.give_up }}</p>
+          </span>
+        </span>
+      </button>
+    </form>
+    <span class="pf-foot">
+      <a href="/profiles/{{ p.key }}/export">Export</a>
+      {# Duplicate is the way to a profile of your own without writing JSON:
+         it carries whatever you have changed under Settings, so the copy
+         behaves like what you were looking at. Delete shows only on your
+         own — a fork shadows a bundled one, so removing it uncovers the
+         original rather than destroying anything shipped. #}
+      <form method="post" action="/profiles/duplicate" class="pf-inline">
+        <input type="hidden" name="source" value="{{ p.key }}">
+        <button type="submit" class="linkish">Duplicate</button>
+      </form>
+      {% if p.source == 'user' %}
+      <form method="post" action="/profiles/delete" class="pf-inline">
+        <input type="hidden" name="key" value="{{ p.key }}">
+        <button type="submit" class="linkish">Delete</button>
+      </form>
+      {% endif %}
+      <span>{{ p.source }}</span>
+    </span>
+    </div>
+    {% endfor %}
+  </div>
+</div>
+{% else %}
+<p class="muted">No profiles found. Bundled ones live in
+  <code>wikimatica/profiles/</code>.</p>
+{% endfor %}
+
+<p class="pf-note">
+  <a href="/settings/oversight">Oversight settings</a> &mdash; change one dial
+  without leaving the profile. A dial you set there overrides the profile;
+  clearing it hands the dial back.
+  {% if answered %}<br>
+  <a href="/profiles/start">Answer the two questions again</a> &mdash; they pick
+  a profile and set how much a run may spend.{% endif %}
+</p>
+{% endblock %}

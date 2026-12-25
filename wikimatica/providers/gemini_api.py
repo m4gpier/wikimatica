@@ -27,6 +27,7 @@ DEFAULT_WINDOW = 128_000
 class GeminiApiProvider(base.Provider):
     id = "gemini_api"
     label = "Google Gemini API (key)"
+    supports_schema = True
 
     def _base_url(self) -> str:
         return (self.config.get("base_url")
@@ -41,11 +42,23 @@ class GeminiApiProvider(base.Provider):
                                self.config.get("context_limits"))
 
     def complete(self, prompt: str, model: str, timeout: int = 600,
-                 run_id: int | None = None) -> dict:
+                 run_id: int | None = None, schema: dict | None = None,
+                 sample: dict | None = None,
+                 think: bool | None = None) -> dict:
         gen_cfg: dict = {
             "maxOutputTokens": int(self.config.get("max_output_tokens") or 16000)}
         if self.config.get("json_mode"):
             gen_cfg["responseMimeType"] = "application/json"
+        if schema:
+            gen_cfg["responseMimeType"] = "application/json"
+            gen_cfg["responseSchema"] = schema
+        # `generationConfig` names these differently from the OpenAI shape -
+        # `topP`, not `top_p` - so they are translated rather than passed
+        # through, and anything this API does not take is dropped.
+        for ours, theirs in (("temperature", "temperature"),
+                             ("top_p", "topP"), ("seed", "seed")):
+            if sample and ours in sample:
+                gen_cfg[theirs] = sample[ours]
         body = {"contents": [{"role": "user", "parts": [{"text": prompt}]}],
                 "generationConfig": gen_cfg}
         url = f"{self._base_url()}/v1beta/models/{model}:generateContent"
@@ -90,9 +103,9 @@ class GeminiApiProvider(base.Provider):
         log_name = base.log_call(
             self.id, model, prompt, text, usage,
             raw=str(data)[:base.RAW_CAP], error=error or None,
-            endpoint=url, duration_s=duration)
+            endpoint=url, duration_s=duration, run_id=run_id)
         if error:
-            raise base.ClaudeError(error)
+            raise base.failure(error, status)
         return {"text": text, **usage, "log_name": log_name}
 
     def list_models(self) -> list[str] | None:

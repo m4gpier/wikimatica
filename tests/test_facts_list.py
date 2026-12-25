@@ -58,9 +58,17 @@ assert 'data-chlabel="no source"' in r.text
 assert 'data-chlabel="Lore"' in r.text     # supplemental facts never say "Ch N"
 assert 'data-fid="1"' in r.text
 assert "fx-drawer" in r.text
-assert "fx-entlist" in r.text     # move-to-entity type-ahead
-assert "fx-chaplist" in r.text    # source type-ahead
-assert "Lore: notes" in r.text    # supplemental chapter label in the datalist
+# THE PICKER, NOT A TYPE-AHEAD (plan 9.4, converted for P6b). These two were
+# free text against a datalist, which the plan names by hand as one of the
+# things that go: a typo failed with "No entity called X", two entities
+# sharing a name could not be told apart, and the page shipped the whole cast
+# and every chapter label to the browser to resolve one of them. The picker
+# hands back an ID, so there is nothing to resolve and nothing to mistype.
+assert 'data-name="fx_owner"' in r.text and 'data-kind="entity"' in r.text
+assert 'data-name="fx_src"' in r.text and 'data-kind="chapter"' in r.text
+assert "<datalist" not in r.text, "the datalists must be gone, not hidden"
+assert "FX_ENTS" not in r.text, \
+    "and so must the name-to-id maps the page used to carry"
 assert "auth-badge" in r.text     # authority cycles from the drawer
 assert "hide the full fact list" in r.text
 assert "search-mid" in r.text   # bar stays centered with the list open

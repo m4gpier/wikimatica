@@ -66,13 +66,13 @@ assert "Back to the Library" in r.text, "even a crash offers a way out"
 
 # The detail is not lost, it is filed: a short code the author can quote,
 # which is also what makes the diagnostic bundle worth attaching.
-ref = re.search(r"quote the code ([0-9a-f]{8})", r.text)
+ref = re.search(r"Reference ([0-9a-f]{8})", r.text)
 assert ref, "a 500 must give the author something to quote"
 print(f"a crash shows a reference code ({ref.group(1)}), never the trace OK")
 
 # Two crashes get two codes, or the code cannot identify anything.
 r2 = TestClient(app, raise_server_exceptions=False).get("/__test_boom")
-ref2 = re.search(r"quote the code ([0-9a-f]{8})", r2.text)
+ref2 = re.search(r"Reference ([0-9a-f]{8})", r2.text)
 assert ref2 and ref2.group(1) != ref.group(1), "each crash needs its own code"
 print("each crash gets its own reference OK")
 

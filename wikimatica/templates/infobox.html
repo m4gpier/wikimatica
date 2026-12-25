@@ -1,0 +1,211 @@
+{% extends "base.html" %}
+{% block title %}Infobox · {{ entity.name | named }} · {{ world.name }}{% endblock %}
+{% block main_class %}main-wide{% endblock %}
+
+{# INFOBOX VIEWS. One entity, several ways of looking at it: a name, which
+   properties show and with what values, which portraits, up to three key
+   relationships. The first view is the mechanical one until it is edited.
+   Everything posts to infobox.py; no model is asked anything. #}
+
+{% set base = '/world/' ~ world.id ~ '/entity/' ~ entity.id ~ '/infobox' %}
+{% block content %}
+<style>
+  .ibx { display:grid; grid-template-columns:minmax(0, 1fr) 19rem; gap:1.4rem; align-items:start; }
+  @media (max-width: 900px) { .ibx { grid-template-columns:1fr; } }
+  .ibx-tabs { display:flex; gap:0.35rem; flex-wrap:wrap; margin:0 0 0.9rem; }
+  .ibx-box { background:var(--surface); border:1px solid var(--line); border-radius:8px;
+    padding:0.8rem 0.95rem; margin-bottom:0.9rem; }
+  .ibx-box h2 { margin:0 0 0.6rem; font-size:1rem; }
+  .ibx-row { display:grid; grid-template-columns:8.5rem minmax(0, 1fr) 8.5rem auto; gap:0.45rem;
+    align-items:center; padding:0.25rem 0; border-bottom:1px solid var(--line); }
+  .ibx-row:last-child { border-bottom:none; }
+  .ibx-row input[type=text] { width:100%; min-width:0; }
+  .ibx-pt { display:grid; grid-template-columns:4.5rem minmax(0, 1fr) auto auto; gap:0.6rem;
+    align-items:center; padding:0.3rem 0; border-bottom:1px solid var(--line); }
+  .ibx-pt:last-of-type { border-bottom:none; }
+  .ibx-pt img { width:4.5rem; height:4.5rem; object-fit:cover; border-radius:6px;
+    border:1px solid var(--line); display:block; }
+  .ibx-at { grid-column:2 / -1; display:flex; gap:0.5rem; align-items:center; flex-wrap:wrap;
+    font-size:0.85rem; }
+  .ibx-at select { max-width:16rem; }
+  .ibx-at input { width:4rem; }
+  .ibx-prev { position:sticky; top:calc(var(--header-h, 0px) + 0.8rem); }
+  .ibx-prev .infobox { float:none; width:100%; max-width:100%; margin:0; }
+</style>
+
+<div class="page-head">
+  <div class="row" style="gap:0.7rem; flex-wrap:wrap">
+    <h1 style="margin:0">Infobox</h1>
+    <a href="/world/{{ world.id }}/entity/{{ entity.id }}">{{ entity.name | named }}</a>
+    <span class="ph-sep"></span>
+    <button form="ibx-save">Save view</button>
+  </div>
+</div>
+
+<div class="ibx-tabs">
+  {% for v in views %}
+  <a class="pill{{ ' on' if v.id == current.id }}" href="{{ base }}?view={{ v.id }}"
+     >{{ v.name or ('Default' if loop.first else 'View ' ~ loop.index) }}{{ ' · first' if v.first and views | length > 1 }}</a>
+  {% endfor %}
+  <form method="post" action="{{ base }}/view/add" class="row" style="gap:0.35rem">
+    <input type="text" name="name" placeholder="New view" size="12" required>
+    <button class="quiet" title="A blank view">Add view</button>
+    <button class="quiet" name="copy_of" value="{{ current.id }}"
+            title="A copy of the view you are looking at">Duplicate view</button>
+  </form>
+</div>
+
+<div class="ibx">
+<div>
+  <form method="post" action="{{ base }}/save" id="ibx-save">
+    <input type="hidden" name="view" value="{{ current.id }}">
+    <div class="ibx-box">
+      <h2>View</h2>
+      <div class="row" style="gap:0.8rem; flex-wrap:wrap">
+        <input type="text" name="name" value="{{ current.name }}" placeholder="Default" size="22"
+               title="The tab readers see. Shown only when there is more than one view.">
+        <label><input type="checkbox" name="first" {{ 'checked' if current.first }}> Shown first</label>
+      </div>
+    </div>
+
+    <div class="ibx-box">
+      <h2>Fields <span class="muted" style="font-weight:400">{{ fields | length }}</span></h2>
+      {% for f in fields %}
+      <div class="ibx-row">
+        <input type="text" name="label_{{ f.key }}" value="{{ f.relabel }}" placeholder="{{ f.label }}"
+               title="Label. Blank keeps {{ f.label }}.">
+        <input type="text" name="value_{{ f.key }}" value="{{ f.over }}" placeholder="{{ f.value }}"
+               title="Value in this view. Blank keeps what the facts say.">
+        <span class="muted" style="font-size:0.8rem"
+              >{{ f.facts | length }} fact{{ '' if f.facts | length == 1 else 's' }}</span>
+        <label title="Leave this field out of this view"
+          ><input type="checkbox" name="hide_{{ f.key }}" {{ 'checked' if f.hide }}> Hidden</label>
+      </div>
+      {% else %}
+      <p class="muted" style="margin:0">None read from the facts yet. Type a property on a fact, or add a field below.</p>
+      {% endfor %}
+      <h2 style="margin-top:0.9rem">Own fields</h2>
+      <div id="ibx-custom">
+        {% for c in current.custom + [{'label': '', 'value': ''}] %}
+        <div class="ibx-row" style="grid-template-columns:8.5rem minmax(0, 1fr) auto">
+          <input type="text" name="custom_label" value="{{ c.label }}" placeholder="Label">
+          <input type="text" name="custom_value" value="{{ c.value }}" placeholder="Value">
+          <button type="button" class="ghost" title="Remove" onclick="this.parentElement.remove()">×</button>
+        </div>
+        {% endfor %}
+      </div>
+      <button type="button" class="quiet" style="margin-top:0.5rem" onclick="ibxAdd()">Add field</button>
+    </div>
+
+    <div class="ibx-box">
+      <h2>Portraits <span class="muted" style="font-weight:400">{{ portraits | length }}</span></h2>
+      {% for p in portraits %}
+      <div class="ibx-pt">
+        <img src="/portraits/{{ entity.id }}/{{ p.id }}" alt="">
+        <input type="text" name="caption_{{ p.id }}" value="{{ p.caption }}" placeholder="Caption">
+        <label><input type="checkbox" name="portrait_{{ p.id }}"
+          {{ 'checked' if not current.portraits or p.id in current.portraits }}> In this view</label>
+        <label title="Open on this one. With none chosen a reader gets one at random."
+          ><input type="radio" name="default_portrait" value="{{ p.id }}"
+          {{ 'checked' if current.default_portrait == p.id }}> Default</label>
+        <span class="ibx-at">
+          <label title="A section shows it beside its text. Gallery is the end of the article.">Shown in
+            <select name="section_{{ p.id }}">
+              <option value="">Infobox</option>
+              {% for s in sections %}<option value="{{ s }}"{{ ' selected' if p.at.section == s }}>{{ s }}</option>
+              {% endfor %}
+            </select></label>
+          <label title="The paragraph of that section it stands beside.">Paragraph
+            <input type="number" name="paragraph_{{ p.id }}" min="1" max="99" value="{{ p.at.paragraph or 1 }}"></label>
+        </span>
+      </div>
+      {% else %}
+      <p class="muted" style="margin:0">None. The category symbol shows instead.</p>
+      {% endfor %}
+      {% if portraits %}
+      <label style="display:block; margin-top:0.5rem"
+        ><input type="radio" name="default_portrait" value=""
+        {{ 'checked' if not current.default_portrait }}> Random</label>
+      {% endif %}
+    </div>
+
+    <div class="ibx-box">
+      <h2 title="Up to {{ key_limit }}. With none ticked, the {{ key_limit }} the text supports from the most passages.">Key relationships
+        <span class="muted" style="font-weight:400">{{ current.relationships | length or 'Automatic' }}</span></h2>
+      {% for r in rels %}
+      <label style="display:block; padding:0.15rem 0">
+        <input type="checkbox" name="rel" value="{{ r.id }}" class="ibx-rel"
+          {{ 'checked' if r.id in current.relationships }}>
+        {{ r.reads }} {{ r.other_name | named }}
+        <span class="muted" style="font-size:0.8rem">· {{ r.rank[0] }} passage{{ '' if r.rank[0] == 1 else 's' }}</span>
+      </label>
+      {% else %}
+      <p class="muted" style="margin:0">None recorded.</p>
+      {% endfor %}
+    </div>
+  </form>
+
+  <div class="ibx-box">
+    <h2>Add portrait</h2>
+    <form method="post" action="{{ base }}/portrait" enctype="multipart/form-data"
+          class="row" style="gap:0.5rem; flex-wrap:wrap" data-loading="Adding portrait">
+      <input type="hidden" name="view" value="{{ current.id }}">
+      <input type="file" name="portrait" accept="{{ exts | replace(' ', '') }}" required>
+      <input type="text" name="caption" placeholder="Caption" size="18">
+      <button class="quiet">Add portrait</button>
+    </form>
+    {% for p in portraits %}
+    <form method="post" action="{{ base }}/portrait/delete" class="inline"
+          onsubmit="return confirm('Remove this portrait? The file is deleted.')">
+      <input type="hidden" name="view" value="{{ current.id }}">
+      <input type="hidden" name="pid" value="{{ p.id }}">
+      <button class="quiet" style="margin-top:0.5rem">Remove {{ p.caption or ('portrait ' ~ loop.index) }}</button>
+    </form>
+    {% endfor %}
+  </div>
+
+  {% if views | length > 1 %}
+  <form method="post" action="{{ base }}/view/remove"
+        onsubmit="return confirm('Remove this view? Its portraits and the facts stay.')">
+    <input type="hidden" name="view" value="{{ current.id }}">
+    <button class="quiet">Remove view</button>
+  </form>
+  {% endif %}
+</div>
+
+<div class="ibx-prev">
+  <p class="muted" style="margin:0 0 0.4rem; font-size:0.8rem">Saved view</p>
+  <div class="infobox">
+    <div class="ib-title">{{ entity.name | named }}</div>
+    {% if preview.portrait is not none %}
+    <img src="/portraits/{{ entity.id }}/{{ preview.portrait }}" alt="">
+    {% endif %}
+    <table>
+      {% for r in preview.rows %}
+      <tr><th>{{ r.label }}</th><td>{{ r.value }}</td></tr>
+      {% endfor %}
+      {% for r in preview.rels %}
+      <tr><th>{{ r.reads }}</th><td>{{ r.other_name | named }}</td></tr>
+      {% endfor %}
+    </table>
+  </div>
+</div>
+</div>
+
+<script>
+function ibxAdd() {
+  const box = document.getElementById('ibx-custom');
+  const row = box.lastElementChild.cloneNode(true);
+  row.querySelectorAll('input').forEach(i => i.value = '');
+  box.appendChild(row);
+  row.querySelector('input').focus();
+}
+// At most {{ key_limit }} key relationships: a fourth tick is refused here,
+// and the server keeps the first {{ key_limit }} whatever is posted.
+document.addEventListener('change', ev => {
+  if (!ev.target.classList || !ev.target.classList.contains('ibx-rel')) return;
+  if (document.querySelectorAll('.ibx-rel:checked').length > {{ key_limit }})
+    ev.target.checked = false;
+});
+</script>
+{% endblock %}

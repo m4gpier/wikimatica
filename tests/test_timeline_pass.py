@@ -238,4 +238,84 @@ npage = c.get("/world/3/timeline").text
 assert "The city is founded." in npage
 print("notes-only world gets a clock OK")
 
+# ------------- THE ARC CARD SAYS BOTH ENDS, AND STAYS WHERE HE CAN SEE IT
+# HIS ASK, 2026-09-04, with a screenshot of a card showing only a status pill,
+# the question and "planted Ch 21":
+#
+#   1. *"always locked to the bottom of the window when the timeline view is
+#      visible (IE, it shouldn't go ABOVE or BELOW the limits of the thread
+#      window within the timeline)"*
+#   2. *"It says the thread open and thread payoff clearly and visibly, with
+#      when each happens and the citations it's using"*
+#
+# AND IT IS THE AUDIT SURFACE. Three of his eight closes that day were wrong -
+# a chapter-7 question paid off at chapter 38 by a line about somebody's
+# title - and NO lexical test separates those from the good ones: the worst
+# offender scored 1.00 on answer-to-line overlap, because the answer quoted
+# the line exactly. The line simply did not answer the QUESTION. What does
+# separate them is reading both ends at once.
+_tl = (Path(__file__).resolve().parent.parent / "wikimatica" / "templates"
+       / "timeline.html").read_text(encoding="utf-8")
+
+# STICKY, AND BOUNDED BY THE CHART. `position:sticky` pins it to the bottom of
+# the window while `.chart-panel` is on screen and stops at that panel's own
+# edges - which is exactly "not above or below the limits of the thread
+# window". `fixed` would have floated it over the rest of the page.
+assert "position:sticky" in _tl and "bottom:0.5rem" in _tl
+
+# BOTH ENDS, LABELLED, each carrying WHEN and the LINE.
+for _probe in ('class="arc-when">Opened', "Paid off", "arc-asked-at",
+               "arc-paid-at", "arc-answer"):
+    assert _probe in _tl, _probe
+# ...and the line travels with the bar rather than being fetched on hover.
+for _probe in ("data-asked=", "data-paid=", "data-answer=", "data-gap=",
+               "data-asked-ch=", "data-paid-idx="):
+    assert _probe in _tl, _probe
+
+# HOW LONG THE READER WAITED, because that is the one mechanical signal that
+# separated his good closes from his bad ones: 0 to 6 chapters against 14
+# and 31.
+assert "chapters later" in _tl and "answered in the same chapter" in _tl
+assert "arc-far" in _tl, "a long wait is marked, not hidden"
+
+# AND THE ROUTE HANDS IT ALL OVER, off `citations.role` - `source` is where
+# the thread was asked and `payoff` is what answered it.
+_mi = (Path(__file__).resolve().parent.parent / "wikimatica" / "routers"
+       / "misc.py").read_text(encoding="utf-8")
+assert '"asked_line"' in _mi and '"paid_line"' in _mi and '"gap"' in _mi
+print("the arc card is pinned to the chart, and says what was asked, what "
+      "answered it, where each is and how long the wait was OK")
+
+# ---------------- A RETIRED THREAD IS FOLDED AWAY, NOT DROPPED (2026-09-06)
+# The chart excluded `status='obsolete'` outright, for the good reason that a
+# retired thread is not an arc. Then a 24B run retired 33 of 89 in one pass
+# and this screen - the one he reads threads on - simply had fewer bars and
+# said nothing about it. His report: a thread he knew the book had answered
+# was not there. RENDERED, so the query, the flag, the class and the toggle
+# have to agree in one place rather than four.
+con.execute("INSERT INTO threads (story_id, description, planted_chapter, "
+            "resolved_chapter, thread_state, status) "
+            "VALUES (1,'Will Rell reach the coast?',?,?,'paid_off','canon')",
+            (chs[0], chs[2]))
+con.execute("INSERT INTO threads (story_id, description, planted_chapter, "
+            "thread_state, status) VALUES (1,?,?,'open','obsolete')",
+            ("What is Rell going to do about the fire?", chs[1]))
+con.commit()
+tpage = c.get("/world/1/timeline").text
+
+assert "Will Rell reach the coast?" in tpage
+assert "What is Rell going to do about the fire?" in tpage, \
+    "the retired thread must still be ON the chart - it was the one he went " \
+    "looking for and could not find"
+assert 'class="arc-row retired"' in tpage, "and marked as retired"
+assert 'Retired · 1' in tpage, \
+    "a total on the surface: a count computed and not rendered is a bug"
+assert "paid off · 1" in tpage and "open · 0" in tpage, \
+    "retired is its own number - it is not an open question and the book " \
+    "never answered it"
+assert tpage.index("Will Rell reach the coast?") < tpage.index(
+    "What is Rell going to do about the fire?"), \
+    "retired bars stay in reading order among the rest, not in a second list"
+print("a retired thread is on the chart, marked, counted and folded away OK")
+
 print("all timeline-pass tests passed")

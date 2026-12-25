@@ -15,7 +15,7 @@ db.init()
 
 from fastapi.testclient import TestClient
 
-from wikimatica import authority, web
+from wikimatica import authority, review, web
 from wikimatica.app import app
 
 c = TestClient(app)
@@ -49,14 +49,21 @@ for i in range(4):                                    # facts newer than the pag
     con.execute("INSERT INTO facts (entity_id, chapter_id, statement, created_at) "
                 "VALUES (?, ?, ?, ?)", (written, ch1, f"Tolvar fact {i}.", 2000 + i))
 # Ruling-side work: a queued entity, a proposal, a pending alias.
-pend = entity("Newcomer", status="pending_approval")
+pend = entity("Newcomer", status="provisional")
 con.execute("INSERT INTO facts (entity_id, chapter_id, statement, created_at) "
             "VALUES (?, ?, 'Rell guards the gate.', ?)", (busy, ch1, time.time()))
 fid = con.execute("SELECT last_insert_rowid() AS id").fetchone()["id"]
 authority.propose(con, 1, "fact", fid, "obsolete", reason="stale")
-con.execute("INSERT INTO aliases (entity_id, alias, approved) VALUES (?, 'Rellik', 0)",
+con.execute("INSERT INTO aliases (entity_id, alias, approved, status) VALUES (?, 'Rellik', 0, 'provisional')",
             (busy,))
 con.commit()
+assert "3 stubs" in c.get("/world/1/wiki").text
+assert "3 stubs" in c.get("/").text
+retired = entity("Retired", "obsolete")
+con.execute("INSERT INTO pages (entity_id, kind, html, generated_at) "
+            "VALUES (?, 'stub', '', 1000)", (retired,))
+con.commit()
+assert "3 stubs" in c.get("/").text and "3 stubs" in c.get("/world/1/wiki").text
 
 # --- the page lists every kind of run-work, with launchers ---
 page = c.get("/world/1/todo").text
@@ -77,7 +84,7 @@ print("to-run page lists the work OK")
 captured = {}
 
 
-def fake_start(world_id, entity_ids, model, override):
+def fake_start(world_id, entity_ids, model, override, **kw):
     captured.update(ids=list(entity_ids), model=model)
     return 91
 
@@ -97,9 +104,26 @@ assert "Needs your ruling" in dash and "Needs a run" in dash
 assert "New entities" in dash and "Newcomer" in dash          # queue preview
 assert "Proposed updates" in dash and "mark obsolete" in dash  # proposal preview
 assert "New aliases" in dash and "Rellik" in dash              # alias preview
-assert "Rule on these" in dash and "See everything to run" in dash
+# ONE NAME PER DESTINATION (his rule 1): the link to the queue reads
+# "Queue" wherever it is written, not "Rule on these" here and
+# "Rule on what is waiting" on the run page.
+assert "See everything to run" in dash
+assert ">Queue" in dash
+# THE CLASSIC QUEUE LEFT THE NAV, which is where the dashboard got this
+# link (rule 1: one name per destination, and it was a fourth queue
+# name). The route stays and the Queue page links to it until P8.
 assert "/world/1/queue" in dash
 print("dashboard shows queue + proposals OK")
+
+# The previous approval flag and the current Queue ruling can disagree.
+con.executemany("INSERT INTO aliases (entity_id, alias, approved, status) "
+                "VALUES (?, ?, 1, 'provisional')",
+                [(busy, f"Old spelling {i}") for i in range(20)])
+con.execute("INSERT INTO aliases (entity_id, alias, approved, status) "
+            "VALUES (?, 'Resolved', 0, 'canon')", (busy,))
+con.commit()
+assert len(review.pending(con, 1, kind="alias")) == 21
+assert authority.queue_load(con, 1)["aliases"] == 21
 
 # --- the decisions tally equals what the Queue actually holds ---
 # A dedup proposal whose keeper was already retired can never be ruled on:
@@ -117,10 +141,8 @@ con.commit()
 assert len(authority.pending(con, 1)) == 1, "the moot pair must not render"
 queue_items = (len(authority.pending(con, 1))
                + con.execute("SELECT COUNT(*) n FROM entities WHERE world_id=1 "
-                             "AND status='pending_approval'").fetchone()["n"]
-               + con.execute("SELECT COUNT(*) n FROM aliases a JOIN entities e "
-                             "ON a.entity_id=e.id WHERE e.world_id=1 AND a.approved=0 "
-                             "AND e.status != 'pending_approval'").fetchone()["n"])
+                             "AND status='provisional'").fetchone()["n"]
+               + len(review.pending(con, 1, kind="alias")))
 dash = c.get("/world/1").text
 tile = dash.split('title="Everything on the Queue page:')[1][:300]
 assert '<span class="n">%d</span>' % queue_items in tile, (queue_items, tile)
@@ -133,9 +155,10 @@ assert '<span class="n">%d</span>' % queue_items in tile, "a flag must not chang
 # EVERY number the dashboard shows about the Queue is the same number: the
 # stats row is inventory only, and the workbench button uses the tally.
 assert "in the queue" not in dash, "the inventory row must not re-count the queue"
-assert "%d awaiting your ruling" % queue_items in dash
+assert f"{queue_items} decisions waiting" in dash
+assert 'href="/queue"' not in dash
 import re as _re
-for n in _re.findall(r'href="/world/1/queue"[^>]*>\s*(\d+)', dash):
+for n in _re.findall(r'href="/world/1/queue/classic"[^>]*>\s*(\d+)', dash):
     assert int(n) == queue_items, (n, queue_items)
 
 # ONE source of truth: authority.queue_load. The library card reads the same
@@ -166,9 +189,9 @@ print("decisions tally matches the Queue; moot proposals pruned OK")
 
 # --- an all-clear world offers no phantom work ---
 con.execute("UPDATE chapters SET last_extracted_hash=content_hash")
-con.execute("DELETE FROM entities WHERE status='pending_approval'")
+con.execute("DELETE FROM entities WHERE status='provisional'")
 con.execute("DELETE FROM proposals")
-con.execute("UPDATE aliases SET approved=1")
+con.execute("UPDATE aliases SET approved=1, status='canon'")
 # Written AFTER every fact, or the articles are legitimately out of date —
 # the facts above carry real wall-clock timestamps.
 future = time.time() + 3600

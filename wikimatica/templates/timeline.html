@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "_picker.html" import picker %}
 {% from "_filterbar.html" import filter_bar %}
 {% from "_charts.html" import pacing_strip, lifeline_chart %}
 {% block title %}Timeline · {{ world.name }}{% endblock %}
@@ -13,6 +14,16 @@
 <p class="muted" style="margin:0.2rem 0 0.6rem">Everything that happens, in reading
 order and on the in-world clock. Names link to articles; chapter headers open the
 chapter page.</p>
+{# THE THREADMARK PASS, his ask: a button HERE that closes what the book has
+   already answered. Same route, same run modal and same pass as the button on
+   the Threads screen — two ways in, one implementation, so what it may do
+   without asking stays the profile's business in both.
+
+   It sits above the fold because the count is the point: "63 still open" on a
+   95-chapter book is the thing worth acting on, and a timeline is where you
+   notice it. #}
+{{ pass_button(world.id, "threads", open_threads, closed_threads) }}
+
 <p class="toc-inline" id="tl-toc"></p>
 <p class="muted" id="tl-arrange-hint" style="margin:0 0 0.6rem; font-size:0.85rem">
   Drag the cards into the order you want, then press Done. The order is
@@ -117,6 +128,12 @@ chapter page.</p>
   .arc-bar.open { background:linear-gradient(90deg, var(--stale) 60%, transparent);
     border-radius:4px 0 0 4px; }
   .arc-bar.abandoned { background:var(--ink-soft); opacity:0.45; }
+  /* RETIRED IS STILL THERE AND CLEARLY PAST, the same treatment the Threads
+     screen gives the same rows: folded away by default, muted rather than
+     recoloured, because the wording is what he reads to decide whether the
+     ruling was wrong. */
+  .chart-plot:not(.show-retired) .arc-row.retired { display:none; }
+  .arc-bar.retired { background:var(--line); opacity:0.55; }
   .arc-bar:hover { outline:2px solid var(--paper); box-shadow:0 0 0 3px var(--accent-ink); }
   /* A page's own actions are buttons, not parenthetical asides: (manage) was
      a 0.8rem afterthought beside the heading, and threads are where an author
@@ -127,9 +144,26 @@ chapter page.</p>
   .tl-action:hover { text-decoration:none; filter:brightness(1.08); }
   /* The hovered thread gets a card, not a stray line of muted text: status,
      the sentence itself, and where it was planted and paid off. */
+  /* PINNED TO THE BOTTOM OF THE WINDOW WHILE THE CHART IS ON SCREEN (his
+     ask, 2026-09-04) - and no further. `sticky` bounds it to `.chart-panel`,
+     so it never rides above the chart or below it: the card is only ever
+     where the bars are. */
   .arc-info { border:1px solid var(--line); border-left:3px solid var(--accent);
     border-radius:6px; background:var(--side-bg); padding:0.55rem 0.8rem;
-    margin:0.7rem 0 0; min-height:4.2rem; }
+    margin:0.7rem 0 0; min-height:4.2rem;
+    position:sticky; bottom:0.5rem; z-index:4;
+    box-shadow:0 -6px 14px -8px rgba(0,0,0,0.55); }
+  /* BOTH ENDS, LABELLED. A status pill and a chapter number said a thread
+     was answered without saying what answered it. */
+  .arc-info .arc-end { display:grid; grid-template-columns:auto 1fr;
+    gap:0.15rem 0.6rem; margin-top:0.4rem; align-items:baseline; }
+  .arc-info .arc-when { font-family:"IBM Plex Mono",monospace;
+    font-size:0.68rem; letter-spacing:0.06em; text-transform:uppercase;
+    color:var(--ink-soft); white-space:nowrap; }
+  .arc-info .arc-line { margin:0; font-size:0.86rem; line-height:1.4; }
+  .arc-info .arc-answer { margin:0.35rem 0 0; font-size:0.9rem;
+    border-left:2px solid var(--accent); padding-left:0.55rem; }
+  .arc-info .arc-far { color:var(--stale); }
   .arc-info .arc-idle { margin:0; color:var(--ink-soft); font-size:0.88rem; }
   .arc-info .arc-head { display:flex; align-items:center; gap:0.5rem;
     flex-wrap:wrap; margin-bottom:0.3rem; }
@@ -144,6 +178,14 @@ chapter page.</p>
   <span class="pill ok">paid off · {{ arc_counts.paid_off }}</span>
   <span class="pill warn">open · {{ arc_counts.open }}</span>
   {% if arc_counts.abandoned %}<span class="pill">abandoned · {{ arc_counts.abandoned }}</span>{% endif %}
+  {#- A TOGGLE SAYS WHAT IS BEHIND IT. These are the threads the reread ruled
+      were never questions; they are not arcs, but a chart that simply has
+      fewer bars than the record has threads reads as a chart that lost
+      them. -#}
+  {% if arc_counts.retired %}
+  <button type="button" class="pill" id="arc-retired" aria-pressed="false"
+     title="Threads the reread ruled were never questions. They keep their evidence and can be put back on the Threads screen.">Retired · {{ arc_counts.retired }}</button>
+  {% endif %}
   <a class="tl-action" href="/world/{{ world.id }}/threads">Manage threads →</a>
   <span class="muted">one bar per plot thread, planted → paid off</span>
 </div>
@@ -151,17 +193,23 @@ chapter page.</p>
   <div class="chart-ticks">
     {% for t in ticks %}<span style="left:{{ t.pct }}%">{{ t.label }}</span>{% endfor %}
   </div>
-  <div class="chart-plot">
+  <div class="chart-plot" id="arc-plot">
     {% for t in ticks %}<div class="chart-grid" style="left:{{ t.pct }}%"></div>{% endfor %}
     {% for g in arcs %}
     {% if arcs | length > 1 %}<div class="arc-story">{{ g.story }}</div>{% endif %}
     {% for t in g.threads %}
-    <div class="arc-row">
-      <a class="arc-bar {{ t.status }}"
+    <div class="arc-row{{ ' retired' if t.retired }}">
+      <a class="arc-bar {{ 'retired' if t.retired else t.thread_state }}"
          href="/world/{{ world.id }}/chapter/{{ t.chapter_id }}"
          style="left:{{ 100 * t.p / n_chapters }}%; width:{{ 100 * (((t.r - t.p + 1) if t.r is not none else (n_chapters - t.p)) / n_chapters) }}%"
-         data-desc="{{ t.desc }}" data-status="{{ t.status }}"
+         data-desc="{{ t.desc }}" data-status="{{ 'retired' if t.retired else t.thread_state }}"
          data-plant="{{ t.p_label }}" data-payoff="{{ t.r_label or '' }}"
+         data-asked="{{ t.asked_line }}" data-asked-ch="{{ t.asked_ch or '' }}"
+         data-asked-idx="{{ t.asked_idx if t.asked_idx is not none else '' }}"
+         data-paid="{{ t.paid_line }}" data-paid-ch="{{ t.paid_ch or '' }}"
+         data-paid-idx="{{ t.paid_idx if t.paid_idx is not none else '' }}"
+         data-answer="{{ t.answer or '' }}"
+         data-gap="{{ t.gap if t.gap is not none else '' }}"
          {% if arcs | length > 1 %}data-story="{{ g.story }}"{% endif %}></a>
     </div>
     {% endfor %}
@@ -176,6 +224,17 @@ chapter page.</p>
         <span class="muted arc-story" style="margin:0; letter-spacing:0.08em"></span>
       </div>
       <p class="arc-desc"></p>
+      <div class="arc-end">
+        <span class="arc-when">Opened</span>
+        <span><a class="arc-asked-at"></a>
+          <span class="arc-line arc-asked"></span></span>
+      </div>
+      <div class="arc-end arc-paid-wrap" hidden>
+        <span class="arc-when">Paid off</span>
+        <span><a class="arc-paid-at"></a>
+          <span class="arc-line arc-paid"></span></span>
+      </div>
+      <p class="arc-answer" hidden></p>
       <p class="arc-meta"></p>
     </div>
   </div>
@@ -188,7 +247,20 @@ chapter page.</p>
   const idle = info.querySelector('.arc-idle');
   const body = info.querySelector('.arc-body');
   const STATUS = {paid_off: ['paid off', 'ok'], open: ['still open', 'warn'],
-                  abandoned: ['abandoned', '']};
+                  abandoned: ['abandoned', ''], retired: ['retired', '']};
+  // Retired arcs are in the chart and hidden, so the toggle shows them
+  // where they belong - in reading order among the rest - rather than in a
+  // second list that would have to agree with this one about what a bar is.
+  const retiredBtn = document.getElementById('arc-retired');
+  if (retiredBtn) retiredBtn.addEventListener('click', () => {
+    const plot = document.getElementById('arc-plot');
+    const on = plot.classList.toggle('show-retired');
+    // `.pill.on` is the app's own "this filter is in force" state, filled
+    // rather than tinted because a border colour alone does not carry across
+    // a row of pills.
+    retiredBtn.classList.toggle('on', on);
+    retiredBtn.setAttribute('aria-pressed', on ? 'true' : 'false');
+  });
   const coarse = matchMedia('(pointer: coarse)').matches;
   let lastTapped = null;
   function show(bar, tail) {
@@ -198,10 +270,52 @@ chapter page.</p>
     st.textContent = label;
     info.querySelector('.arc-story').textContent = bar.dataset.story || '';
     info.querySelector('.arc-desc').textContent = bar.dataset.desc;
-    const meta = ['planted ' + bar.dataset.plant];
-    if (bar.dataset.payoff) meta.push('paid off ' + bar.dataset.payoff);
+    // BOTH ENDS, EACH WITH WHERE IT IS AND THE LINE ITSELF (his ask). A
+    // chapter number alone said a thread was answered without saying what
+    // answered it - and three of his eight closes were wrong in a way only
+    // the two lines side by side makes visible.
+    const world = {{ world.id }};
+    function end(atSel, lineSel, ch, idx, label, text) {
+      const at = info.querySelector(atSel);
+      at.textContent = label || '';
+      if (ch) {
+        at.href = '/world/' + world + '/chapter/' + ch
+          + (idx === '' ? '' : '#s' + idx);
+      } else {
+        at.removeAttribute('href');
+      }
+      info.querySelector(lineSel).textContent = text ? ' — ' + text : '';
+    }
+    end('.arc-asked-at', '.arc-asked', bar.dataset.askedCh,
+        bar.dataset.askedIdx, bar.dataset.plant, bar.dataset.asked);
+    const paid = info.querySelector('.arc-paid-wrap');
+    paid.hidden = !bar.dataset.payoff;
+    if (bar.dataset.payoff) {
+      end('.arc-paid-at', '.arc-paid', bar.dataset.paidCh,
+          bar.dataset.paidIdx, bar.dataset.payoff, bar.dataset.paid);
+    }
+    const ans = info.querySelector('.arc-answer');
+    ans.hidden = !bar.dataset.answer;
+    ans.textContent = bar.dataset.answer || '';
+    // HOW LONG THE READER WAITED. His five right closes were 0 to 6 chapters
+    // apart and two of his three wrong ones were 14 and 31, so a long wait is
+    // worth looking at rather than hiding.
+    const meta = [];
+    if (bar.dataset.gap !== '') {
+      const g = +bar.dataset.gap;
+      // A NEGATIVE GAP IS AN ANSWER THE READER MISSED: the book settled it
+      // before the question was raised, and the close says so rather than
+      // claiming a payoff that came later.
+      meta.push(g === 0 ? 'answered in the same chapter'
+        : g < 0 ? 'answered ' + (-g) + (g === -1 ? ' chapter' : ' chapters')
+                  + ' earlier, before it was asked'
+        : g + (g === 1 ? ' chapter later' : ' chapters later'));
+    }
     if (tail) meta.push(tail);
-    info.querySelector('.arc-meta').textContent = meta.join('  ·  ');
+    const m = info.querySelector('.arc-meta');
+    m.textContent = meta.join('  ·  ');
+    m.classList.toggle('arc-far', bar.dataset.gap !== ''
+      && +bar.dataset.gap > 8);
     idle.hidden = true;
     body.hidden = false;
   }
@@ -1688,14 +1802,9 @@ story's relative markers ("three months earlier") count back from.</p>
         class="inline row" style="gap:0.4rem"
         title="Relative markers ('N months earlier') count back from this chapter's present">
     <label class="muted" style="font-size:0.82rem">{{ s.name }} · time base</label>
-    <select name="chapter_id" style="max-width:20rem; font-size:0.85rem">
-      <option value="">— first chapter —</option>
-      {% for c in s.chapters %}
-      <option value="{{ c.id }}"
-        {{ 'selected' if s.base and s.base.explicit and s.base.chapter_id == c.id }}>
-        Ch {{ c.ordinal }}{% if c.title %} · {{ c.title }}{% endif %}</option>
-      {% endfor %}
-    </select>
+    {{ picker('chapter_id', 'chapter', world_id=world.id,
+                value=(s.base.chapter_id if s.base and s.base.explicit else None),
+                label='First chapter', placeholder='Start the clock at…') }}
     <button class="quiet">Set</button>
   </form>
   {% endfor %}
@@ -1871,7 +1980,7 @@ document.getElementById('life-list').addEventListener('wmfilter', () => {
   <span style="position:absolute; left:-1.65rem; top:0.35rem; width:0.7rem; height:0.7rem;
         border-radius:50%; background:var(--accent)"></span>
   <h2 style="margin:0 0 0.25rem; border:none; padding:0">
-    <a href="/world/{{ world.id }}/chapter/{{ r.id }}">Ch {{ r.ordinal }}{% if r.title %} · {{ r.title }}{% endif %}</a>
+    <a href="/world/{{ world.id }}/chapter/{{ r.id }}">Ch {{ chapter_no(r) }}{% if r.title %} · {{ r.title }}{% endif %}</a>
     <small class="muted" style="font-family:'Source Sans 3',sans-serif; font-weight:400; font-size:0.8rem">
       {{ r.work_title }}{% if r.story_name != 'Main' %} · {{ r.story_name }}{% endif %}</small>
   </h2>
@@ -1881,7 +1990,7 @@ document.getElementById('life-list').addEventListener('wmfilter', () => {
     {% for f in r.firsts %}
     <span class="pill" data-type="{{ f.type }}" data-eid="{{ f.id }}"
           title="first mentioned in this chapter"><a
-      href="/world/{{ world.id }}/entity/{{ f.id }}">{{ f.name }}</a>
+      href="/world/{{ world.id }}/entity/{{ f.id }}">{{ f.name | named }}</a>
       <small class="muted">{{ f.type }}</small></span>
     {% endfor %}
   </div>

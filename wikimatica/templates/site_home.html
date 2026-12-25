@@ -1,0 +1,71 @@
+{% extends "site_base.html" %}
+{% block page_kind %}home{% endblock %}
+{% block content %}
+<section class="intro">
+  <h1>{{ site_title }}</h1>
+  {% if welcome %}<p>{{ welcome }}</p>{% endif %}
+</section>
+
+{% if spotlight %}
+<section class="spot" id="wm-spot" aria-label="Featured articles">
+  {% for e in spotlight %}
+  <article class="slide"{% if not loop.first %} hidden{% endif %}>
+    <a class="art" href="a/{{ e.slug }}.html" tabindex="-1" aria-hidden="true">
+      {%- if e.portrait %}<img src="{{ e.portrait }}" alt=""{{ ' class="cut"' | safe if e.cut }}>{% else %}{{ sym(e.symbol) | safe }}{% endif -%}
+    </a>
+    <div class="text">
+      <div class="eyebrow">Featured</div>
+      <h2><a href="a/{{ e.slug }}.html">{{ e.name | named }}</a></h2>
+      {% if e.summary %}<p>{{ e.summary }}</p>{% endif %}
+      <a href="a/{{ e.slug }}.html">Read article</a>
+    </div>
+  </article>
+  {% endfor %}
+  {% if spotlight | length > 1 %}
+  <div class="controls">
+    <span class="count"></span>
+    <button type="button" class="prev" aria-label="Previous">‹</button>
+    <button type="button" class="pause" aria-pressed="false">Pause</button>
+    <button type="button" class="next" aria-label="Next">›</button>
+  </div>
+  {% endif %}
+</section>
+{% endif %}
+
+{% if guide %}
+<section class="guide" aria-label="World guide">
+  {% for c in guide %}
+  <div class="shelf">
+    <a class="art{{ ' drawn' if c.art }}" href="all.html?c={{ c.key | urlencode }}" tabindex="-1" aria-hidden="true">
+      {%- for e in c.art %}<img src="{{ e.portrait }}" alt=""{{ ' class="cut"' | safe if e.cut }} loading="lazy">{% else %}{{ sym(c.symbol) | safe }}{% endfor -%}
+    </a>
+    <h2><a href="all.html?c={{ c.key | urlencode }}">{{ sym(c.symbol) | safe }}{{ c.label }}<small>{{ c.count }}</small></a></h2>
+    <ul>
+      {% for e in c.top[:guide_links] %}
+      <li><a href="a/{{ e.slug }}.html">{{ e.name | named }}</a></li>
+      {% endfor %}
+      {% if c.count > guide_links %}<li><a href="all.html?c={{ c.key | urlencode }}">All {{ c.count }}</a></li>{% endif %}
+    </ul>
+  </div>
+  {% endfor %}
+</section>
+{% endif %}
+
+<section class="also">
+  <h2>More to explore</h2>
+  {% for c in others %}
+  <a href="all.html?c={{ c.key | urlencode }}">{{ sym(c.symbol) | safe }}{{ c.label }} · {{ c.count }}</a>
+  {% endfor %}
+  {% for n in nav %}
+  <a href="{{ n.href }}"{% if n.kind == 'link' %} rel="noopener"{% endif %}>{{ n.label }}</a>
+  {% endfor %}
+  <a href="all.html">{{ sym('all') | safe }}All articles · {{ total }}</a>
+</section>
+
+{% if corner %}
+<section class="corner">
+  <div class="eyebrow">From the author</div>
+  <p>{{ corner }}</p>
+</section>
+{% endif %}
+{% endblock %}

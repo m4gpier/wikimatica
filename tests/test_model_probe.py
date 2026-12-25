@@ -1,4 +1,4 @@
-"""Setup's task-model probe: a model id the backend LISTS but refuses to
+﻿"""Setup's task-model probe: a model id the backend LISTS but refuses to
 serve must be flagged before the first run, and the verdict must be cached."""
 import json
 import sys
@@ -6,11 +6,21 @@ import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+# Run on its own, this would reach a real backend: the preflight route rebuilds
+# its backend from settings, without the fake transport.
+import _offline  # noqa: E402,F401
 
 import wikimatica.db as db
 
 db.DB_PATH = Path(tempfile.mkdtemp()) / "t.db"
 db.init()
+# CALL LOGS GO TO A TEMP DIR TOO (2026-09-06): a real provider class logs
+# every complete(), and without this the suite wrote hundreds of test
+# records into the developer's live call_logs/ - crowding out the evidence
+# of his own runs at LOG_KEEP. Same discipline as DB_PATH, same reason.
+from wikimatica.providers import base as _pbase_iso  # noqa: E402
+
+_pbase_iso.LOG_DIR = Path(tempfile.mkdtemp()) / "call_logs"
 
 import httpx
 
@@ -61,7 +71,7 @@ by_name = {c["check"]: c for c in checks}
 assert len(checks) == 2, checks
 assert not by_name["model_callable:gemini-2.5-flash"]["ok"], checks
 assert by_name["model_callable:gemini-3.7-flash"]["ok"], checks
-# Two generations, one per distinct task model — the duplicate utility model
+# Two generations, one per distinct task model â€” the duplicate utility model
 # must not cost a third call.
 assert len([c for c in calls if "generateContent" in c]) == 2, calls
 # The failure names the retirement and points at where to fix it, rather than
@@ -117,7 +127,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 from wikimatica.app import app  # noqa: E402
 
 calls.clear()
-page = TestClient(app).get("/setup?step=3").text
+page = TestClient(app).get("/setup?step=4").text
 assert 'id="probe-rows"' in page, "probe container missing from step 3"
 assert "/setup/probe.json" in page, "step 3 never asks for the probe"
 assert not [c for c in calls if "generateContent" in c], calls

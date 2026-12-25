@@ -1,6 +1,18 @@
 {% extends "base.html" %}
 {% block title %}Run #{{ run.id }} · {{ world.name }}{% endblock %}
 {% block content %}
+<style>
+  .did-card { border-left:3px solid var(--accent) }
+  .did-purpose { margin:0 0 0.5rem; color:var(--muted) }
+  .did-head { margin:0; display:flex; flex-wrap:wrap; gap:0.4rem;
+              align-items:center }
+  .did-more { margin-top:0.6rem }
+  .did-more > summary { cursor:pointer; color:var(--accent) }
+  .did-group { margin-top:0.7rem }
+  .did-group h4 { margin:0 0 0.2rem; font-size:0.9rem }
+  .did-group ul { margin:0; padding-left:1.1rem }
+  .did-group li { margin:0.1rem 0 }
+</style>
 <p style="margin:0"><a href="/world/{{ world.id }}/runs">&larr; all runs</a></p>
 {# Swapped in place by the poller below while the run is live — no page
    reloads, scroll position kept. #}
@@ -9,6 +21,8 @@
   <h1 style="margin:0">Run #{{ run.id }} · {{ run.kind }}</h1>
   <span class="pill" title="{{ run.model }}">{{ nick(run.model) }}</span>
   <span class="pill {{ 'ok' if run.status == 'done' else ('bad' if run.status == 'failed' else 'warn') }}">{{ run.status }}</span>
+  {% if run.detail.parallel %}<span class="pill"
+    title="Citation reads run side by side on this backend">{{ run.detail.parallel }} at a time</span>{% endif %}
   {% if run.status == 'running' and not run.detail.stopping %}
   <form method="post" action="/world/{{ world.id }}/runs/{{ run.id }}/stop" class="inline"
         onsubmit="return confirm('Stop this run? In-flight LLM calls are killed; finished chapters are kept.')">
@@ -16,6 +30,27 @@
   </form>
   {% elif run.detail.stopping and run.status == 'running' %}
   <span class="pill warn">stopping…</span>
+  {# THE ESCALATION (his ask 2026-09-09): only offered once Stop is already
+     in flight, for a run that is not answering it. #}
+  <form method="post" action="/world/{{ world.id }}/runs/{{ run.id }}/force_stop" class="inline"
+        onsubmit="return confirm('Force stop? The run is abandoned where it stands — anything mid-flight is lost. Chapters already written are kept.')">
+    <button class="danger" title="Marks the run stopped now and abandons it — anything mid-flight is lost">Force stop</button>
+  </form>
+  {% endif %}
+  {# FINISH, where the run never reached it (plan 5.3). Every whole-book pass
+     is gated on the run not having been stopped, and three of his four runs
+     were stopped — so the pass that closes threads had never executed once.
+     A completed scan chains these; this is the way in for one that did not. #}
+  {% if offer_finish %}
+  <form method="post" action="/world/{{ world.id }}/runs/finish" class="inline"
+        data-run-modal="Finishing: the passes that read the whole book"
+        data-run-done="run" data-run-done-label="See what it found">
+    <button title="Run the passes a completed scan would have run: the book sweep for
+names no single chapter was about, the thread reread, the payoff question over
+every open thread, the scoring, the oversight sweep and the mechanical tidy.
+This scan was stopped, so none of them has run.">FINISH THE BOOK PASSES</button>
+  </form>
+  <span class="muted" style="font-size:0.85rem">{{ open_threads }} thread{{ '' if open_threads == 1 else 's' }} still open</span>
   {% endif %}
   {# Everything this run did, as one readable file, and the folder opened on
      it. Sits with the pills because that is where the run's identity is. #}
@@ -31,13 +66,67 @@
   </form>
 </div>
 
+{# WHAT THIS RUN WAS FOR, AND WHAT IT ACTUALLY DID (his note 2026-09-03).
+   Its own box, above the working numbers, because the working numbers are
+   the SCAN's vocabulary: a census showed "1/1 chapters · 0 new entities ·
+   0 facts" while its own log said it had counted 102 names and ruled 4, so
+   the summary read as a run that achieved nothing. #}
+<div class="card did-card">
+  {% if did.purpose %}<p class="did-purpose">{{ did.purpose }}</p>{% endif %}
+  {% if did.kinds %}
+    <p class="did-head">
+      {# THE OVERVIEW NUMBER IS A SUMMARY, and it was computed and never
+         rendered — the pills said 1 entity and 12 facts and nothing said 13.
+         His rule 2026-09-03: overview numbers are summaries, and no number
+         is hidden. #}
+      <b>Created — {{ did.total }}</b>
+      {% for k in did.kinds %}<span class="pill">{{ k.count }} {{ k.label }}</span>{% endfor %}
+    </p>
+    <details class="did-more">
+      <summary>More info</summary>
+      {% for k in did.kinds %}
+      <div class="did-group">
+        <h4>{{ k.count }} {{ k.label }}</h4>
+        <ul>
+          {% for item in k.sample %}
+          <li>{% if item.href %}<a href="{{ item.href }}">{{ item.label }}</a>
+              {% else %}{{ item.label }}{% endif %}</li>
+          {% endfor %}
+          {% if k.more %}<li class="muted">…and {{ k.more }} more</li>{% endif %}
+        </ul>
+      </div>
+      {% endfor %}
+      {# THE QUEUE IS WHERE MOST OF IT IS RULED ON. A scan proposes; nothing
+         it made is canon until he says so, and the run page is exactly where
+         he is when he wants to go and do that. #}
+      <p class="muted" style="margin-bottom:0">
+        <a href="/world/{{ world.id }}/queue">Queue →</a>
+      </p>
+    </details>
+  {% elif run.status in ('done', 'stopped') %}
+    <p class="did-head muted"><b>Created</b> — 0</p>
+  {% endif %}
+</div>
+
 <div class="card">
   <div class="row mono" style="gap:2rem">
-    <span>{{ run.detail.done or 0 }}/{{ run.detail.total or 0 }} chapters</span>
+    {# THE UNIT IS THE RUN'S OWN. This said "chapters" for every kind, so a
+       generate reported "0/1 chapters" for an article (his report,
+       2026-09-03). `runner.UNIT` is the one place that names them. #}
+    {% if run.detail.total %}
+    <span>{{ run.detail.done or 0 }}/{{ run.detail.total or 0 }}
+      {{ run_unit(run.kind) }}</span>
+    {% endif %}
     <span>{{ "{:,}".format(totals.input) }} in / {{ "{:,}".format(totals.output) }} out</span>
     <span>{{ "%.0f" | format(totals.seconds) }}s total</span>
+    {# THE SCAN'S OWN TWO NUMBERS, and only on a run that has them. They are
+       counted off the per-chapter events, so on a census, a generate or a
+       Finish they were always going to read zero — which is not the same
+       sentence as "this run achieved nothing" and was being read as one. #}
+    {% if totals.entities or totals.facts %}
     <span>{{ totals.entities }} new entities</span>
     <span>{{ totals.facts }} facts</span>
+    {% endif %}
   </div>
   {% if run.detail.current %}
   <p class="muted" style="margin-bottom:0">extracting now: {{ run.detail.current | join(', ') }}</p>
@@ -60,10 +149,20 @@
     <td class="mono">{% if e.seconds is not none %}{{ "%.0f" | format(e.seconds) }}s{% endif %}</td>
     <td class="mono">{{ "{:,}".format(e.input_tokens) }} / {{ "{:,}".format(e.output_tokens) }}</td>
     <td class="mono muted">
-      {%- if e.stats.new_entities is defined -%}
-        {{ e.stats.new_entities }} ent · {{ e.stats.facts }} facts · {{ e.stats.aliases }} aliases · {{ e.stats.threads }} threads
-      {%- elif e.stats.lint_violations is defined -%}
+      {#- AN ARTICLE FIRST. It carries `calls` now — a generate showed 0/0
+          tokens because its event never recorded what it spent — and `calls`
+          used to be the marker for a CHAPTER, so the chapter branch would
+          have claimed it and rendered four undefined counts. The most
+          specific marker wins. -#}
+      {%- if e.stats.lint_violations is defined -%}
+        {%- if e.stats.calls %}{{ e.stats.calls }} call{{ '' if e.stats.calls == 1 else 's' }} · {% endif -%}
         {{ 'lint clean' if not e.stats.lint_violations else (e.stats.lint_violations ~ ' lint violations') }}
+      {%- elif e.stats.calls is defined -%}
+        {{ e.stats.calls }} call{{ '' if e.stats.calls == 1 else 's' }} ·
+        {{ e.stats.new_entities }} ent · {{ e.stats.facts }} facts ·
+        {{ e.stats.events }} events · {{ e.stats.threads }} threads
+      {%- elif e.stats.new_entities is defined -%}
+        {{ e.stats.new_entities }} ent · {{ e.stats.facts }} facts · {{ e.stats.aliases }} aliases · {{ e.stats.threads }} threads
       {%- endif -%}</td>
     <td>{% if e.log_file %}<a href="/logs/{{ e.log_file }}" class="mono"
         title="The exact prompt sent and response received for this chapter">view</a>{% endif %}</td>
@@ -73,6 +172,78 @@
   <tr><td colspan="6" class="muted">No events yet.</td></tr>
   {% endfor %}
 </table></div>
+
+{% if run.detail.log %}
+{# Every step the run narrated, with what each cost. This is where a slow
+   chapter shows itself: the seconds column is cumulative from the start.
+
+   NEWEST FIRST, his ruling of 2026-08-31: the one line anyone opens this page
+   for is the one that was written last, and a 48-chapter run narrates hundreds
+   of them - so oldest-first meant scrolling to the bottom every single time.
+   The STORED order is untouched and still chronological: the export, the live
+   modal (which follows the tail on its own) and every reader of `detail.log`
+   read a run the way it happened. This is a display decision, made where
+   display decisions belong. #}
+<h2 style="margin:1.4rem 0 0.4rem">Log <span class="muted"
+  style="font-size:0.72rem; font-weight:normal">newest first</span></h2>
+{% if run.detail.totals %}
+<p class="muted" style="margin:0 0 0.6rem">
+  {%- for k, v in run.detail.totals | dictsort -%}
+    {%- if v %}<span class="pill">{{ v }} {{ k.replace('.', ' ') }}</span> {% endif -%}
+  {%- endfor -%}
+  {%- if run.detail.sweep %}<span class="pill ok">oversight
+    {{ run.detail.sweep.level }}: {{ run.detail.sweep.promoted }} promoted</span>{% endif -%}
+</p>
+{% endif %}
+{# THE SAME TICK AS THE RUN MODAL, over the STORED log. Every line was
+   tagged with its level when it was written, so a run from last month
+   filters exactly as well as a live one - which is the whole reason the
+   level is recorded rather than inferred from the prose. #}
+<label class="muted" style="font-size:0.82rem; display:inline-flex; gap:0.35rem;
+       align-items:center; cursor:pointer; margin:0 0 0.5rem">
+  <input type="checkbox" id="log-verbose"> every step
+</label>
+<div class="overflow" style="max-height:28rem; overflow-y:auto">
+<table class="mono" style="font-size:0.8rem">
+  <tr><th style="width:5rem">at</th><th>step</th></tr>
+  {# The times still count forward from the start of the run, so they descend
+     down the page. That is the point: the top row is the latest thing that
+     happened. #}
+  {% for l in run.detail.log | reverse %}
+  <tr data-lv="{{ l.lv or ('problem' if l.err else 'detail') }}"
+     {% if l.err %} style="color:var(--danger)"{% endif %}>
+    <td class="muted">{{ "%.1f" | format(l.t) }}s</td>
+    <td style="white-space:pre-wrap">{{ l.msg }}</td>
+  </tr>
+  {% endfor %}
+</table></div>
+<p class="muted" id="log-hidden" style="font-size:0.78rem; display:none"></p>
+<script>
+(function () {
+  const box = document.getElementById('log-verbose');
+  const note = document.getElementById('log-hidden');
+  const rows = Array.from(document.querySelectorAll('tr[data-lv]'));
+  const KEY = 'wm.runlog.verbose';
+  try { box.checked = localStorage.getItem(KEY) === '1'; } catch (e) {}
+  function paint() {
+    let hid = 0;
+    rows.forEach(r => {
+      const show = box.checked || r.dataset.lv !== 'detail';
+      r.style.display = show ? '' : 'none';
+      if (!show) hid++;
+    });
+    note.textContent = hid + ' more step' + (hid === 1 ? '' : 's')
+      + ' — tick “every step” to see them';
+    note.style.display = hid ? '' : 'none';
+  }
+  box.onchange = () => {
+    try { localStorage.setItem(KEY, box.checked ? '1' : '0'); } catch (e) {}
+    paint();
+  };
+  paint();
+})();
+</script>
+{% endif %}
 </div>
 
 {% if run.status == 'running' %}

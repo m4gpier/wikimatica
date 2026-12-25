@@ -2,8 +2,7 @@
 {% block title %}Stats · {{ world.name }}{% endblock %}
 {% block content %}
 <h1>Writing stats</h1>
-<p class="muted" style="margin-top:0">Computed from what's already indexed —
-no LLM calls. Word counts are estimates.</p>
+<p class="muted" style="margin-top:0">Counted from the manuscript. No LLM calls.</p>
 
 <style>
   .bar-row { display:flex; align-items:center; gap:0.6rem; margin:0.15rem 0; }
@@ -17,26 +16,96 @@ no LLM calls. Word counts are estimates.</p>
 </style>
 
 {{ stat_tiles([
-  {'n': '~' ~ knum(totals.words), 'label': 'words'},
+  {'n': knum(totals.words), 'label': 'words'},
   {'n': totals.chapters, 'label': 'chapters', 'href': wp ~ '/chapters',
    'title': 'The full chapter list — everything registered, scanned or not'},
   {'n': totals.entities, 'label': 'entities', 'href': wp ~ '/wiki',
    'title': 'Browse every entity, grouped by category'},
-  {'n': totals.facts, 'label': 'canon facts', 'href': wp ~ '/search?facts=1',
-   'title': 'Every canon fact in one scrollable, searchable list'}]) }}
+  {'n': totals.facts, 'label': 'facts', 'href': wp ~ '/search?facts=1',
+   'title': 'Every fact in one scrollable, searchable list'}]) }}
 
 {% if not ordered %}
 <p class="muted">No chapters in the reading order yet — scan something first.</p>
 {% else %}
+
+<style>
+  .ws-cols { columns:20rem auto; column-gap:0.8rem; }
+  .ws-box { break-inside:avoid; border:1px solid var(--line); border-radius:10px;
+            background:var(--surface); padding:0.7rem 0.85rem; margin:0 0 0.8rem; }
+  .ws-box h3 { margin:0 0 0.4rem; font-size:0.98rem; }
+  .ws-box h3 span { color:var(--ink-soft); font-weight:400; font-size:0.82rem; }
+  .ws-line { display:flex; justify-content:space-between; gap:0.8rem;
+             padding:0.14rem 0; font-size:0.9rem; }
+  .ws-line b { font-weight:600; text-align:right; white-space:nowrap; }
+  .ws-line a, .ws-line span:first-child { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+</style>
+<div class="ws-cols">
+  <div class="ws-box">
+    <h3>Length</h3>
+    <div class="ws-line"><span>Words</span><b>{{ "{:,}".format(w.words) }}</b></div>
+    <div class="ws-line"><span>Chapters</span><b>{{ w.count }}</b></div>
+    <div class="ws-line"><span>Average chapter</span><b>{{ "{:,}".format(w.mean) }}</b></div>
+    <div class="ws-line"><span>Median chapter</span><b>{{ "{:,}".format(w.median) }}</b></div>
+    <div class="ws-line" title="At {{ w.reading_wpm }} words a minute."><span>Reading time</span><b>{{ w.reading }}</b></div>
+  </div>
+  <div class="ws-box">
+    <h3>Dialogue <span>{{ w.dialogue }}%</span></h3>
+    <div class="ws-line" title="Words inside quotation marks."><span>Spoken</span><b>{{ "{:,}".format(w.spoken_words) }}</b></div>
+    <div class="ws-line"><span>Narrated</span><b>{{ "{:,}".format(w.words - w.spoken_words) }}</b></div>
+  </div>
+  <div class="ws-box">
+    <h3>Vocabulary <span>{{ "{:,}".format(w.distinct) }} words</span></h3>
+    <div class="ws-line" title="Distinct words for every thousand written."><span>Per thousand</span><b>{{ w.per_thousand }}</b></div>
+    {% if w.growth %}
+    <div class="ws-line" title="Distinct words by the end of the first chapter, and by the end of the last."><span>First chapter · last</span><b>{{ "{:,}".format(w.growth[0]) }} · {{ "{:,}".format(w.growth[-1]) }}</b></div>
+    {% endif %}
+  </div>
+  <div class="ws-box">
+    <h3>Longest <span>{{ w.longest | length }}</span></h3>
+    {% for c in w.longest %}
+    <div class="ws-line"><a href="/world/{{ world.id }}/chapter/{{ c.id }}">Ch {{ chapter_no(c) }}{% if c.title %} · {{ c.title }}{% endif %}</a><b>{{ "{:,}".format(c.words) }}</b></div>
+    {% endfor %}
+  </div>
+  {% if w.shortest %}
+  <div class="ws-box">
+    <h3>Shortest <span>{{ w.shortest | length }}</span></h3>
+    {% for c in w.shortest %}
+    <div class="ws-line"><a href="/world/{{ world.id }}/chapter/{{ c.id }}">Ch {{ chapter_no(c) }}{% if c.title %} · {{ c.title }}{% endif %}</a><b>{{ "{:,}".format(c.words) }}</b></div>
+    {% endfor %}
+  </div>
+  {% endif %}
+  <div class="ws-box">
+    <h3>Frequent words <span>{{ w.top_words | length }}</span></h3>
+    {% for t in w.top_words %}
+    <div class="ws-line"><span>{{ t.word }}</span><b>{{ "{:,}".format(t.n) }}</b></div>
+    {% endfor %}
+  </div>
+  {% if w.top_phrases %}
+  <div class="ws-box">
+    <h3>Frequent phrases <span>{{ w.top_phrases | length }}</span></h3>
+    {% for t in w.top_phrases %}
+    <div class="ws-line"><span>{{ t.phrase }}</span><b>{{ "{:,}".format(t.n) }}</b></div>
+    {% endfor %}
+  </div>
+  {% endif %}
+  <div class="ws-box">
+    <h3>Revisions <span>{{ w.history_n }}</span></h3>
+    {% for h in w.history %}
+    <div class="ws-line" title="{{ '{:,}'.format(h.words) }} words after it."><span>{{ h.date }}{% if h.chapters %} · {{ '%+d' % h.chapters }} chapters{% endif %}</span><b>{{ '{:+,}'.format(h.delta) }}</b></div>
+    {% else %}
+    <p class="muted" style="margin:0; font-size:0.88rem">None yet. The count is noted each time it changes.</p>
+    {% endfor %}
+  </div>
+</div>
 
 <h2>Words per chapter</h2>
 <div class="card">
   {% for ch in ordered %}
   <div class="bar-row">
     <a class="lbl" href="/world/{{ world.id }}/chapter/{{ ch.id }}"
-       title="{{ ch.story_name }} · {{ ch.work_title }}">Ch {{ ch.ordinal }}{% if ch.title %} · {{ ch.title }}{% endif %}</a>
+       title="{{ ch.story_name }} · {{ ch.work_title }}">Ch {{ chapter_no(ch) }}{% if ch.title %} · {{ ch.title }}{% endif %}</a>
     <div class="track"><div class="fill" style="width:{{ (100 * ch.words / max_words) | round(1) }}%"></div></div>
-    <span class="val">{{ "{:,}".format(ch.words) }}</span>
+    <span class="val" title="{{ ch.dialogue }}% dialogue">{{ "{:,}".format(ch.words) }}</span>
   </div>
   {% endfor %}
 </div>
@@ -45,7 +114,7 @@ no LLM calls. Word counts are estimates.</p>
 <div class="card">
   {% for ch in ordered %}
   <div class="bar-row">
-    <span class="lbl" title="{{ ch.story_name }} · {{ ch.work_title }}">Ch {{ ch.ordinal }}{% if ch.title %} · {{ ch.title }}{% endif %}</span>
+    <span class="lbl" title="{{ ch.story_name }} · {{ ch.work_title }}">Ch {{ chapter_no(ch) }}{% if ch.title %} · {{ ch.title }}{% endif %}</span>
     <div class="track"><div class="fill" style="width:{{ (100 * ch.cast / max_cast) | round(1) }}%; background:var(--accent-ink)"></div></div>
     <span class="val">{{ ch.cast }}{% if ch.new_cast %} <span style="color:var(--stale)">+{{ ch.new_cast }}</span>{% endif %}</span>
   </div>
@@ -56,7 +125,7 @@ no LLM calls. Word counts are estimates.</p>
 <div class="card">
   {% for t in top if t.n %}
   <div class="bar-row">
-    <a class="lbl" href="/world/{{ world.id }}/entity/{{ t.id }}">{{ t.name }}
+    <a class="lbl" href="/world/{{ world.id }}/entity/{{ t.id }}">{{ t.name | named }}
       <span class="muted">({{ t.type }})</span></a>
     <div class="track"><div class="fill" style="width:{{ (100 * t.n / max_top) | round(1) }}%"></div></div>
     <span class="val">{{ (100 * t.n / total_mentions) | round(1) }}%</span>

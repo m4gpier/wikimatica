@@ -1,0 +1,145 @@
+{% extends "base.html" %}
+{% block title %}Oversight{% endblock %}
+{% block content %}
+
+{# ONE NAMED LEVEL, FOUR DIALS UNDERNEATH, his ruling. The level is the thing
+   he sets; the mechanisms are what it expands into, and each can be overridden
+   on its own. Blank a dial to hand it back to the level. #}
+<style>
+  .ov-note { color:var(--ink-soft); font-size:0.88rem; max-width:44rem; }
+  .ov-levels { display:flex; flex-direction:column; gap:0.4rem;
+               margin:1.1rem 0 1.6rem; }
+  .ov-level { display:flex; gap:0.7rem; align-items:flex-start;
+              border:1px solid var(--line); border-radius:10px;
+              padding:0.6rem 0.8rem; cursor:pointer; background:var(--surface); }
+  .ov-level:has(input:checked) { border-color:var(--accent); }
+  .ov-level input { margin-top:0.3rem; }
+  .ov-level b { display:block; text-transform:capitalize; }
+  .ov-level span { color:var(--ink-soft); font-size:0.84rem; }
+  .ov-nums { font-variant-numeric:tabular-nums; color:var(--ink-soft);
+             font-size:0.78rem; margin-left:auto; white-space:nowrap;
+             text-align:right; }
+
+  .ov-dials { display:grid; grid-template-columns:repeat(auto-fit,
+              minmax(13rem, 1fr)); gap:0.9rem; margin:0.6rem 0 1.4rem; }
+  .ov-dial label { display:block; font-size:0.8rem; color:var(--ink-soft);
+                   margin-bottom:0.25rem; }
+  .ov-dial input, .ov-dial select { width:100%; }
+  .ov-dial p { font-size:0.76rem; color:var(--ink-soft); margin:0.3rem 0 0; }
+  .ov-would { border:1px solid var(--line); border-radius:10px;
+              background:var(--surface); padding:0.8rem 1rem;
+              margin:0 0 1.4rem; }
+  .ov-would h2 { margin:0 0 0.5rem; font-size:0.74rem; letter-spacing:0.06em;
+                 text-transform:uppercase; color:var(--ink-soft); }
+  .ov-would table { border-collapse:collapse; font-variant-numeric:tabular-nums; }
+  .ov-would td { padding:0.15rem 0.9rem 0.15rem 0; }
+  .ov-would td:last-child { text-align:right; }
+  .ov-row { display:flex; gap:0.6rem; align-items:center; }
+</style>
+
+<h1>Oversight</h1>
+<p class="ov-note">
+  How much of what the model decides is sent to you for a ruling. Separate
+  from how strictly it is checked: high checking with low oversight applies
+  results without asking, which suits an overnight run. Currently
+  <b>{{ dials.level }}</b>, from {{ dials.level_from }}.
+</p>
+
+<form method="post" action="/settings/oversight">
+  <div class="ov-levels">
+    {% set blurb = {
+      "maximum": "Nothing is promoted without you. The wiki genuinely stops until you rule.",
+      "high": "Only the near-certain promote, and a tenth is held back for audit anyway.",
+      "medium": "The shipped default: a working wiki and a short exception list.",
+      "low": "Most things promote. The doubtful still do not.",
+      "off": "Everything promotes. No audit, and you see nothing."} %}
+    {% for lv in levels %}
+    <label class="ov-level">
+      <input type="radio" name="level" value="{{ lv }}"
+             {{ 'checked' if lv == dials.level }}>
+      <span><b>{{ lv }}</b><span>{{ blurb[lv] }}</span></span>
+      <span class="ov-nums">
+        bar {{ "%.2f"|format(table[lv].bar) }}<br>
+        audit {{ table[lv].audit }}%
+      </span>
+    </label>
+    {% endfor %}
+  </div>
+
+  <h2 style="font-size:1rem">The four dials</h2>
+  <p class="ov-note">Each defaults to the level above. Type a number to
+    override just that one; <b>clear the box to hand it back</b>.</p>
+  <div class="ov-dials">
+    <div class="ov-dial">
+      <label for="bar">Confidence bar</label>
+      <input id="bar" name="bar" type="number" step="0.01" min="0" max="1.01"
+             value="{{ '%.2f'|format(dials.bar) }}">
+      <p>At or above this a row promotes; below it, it waits for you.</p>
+    </div>
+    <div class="ov-dial">
+      <label for="protect">Protection bar</label>
+      <input id="protect" name="protect" type="number" step="0.01" min="0"
+             max="1.01" value="{{ '%.2f'|format(dials.protect_above) }}">
+      <p>A row promoted at or above this also becomes hard to destroy. Below
+        it, it is canon but a later tidy-up can still fix it.</p>
+    </div>
+    <div class="ov-dial">
+      <label for="audit">Sampled audit</label>
+      <input id="audit" name="audit" type="number" step="1" min="0" max="100"
+             value="{{ dials.audit }}">
+      <p>Percent of otherwise-promotable rows held back for your judgement,
+        so a model can be checked without reading thousands. They wait in
+        the queue.</p>
+    </div>
+    <div class="ov-dial">
+      <label for="block">Chapter view opens on</label>
+      <select id="block" name="block">
+        {% for s in scopes_ %}
+        <option value="{{ s }}" {{ 'selected' if s == block_scope[0] }}>{{ s }}</option>
+        {% endfor %}
+      </select>
+      <p>What the chapter blocks show by default &mdash; currently from
+        {{ block_scope[1] }}. Strict opens on everything, so the block audits
+        what promoted itself.</p>
+    </div>
+  </div>
+
+  <div class="ov-row">
+    <button type="submit">Save</button>
+    <span class="muted" style="font-size:0.82rem">Saved against profile
+      <b>{{ profile }}</b>.</span>
+  </div>
+</form>
+
+{% if would %}
+<div class="ov-would" style="margin-top:1.6rem">
+  <h2>What this would do to everything waiting right now</h2>
+  <table>
+    <tr><td>promote</td><td><b>{{ would.promoted }}</b></td></tr>
+    <tr><td>&nbsp;&nbsp;of those, protect</td><td>{{ would.protected }}</td></tr>
+    <tr><td>hold, below the bar</td><td>{{ would.held_low }}</td></tr>
+    <tr><td>hold, sampled audit</td><td>{{ would.held_audit }}</td></tr>
+  </table>
+  <div class="ov-row" style="margin-top:0.7rem">
+    <button type="button" id="ov-sweep">Apply to waiting</button>
+    <span class="muted" style="font-size:0.8rem">The sweep normally runs at the
+      end of a scan. Use this after changing the level.</span>
+  </div>
+</div>
+{% endif %}
+
+<p class="ov-note"><a href="/world/{{ world.id if world else 0 }}/review">Queue</a> &middot;
+  <a href="/review/blocks">chapters</a> &middot;
+  <a href="/review/exceptions">exceptions</a></p>
+
+<script>
+const sw = document.getElementById('ov-sweep');
+sw && sw.addEventListener('click', async () => {
+  sw.disabled = true;
+  const out = await (await fetch('/review/sweep', {method: 'POST'})).json();
+  alert('Promoted ' + out.promoted + ' (' + out.protected + ' protected). '
+        + out.held_low + ' below the bar, ' + out.held_audit + ' sampled.');
+  location.reload();
+});
+</script>
+{% endblock %}

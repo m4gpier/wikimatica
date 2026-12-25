@@ -1,0 +1,728 @@
+{% extends "base.html" %}
+{% from "_sections.html" import sections, sections_css %}
+{% block title %}Review · {{ world.name if world else "nothing yet" }}{% endblock %}
+{# `main` is a reading column by default and `main-wide` caps at 92rem. Neither
+   suits a workspace: this screen is three panels and a control bar, and every
+   pixel not given to them is wasted. #}
+{% block main_class %}rv-full{% endblock %}
+{% block content %}
+
+<style>
+  main.rv-full { max-width:none; }
+
+  /* THE LAYOUT, to his spec:
+       header      larger, carrying where you are as well as what you are doing
+       left        why the score, with room for justifications yet to exist
+       CENTRE      the thing being judged, dead centre
+       right       the snippet, and the article context beneath it, 50/50
+       bottom      controls, large and obvious, a decent chunk of the screen
+     The middle column is the only one that grows; the sides are fixed so the
+     claim never drifts off centre as context changes length. */
+  /* HEIGHT, not min-height. `main` has 24px above and 64px below, so 5.5rem
+     is exactly the room available - but as a MINIMUM it only set a floor, and
+     the long source excerpts pushed the row to 6,394px in a 720px viewport.
+     The centre column matched it, and the vertically-centred claim landed
+     3,000px down the page: present, correct, and invisible. A fixed height
+     with the panels scrolling inside is what keeps the claim dead centre
+     however much context sits beside it. */
+  /* A CONTAINER, not the viewport. The old breakpoints were `@media`, which
+     measures the window - but the window is not what this grid gets: the
+     app's navigation column takes its cut first. At a window just over the
+     1050px breakpoint the sides still held 40rem of a much smaller content
+     box and the claim was left about 110px, one word a line. A container
+     query measures the box the columns are actually laid out in. */
+  .rv-page { display:flex; flex-direction:column; gap:0.7rem;
+             height:calc(100vh - 5.5rem); container:rv / inline-size; }
+
+  /* ---- header ---------------------------------------------------------- */
+  .rv-head { border:1px solid var(--line); border-radius:10px;
+             background:var(--side-bg); padding:0.7rem 1rem; }
+  .rv-head-top { display:flex; align-items:baseline; gap:0.8rem;
+                 flex-wrap:wrap; }
+  .rv-head h1 { margin:0; font-size:1.3rem; }
+  .rv-big { font-size:1.6rem; font-variant-numeric:tabular-nums;
+            line-height:1; }
+  .rv-head-sub { display:flex; align-items:center; gap:1.1rem; flex-wrap:wrap;
+                 margin-top:0.55rem; font-size:0.83rem; color:var(--ink-soft); }
+  .rv-head-sub b { color:var(--ink); font-variant-numeric:tabular-nums; }
+  .rv-chaps { display:flex; gap:0.25rem; flex-wrap:wrap; }
+  .rv-chip { font-size:0.72rem; padding:0.1rem 0.45rem; border-radius:999px;
+             border:1px solid var(--line); white-space:nowrap; }
+  .rv-chip.done { opacity:0.45; }
+  .rv-chip.here { border-color:currentColor; font-weight:600; }
+  .rv-ctl { display:flex; gap:0.5rem; align-items:center; margin-left:auto; }
+
+  /* ---- the three columns ------------------------------------------------ */
+  /* THE CENTRE IS PROTECTED, his call 2026-08-30: it holds the thing being
+     judged, so it takes prominence and the SIDES pay for it. Every track is
+     a `minmax`, which is what makes the order of concessions explicit:
+       wide    the sides sit at their comfortable maximum, centre takes the rest
+       tight   the sides shrink toward their minimum, the centre holds 28rem
+       tighter the sides give up their explanatory text (see below)
+       too far the centre goes on top at full width and the sides move under it
+     A plain `1fr` centre was the old shape, and it had no floor at all. */
+  /* The sides are a SHARE of the box, bounded at both ends; the centre takes
+     what is left, which is a little over half at every width. `minmax(_, 1fr)`
+     alone was not enough: grid maximises the length-capped tracks BEFORE it
+     expands a flexible one, so the sides filled to their maximum first and
+     the centre sat on its 28rem floor with 63% of the box beside it. */
+  .rv-body { display:grid; flex:1; min-height:0; gap:0.7rem;
+             grid-template-columns:clamp(13rem, 22%, 22rem)
+                                   minmax(28rem, 1fr)
+                                   clamp(15rem, 26%, 26rem); }
+
+  /* Space is short: the sides give up their EXPLAINERS - text that describes
+     the screen rather than the claim - before the centre gives up a pixel. */
+  @container rv (max-width:66rem) {
+    .rv-future, .rv-later { display:none; }
+    .rv-panel { padding:0.65rem 0.7rem; }
+    .rv-src { font-size:0.86rem; }
+    .why-t { font-size:0.8rem; }
+  .rv-waived { margin:0.6rem 0 0; font-size:0.82rem; color:var(--ink-soft);
+               border-left:3px solid var(--band-coin-toss);
+               padding:0.25rem 0 0.25rem 0.6rem; }
+  }
+
+  /* Below the centre's minimum plus two shrunken sides, three columns stop
+     being possible at all. Rather than let the claim be squeezed to one word
+     a line, the CARD GOES ON TOP at full width and the sides move beneath it,
+     side by side while they fit. Explicit placement, because auto-placement
+     would fill the first row with the score panel and push the card down. */
+  @container rv (max-width:60rem) {
+    .rv-body { grid-template-columns:1fr 1fr;
+               grid-template-rows:minmax(0,1.45fr) minmax(0,1fr); }
+    .rv-centre { grid-row:1; grid-column:1 / -1; }
+    .rv-score  { grid-row:2; grid-column:1; }
+    .rv-right  { grid-row:2; grid-column:2; }
+  }
+  @container rv (max-width:34rem) {
+    .rv-body { grid-template-columns:1fr;
+               grid-template-rows:minmax(0,1.4fr) minmax(0,1fr) minmax(0,1fr); }
+    .rv-centre { grid-row:1; grid-column:1; }
+    .rv-score  { grid-row:2; grid-column:1; }
+    .rv-right  { grid-row:3; grid-column:1; }
+  }
+
+  .rv-panel { border:1px solid var(--line); border-radius:10px;
+              background:var(--side-bg); padding:0.8rem 0.9rem;
+              overflow:auto; min-height:0; }
+  .rv-panel h2 { font-size:0.74rem; letter-spacing:0.06em;
+                 text-transform:uppercase; color:var(--ink-soft);
+                 margin:0 0 0.6rem; font-weight:600; }
+  .rv-count { border:1px solid var(--line); border-radius:999px;
+              padding:0.05rem 0.45rem; margin-left:0.4rem;
+              font-variant-numeric:tabular-nums; }
+
+  /* CENTRE: an identity bar pinned to the top, the claim centred below it.
+     Two boxes rather than one column, because the bar must NOT move when the
+     claim is short and must NOT scroll away when the claim is long - it says
+     what is being judged, and that has to hold still while you read. */
+  .rv-centre { display:flex; flex-direction:column; padding:0;
+               overflow:hidden; }
+
+  /* The bar: who this is about, what kind of thing it is, where it came
+     from. Everything except the claim itself. */
+  /* Three columns rather than a flex row, so the name is centred on the CARD
+     and not on whatever space the provenance leaves over. The outer columns
+     are `minmax(0,1fr)`, which keeps the middle honest when a name is long. */
+  .rv-bar { flex:0 0 auto; display:grid; align-items:start; gap:0.5rem;
+            grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);
+            padding:0.95rem 1rem 0.85rem;
+            border-bottom:1px solid var(--line); background:var(--surface); }
+  .rv-id { grid-column:2; display:flex; flex-direction:column;
+           align-items:center; gap:0.5rem; text-align:center; }
+  /* Capped just under the claim's own ceiling: this is the card's title, and
+     a title that outgrows the thing it titles inverts the hierarchy. */
+  .rv-ent { font-size:clamp(1.4rem, 1.1rem + 0.75vw, 1.75rem); font-weight:700;
+            line-height:1.15; }
+  .rv-tags { display:flex; gap:0.4rem; flex-wrap:wrap;
+             justify-content:center; }
+  .rv-tag { font-size:0.74rem; padding:0.14rem 0.55rem; border-radius:999px;
+            border:1px solid var(--line); color:var(--ink-soft);
+            white-space:nowrap; }
+
+  /* `safe center` rather than plain `center`: when the content is TALLER than
+     the box, centring clips it at BOTH ends and the top becomes unreachable
+     even by scrolling. `safe` falls back to start-aligned in exactly that
+     case, so a long claim scrolls from its beginning instead of its middle. */
+  .rv-stage { flex:1; min-height:0; overflow:auto; display:flex;
+              flex-direction:column; align-items:center;
+              justify-content:safe center; text-align:center; gap:0.9rem;
+              padding:1.5rem; }
+  /* Scales with the viewport, because a claim can be a clause or a paragraph
+     and a fixed size cannot serve both. */
+  .rv-claim { font-size:clamp(1.05rem, 0.9rem + 0.85vw, 2rem);
+              line-height:1.35; margin:0; max-width:46rem;
+              text-wrap:balance; }
+  /* The confidence is stated ONCE, on the total in the left panel, and the
+     band shows there as colour rather than as a second number here. */
+  .rv-prov { grid-column:3; justify-self:end; font-size:0.74rem;
+             color:var(--ink-soft); white-space:nowrap; }
+  .rv-prov .vals { display:none; } .rv-prov.open .vals { display:inline; }
+  .rv-prov button { font-size:0.72rem; padding:0.05rem 0.4rem;
+                    background:none; border:1px solid var(--line);
+                    color:var(--ink-soft); border-radius:6px; }
+
+  .rv-centre.go { transition:transform .15s ease, opacity .15s ease; }
+  .rv-centre.yes  { transform:translateX(16%) rotate(2deg);  opacity:0; }
+  .rv-centre.no   { transform:translateX(-16%) rotate(-2deg); opacity:0; }
+  .rv-centre.pass { transform:translateY(-12%); opacity:0; }
+
+  /* LEFT: why the score. Room is left below for justifications a model may
+     one day give, which is why this is a panel rather than a disclosure. */
+  .why-t { width:100%; border-collapse:collapse;
+           font-variant-numeric:tabular-nums; font-size:0.85rem; }
+  .why-t td { padding:0.18rem 0.3rem; }
+  .why-t td:first-child { color:var(--ink-soft); }
+  .why-bar { height:6px; border-radius:3px;
+             background:color-mix(in srgb, var(--accent) 55%, transparent); }
+  /* The total carries the band as COLOUR. It is the only place confidence
+     appears, so it is also the only thing here that is allowed to be loud. */
+  .why-total { margin-top:0.7rem; padding:0.5rem 0.65rem; border-radius:8px;
+               border:1px solid var(--line); font-size:0.95rem;
+               display:flex; justify-content:space-between;
+               align-items:center; font-variant-numeric:tabular-nums; }
+  .why-total b { font-size:1.1rem; }
+  /* FIVE BANDS, his ranges. A ramp rather than three lights, so the middle
+     is visibly a middle: green, olive, amber, rust, red. */
+  /* Same five colours as every other surface, from the one place they are
+     defined -- these were raw hex, so the card ignored his theme entirely. */
+  .why-total.t-real        { background:color-mix(in srgb, var(--band-real) 24%, transparent); }
+  .why-total.t-probably    { background:color-mix(in srgb, var(--band-probably) 24%, transparent); }
+  .why-total.t-coin-toss   { background:color-mix(in srgb, var(--band-coin-toss) 26%, transparent); }
+  .why-total.t-maybe-trash { background:color-mix(in srgb, var(--band-maybe-trash) 26%, transparent); }
+  .why-total.t-trash       { background:color-mix(in srgb, var(--band-trash) 26%, transparent); }
+  .why-total.t-unscored    { background:color-mix(in srgb, var(--band-unscored) 18%, transparent); }
+  .rv-future { margin-top:0.9rem; font-size:0.78rem; color:var(--ink-soft);
+               border:1px dashed var(--line); border-radius:8px;
+               padding:0.5rem 0.6rem; }
+
+  /* RIGHT: the snippet, then the article context, 50/50. */
+  .rv-right { display:grid; grid-template-rows:1fr 1fr; gap:0.7rem;
+              min-height:0; overflow:hidden; }
+  .rv-src { font-size:0.92rem; line-height:1.55; }
+  .rv-src .near { color:var(--ink-soft); }
+  .rv-src .cited { background:color-mix(in srgb, var(--accent) 20%, transparent);
+                   border-radius:3px; padding:0 0.12rem; }
+  .rv-where { font-size:0.72rem; color:var(--ink-soft); display:block;
+              margin-bottom:0.3rem; }
+  .rv-art li { margin:0.25rem 0; font-size:0.86rem; }
+  .rv-art .muted { font-size:0.78rem; }
+
+  /* ---- controls: large, obvious, a decent chunk of the bottom ----------- */
+  /* WASD, his call: No left, Yes right, Edit above Skip in the middle. The
+     hand sits where it sits on the keys, so the buttons sit where the keys
+     do - four in a row would have said nothing about which key is which. */
+  /* Sits directly above the verbs, where his eyes already are when a press
+     does nothing. `[hidden]` is honoured because _stylecore carries the
+     !important rule; a bare display here would beat it. */
+  .rv-err { margin:0 0 0.6rem; padding:0.55rem 0.75rem; border-radius:8px;
+            border:1px solid var(--danger); color:var(--danger);
+            background:var(--side-bg); font-size:0.95rem; }
+  .rv-acts { display:grid; grid-template-columns:2fr 1fr 2fr; gap:0.7rem;
+             min-height:6.5rem; }
+  .rv-stack { display:grid; grid-template-rows:1fr 1fr; gap:0.5rem;
+              min-height:0; }
+  /* Half the height, so a size that fits the tall buttons overflows these. */
+  .rv-stack button { font-size:1rem; gap:0.1rem; }
+  /* This was BACKWARDS. Yes and No were `color-mix(..., transparent)` at a
+     quarter strength, which over a near-black page renders as barely lit -
+     while Skip and Edit declared no background at all and so inherited the
+     theme's `button` rule, whose fill is the ACCENT: the loudest colour the
+     theme owns. The two decisions taken on nearly every card were the
+     dimmest things on the screen, and the two exceptions shouted.
+     Now the semantic tokens carry it, opaque, the way `button.danger`
+     already does elsewhere in the app. */
+  .rv-acts button { font-size:1.15rem; font-weight:600; border-radius:12px;
+                    cursor:pointer; border:1px solid var(--line);
+                    background:var(--surface); color:var(--ink);
+                    display:flex; flex-direction:column; align-items:center;
+                    justify-content:center; gap:0.25rem; }
+  .rv-acts button:hover { border-color:var(--ink-soft); }
+  .rv-acts .k { font-size:0.72rem; font-weight:400; opacity:0.75; }
+  .rv-acts .no  { background:var(--danger); border-color:var(--danger);
+                  color:var(--on-accent); }
+  .rv-acts .yes { background:var(--ok); border-color:var(--ok);
+                  color:var(--on-accent); }
+  .rv-acts .no:hover, .rv-acts .yes:hover { filter:brightness(1.08); }
+  .rv-done { text-align:center; padding:3rem 1rem; }
+
+  /* ---- correction ------------------------------------------------------
+     `window.prompt` was a placeholder and a bad one: it renders the claim as
+     one unwrapped line, it cannot show the SENTENCE being corrected against,
+     and it is drawn by the browser rather than by the theme. Correcting is
+     the one action on this screen that produces authored text, so it is the
+     one that deserves room. */
+  #rv-edit { border:1px solid var(--line); border-radius:12px; padding:0;
+             background:var(--surface); color:var(--ink);
+             width:min(46rem, 92vw); }
+  #rv-edit::backdrop { background:rgba(0,0,0,0.62); }
+  .rv-edit-head { padding:0.85rem 1.1rem; border-bottom:1px solid var(--line);
+                  display:flex; align-items:baseline; gap:0.6rem;
+                  flex-wrap:wrap; }
+  .rv-edit-head h2 { margin:0; font-size:1.05rem; }
+  .rv-edit-body { padding:1rem 1.1rem; display:flex; flex-direction:column;
+                  gap:0.85rem; }
+  /* The cited sentence sits ABOVE the box you type in, because a correction
+     is made against the manuscript and not against memory. */
+  .rv-edit-src { border-left:2px solid var(--line); padding-left:0.75rem;
+                 max-height:9rem; overflow:auto; }
+  #rv-edit-text { width:100%; min-height:7rem; resize:vertical; font:inherit;
+                  font-size:1.05rem; line-height:1.45; padding:0.7rem 0.8rem;
+                  border-radius:8px; border:1px solid var(--line);
+                  background:var(--paper); color:var(--ink); }
+  #rv-edit-text:focus { outline:2px solid var(--accent); outline-offset:1px; }
+  .rv-edit-foot { padding:0.8rem 1.1rem; border-top:1px solid var(--line);
+                  display:flex; align-items:center; gap:0.6rem;
+                  flex-wrap:wrap; }
+  .rv-edit-foot .note { font-size:0.76rem; color:var(--ink-soft);
+                        margin-right:auto; max-width:26rem; }
+  .rv-edit-foot .k { font-size:0.72rem; opacity:0.7; margin-left:0.35rem; }
+</style>
+
+<style>{{ sections_css() }}</style>
+{{ sections([('/world/' ~ world.id ~ '/queue', 'List'), ('/world/' ~ world.id ~ '/review', 'Cards')], '/world/' ~ world.id ~ '/review') if world }}
+<div class="rv-page">
+
+  <div class="rv-head">
+    <div class="rv-head-top">
+      <h1>Review</h1>
+      <span class="muted">{{ world.name if world else "no world yet" }}</span>
+      {# TWO UIS OVER ONE QUEUE, his ruling: the same rows and the same
+         rulings, one card at a time here and as a working list there. #}
+      <a class="muted" style="font-size:0.82rem" href="/world/{{ world.id if world else 0 }}/queue"
+         title="The same queue as a list, grouped by chapter">see it as a list</a>
+      <span class="rv-big" id="rv-left">{{ progress.total if progress else 0 }}</span>
+      <span class="muted">waiting</span>
+      <span class="rv-ctl">
+        <label class="muted" style="font-size:0.8rem">kind
+          <select id="rv-kind">
+            {# Driven by what the ROUTER counted, not a second hardcoded
+               list. The two lists disagreed and relationships fell down the
+               gap: countable, reviewable, and offered by nothing. #}
+            {% for k in counts %}
+            <option value="{{ k }}" {% if k == kind %}selected{% endif %}>
+              {{ k }}{% if counts.get(k) %} ({{ counts[k] }}){% endif %}</option>
+            {% endfor %}
+          </select>
+        </label>
+        <label class="muted" style="font-size:0.8rem">group by
+          <select id="rv-group">
+            {% for g in groupings %}
+            <option value="{{ g }}" {% if g == group %}selected{% endif %}>{{ g }}</option>
+            {% endfor %}
+          </select>
+        </label>
+        <button id="rv-undo" type="button">Undo</button>
+      </span>
+    </div>
+    <div class="rv-head-sub">
+      <span>decided this session <b id="rv-done">0</b></span>
+      <span>settled by propagation <b id="rv-prop">0</b></span>
+      <span id="rv-here">—</span>
+      <span class="rv-chaps" id="rv-chaps"></span>
+    </div>
+  </div>
+
+  <div class="rv-body">
+    <div class="rv-panel rv-score">
+      <h2>Why this score</h2>
+      <div id="rv-why"></div>
+      <div class="rv-future">Mechanical signals only. When a model is asked to
+        justify a judgement, its reasoning appears here beside them &mdash;
+        never mixed into the number.</div>
+    </div>
+
+    <div class="rv-panel rv-centre" id="rv-centre"></div>
+
+    <div class="rv-right">
+      <div class="rv-panel">
+        <h2 id="rv-src-h">Citations</h2>
+        <div id="rv-src"></div>
+      </div>
+      <div class="rv-panel">
+        <h2>Entity Summary</h2>
+        <div id="rv-art"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- A RULING THAT FAILED SAYS SO. Every error but `needs_a_look` used to
+       fall through to the success path: the card was counted, removed and
+       never ruled, so a failure looked exactly like a success. That is what
+       "merging isn't working" and "entity denial isn't working" both were. -->
+  <p id="rv-err" class="rv-err" hidden></p>
+
+  <div class="rv-acts">
+    <button class="no" data-a="reject">Remove<span class="k">A or &larr;</span></button>
+    <div class="rv-stack">
+      <button data-a="edit" id="rv-edit-btn">Edit<span class="k">W or &uarr;</span></button>
+      <button data-a="skip">Skip<span class="k">S or &darr;</span></button>
+    </div>
+    <button class="merge" data-a="merge" id="rv-merge" hidden>Merge<span
+      class="k">M</span></button>
+    <button class="yes" data-a="approve">Keep<span class="k">D or &rarr;</span></button>
+  </div>
+</div>
+
+<dialog id="rv-edit">
+  <div class="rv-edit-head">
+    <h2>Correct this</h2>
+    <span class="muted" id="rv-edit-who"></span>
+  </div>
+  <div class="rv-edit-body">
+    <div class="rv-src rv-edit-src" id="rv-edit-src"></div>
+    <textarea id="rv-edit-text" rows="4" spellcheck="true"></textarea>
+  </div>
+  <div class="rv-edit-foot">
+    <span class="note">What you type is yours &mdash; canon, locked, and
+      credited to you rather than to a model.</span>
+    <button type="button" class="quiet" id="rv-edit-cancel">Cancel<span
+      class="k">Esc</span></button>
+    <button type="button" id="rv-edit-save">Save<span
+      class="k">Enter</span></button>
+  </div>
+</dialog>
+
+{% include "_queue_options.html" %}
+<script>
+const WORLD = {{ world.id if world else 0 }};
+(function () {
+  const $ = id => document.getElementById(id);
+  let cards = {{ cards | tojson }};
+  let progress = {{ (progress or {"total": 0, "chapters": []}) | tojson }};
+  let kind = {{ kind | tojson }}, group = {{ group | tojson }};
+  let showProv = localStorage.getItem('rv-prov') === '1';
+  let done = 0, propagated = 0, busy = false, editing = false;
+
+  const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g,
+    c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+
+  function header(c) {
+    $('rv-left').textContent = progress.total;
+    $('rv-done').textContent = done;
+    $('rv-prop').textContent = propagated;
+    const chaps = progress.chapters || [];
+    const here = c ? chaps.find(x => x.id === c.chapter_id) : null;
+    $('rv-here').innerHTML = here
+      ? 'in <b>' + esc(here.title) + '</b> &middot; <b>' + here.left + '</b> left here'
+      : '&mdash;';
+    $('rv-chaps').innerHTML = chaps.map(x =>
+      '<span class="rv-chip' + (x.left ? '' : ' done') +
+      (here && x.id === here.id ? ' here' : '') + '">' +
+      esc('Ch ' + (x.label || x.ordinal)) + (x.left ? ' · ' + x.left : ' ✓') + '</span>').join('');
+  }
+
+  function why(c) {
+    const rows = (c.why || []).map(w =>
+      '<tr><td>' + esc(w.name) + '</td><td>' + w.value.toFixed(2) +
+      '</td><td>&times;' + w.weight + '</td><td style="width:38%">' +
+      '<div class="why-bar" style="width:' +
+      Math.round(w.contributed * 250) + '%"></div></td><td>' +
+      w.contributed.toFixed(3) + '</td></tr>').join('');
+    // The band shows here as colour, not as a second number: the centre used
+    // to repeat "high 0.75" beside the claim, and one confidence stated twice
+    // is one more thing to read per card.
+    const band = c.band || 'unscored';
+    const bandKey = c.band_key || 'unscored';
+    $('rv-why').innerHTML = '<table class="why-t">' + rows + '</table>' +
+      '<div class="why-total t-' + esc(bandKey) + '" title="' + esc(band) +
+      ' confidence"><span>total</span><b>' +
+      (c.confidence == null ? '—' : c.confidence.toFixed(2)) + '</b></div>';
+  }
+
+  function source(c) {
+    // How many, stated up front: two citations and one are different claims
+    // to judge, and counting the rules below is not free at a card a second.
+    const n = (c.sources || []).length;
+    $('rv-src-h').innerHTML = 'Citations <span class="rv-count">' +
+      (n === 1 ? '1 source' : n + ' sources') + '</span>';
+    const blocks = (c.sources || []).map(s => {
+      const x = s.context || {};
+      const where = (s.kind === 'note' ? 'note ' : 'chapter ') + s.source_id +
+        ', sentence ' + (x.idx == null ? '?' : x.idx) +
+        (s.role_label ? ' · ' + s.role_label : '') +
+        (s.role === 'payoff' && s.cited_by === 'rarity' ? ' · unconfirmed' : '') +
+        (s.state && s.state !== 'ok' ? ' · ' + s.state.toUpperCase() : '');
+      return '<div class="rv-src"><span class="rv-where">' + esc(where) +
+        '</span>' + (x.before ? '<span class="near">' + esc(x.before) + ' </span>' : '') +
+        '<span class="cited">' + esc(x.cited) + '</span>' +
+        (x.after ? '<span class="near"> ' + esc(x.after) + '</span>' : '') + '</div>';
+    });
+    $('rv-src').innerHTML = blocks.join('<hr style="border:0;border-top:1px solid var(--line);margin:0.6rem 0">')
+      || '<p class="muted">Nothing cited &mdash; this claim points at no sentence.</p>';
+  }
+
+  function article(c) {
+    const sim = c.similar || [];
+    $('rv-art').innerHTML = sim.length
+      ? '<ul>' + sim.map(s => '<li>' + esc(s.statement) +
+          '<br><span class="muted">' + s.status + ' · ' +
+          Math.round(s.similarity * 100) + '% alike</span></li>').join('') + '</ul>'
+      : '<p class="muted">No facts yet.</p>' +
+        '<p class="muted rv-later">Once articles exist, the section this ' +
+        'fact would land in appears here.</p>';
+  }
+
+  /* Who and what, across the top of the card. Everything that identifies the
+     item lives here so the middle holds one thing only: the claim. */
+  function bar(c) {
+    const named = !!(c.entity && c.entity.name);
+    const ch = (progress.chapters || []).find(x => x.id === c.chapter_id);
+    const tags = [];
+    if (named && c.entity.type) tags.push(c.entity.type);
+    if (named) tags.push(c.kind);
+    if (ch) tags.push(ch.title);
+    if (c.stated === 0) tags.push('inferred');
+    return '<div class="rv-bar">' +
+      '<div class="rv-id">' +
+        '<span class="rv-ent">' + esc(named ? c.entity.name : c.kind) + '</span>' +
+        '<span class="rv-tags">' +
+          tags.map(t => '<span class="rv-tag">' + esc(t) + '</span>').join('') +
+        '</span>' +
+      '</div>' +
+      '<span class="rv-prov' + (showProv ? ' open' : '') + '" id="rv-prov">' +
+        '<span class="vals">' + esc(c.model || '—') + ' · ' +
+          esc(c.tier || '—') + ' </span>' +
+        '<button type="button" id="rv-prov-t">' +
+          (showProv ? 'hide source' : 'source') + '</button>' +
+      '</span></div>';
+  }
+
+  function draw() {
+    const stage = $('rv-centre');
+    stage.className = 'rv-panel rv-centre';
+    if (!cards.length) {
+      stage.innerHTML = '<div class="rv-stage"><div class="rv-done">' +
+        '<h2 style="font-size:1.2rem">Nothing waiting</h2>' +
+        '<p class="muted">This queue is clear.</p></div></div>';
+      $('rv-why').innerHTML = ''; $('rv-src').innerHTML = '';
+      $('rv-src-h').textContent = 'Citations';
+      $('rv-art').innerHTML = ''; header(null);
+      return;
+    }
+    const c = cards[0];
+    stage.innerHTML = bar(c) +
+      '<div class="rv-stage"><p class="rv-claim">' + esc(c.claim) + '</p>' +
+      // WHOSE CLAIM IT IS. Server-rendered by `cite.voice`, the same mark the
+      // list row and the article appendix carry -- and empty for narration,
+      // which is most of them.
+      (c.voice_html || '') +
+      // WHY IT IS HERE AT ALL. A waived row entered on a fault the door was
+      // told to let through, and it can never promote itself, so the fault is
+      // the first thing to read - not a footnote under the score.
+      (c.waived ? '<p class="rv-waived">Held for you: ' + esc(c.waived)
+                + '. It cannot approve itself.</p>' : '')
+      // THE SAME DRAWER THE LIST RENDERS, from the same function. Everything
+      // a decision can carry beyond yes/no lives here, so the four keys stay
+      // four keys - his throughput rule - and nothing is reachable on one
+      // view and not the other.
+      + wmQueueOptions(c)
+      + '</div>';
+    $('rv-prov-t').addEventListener('click', () => {
+      showProv = !showProv;
+      localStorage.setItem('rv-prov', showProv ? '1' : '0');
+      draw();
+    });
+    why(c); source(c); article(c); header(c);
+    // THE VERBS COME FROM THE CARD, not from this template knowing what an
+    // entity is. `review.VERBS` says merge is an entity verb; both views read
+    // that same answer.
+    const verbs = wmQueueVerbs(c);
+    $('rv-merge').hidden = !verbs.includes('merge');
+    // A CHANGE TAKES A NARROWER SPINE - see review.verbs_for. Edit would be
+    // editing the PROPOSAL rather than the record, which is a second write
+    // path into the same column.
+    $('rv-edit-btn').hidden = !verbs.includes('edit');
+    (c.verbs || []).forEach(v => {
+      const b = document.querySelector('[data-a="' + v.key + '"]');
+      if (b) b.firstChild.nodeValue = v.label;
+    });
+  }
+
+  /* Resolves to the corrected text, or null if he backed out. */
+  function askEdit(c) {
+    return new Promise(resolve => {
+      const dlg = $('rv-edit'), ta = $('rv-edit-text');
+      $('rv-edit-who').textContent =
+        (c.entity && c.entity.name) ? c.entity.name : c.kind;
+      const src = (c.sources || [])[0], x = (src && src.context) || null;
+      $('rv-edit-src').innerHTML = x
+        ? '<span class="rv-where">' + esc((src.kind === 'note' ? 'note ' :
+            'chapter ') + src.source_id + ', sentence ' +
+            (x.idx == null ? '?' : x.idx)) + '</span>' +
+          (x.before ? '<span class="near">' + esc(x.before) + ' </span>' : '') +
+          '<span class="cited">' + esc(x.cited) + '</span>' +
+          (x.after ? '<span class="near"> ' + esc(x.after) + '</span>' : '')
+        : '<span class="muted">Nothing cited &mdash; there is no sentence to ' +
+          'correct this against.</span>';
+      ta.value = c.claim;
+
+      editing = true;
+      let settled = false;
+      const finish = v => {
+        if (settled) return;
+        settled = true;
+        editing = false;
+        dlg.onclose = null;
+        if (dlg.open) dlg.close();
+        resolve(v);
+      };
+      $('rv-edit-save').onclick = () => finish(ta.value);
+      $('rv-edit-cancel').onclick = () => finish(null);
+      dlg.onclose = () => finish(null);      // Esc, or the backdrop
+      // Enter saves, because this queue is worked at a card a second.
+      // Shift+Enter is how you get a line break, on purpose. Escape is
+      // handled here as well as natively: a <dialog> closes itself on Escape,
+      // but this is the one gesture that must never depend on the browser
+      // getting it right, and the handler is two lines.
+      ta.onkeydown = e => {
+        if (e.key === 'Escape') { e.preventDefault(); finish(null); }
+        else if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); finish(ta.value); }
+      };
+      dlg.showModal();
+      ta.focus();
+      ta.setSelectionRange(ta.value.length, ta.value.length);
+    });
+  }
+
+  let keepApart = false;
+
+  async function act(action) {
+    if (busy || editing || !cards.length) return;
+    const c = cards[0];
+    let text = null;
+    if (action === 'edit') {
+      text = await askEdit(c);
+      if (text === null || !text.trim()) return;
+    }
+    busy = true;
+    const stage = $('rv-centre');
+    /* THE CARD STAYS PUT. A failed ruling must leave him exactly where he was,
+       able to read what went wrong and try again — not advance as though it
+       had worked. Nothing is counted and nothing is removed. */
+    function fail(msg) {
+      stage.classList.remove('go', 'yes', 'no', 'pass');
+      const box = $('rv-err');
+      box.textContent = msg;
+      box.hidden = false;
+      busy = false;
+      return;
+    }
+    stage.classList.add('go',
+      action === 'approve' ? 'yes' : action === 'reject' ? 'no' : 'pass');
+    const body = {kind: c.kind, id: c.id, action: action, group: group};
+    // A PROPOSED CHANGE carries the proposal it is about, which is what tells
+    // `/review/act` to send it to the change machinery instead of ruling the
+    // row underneath it. Without this, "yes" on a proposed rewording would
+    // approve the FACT and leave the rewording pending.
+    if (c.proposal_id) body.proposal_id = c.proposal_id;
+    if (text !== null) body.text = text;
+    // READ AT RULING TIME. A half-made choice never lands, and there is
+    // nothing to keep in sync between the drawer and the verb.
+    body.options = wmQueueChosen(document.querySelector('[data-qopt]'));
+    if (keepApart) { body.keep_apart = 1; keepApart = false; }
+    try {
+      const out = await (await fetch(`/world/${WORLD}/review/act`, {
+        method: 'POST', headers: {'content-type': 'application/json'},
+        body: JSON.stringify(body)})).json();
+      // THE DUPLICATE GUARD ANSWERED. It refuses to approve an entity the
+      // record thinks is already here; the honest response is to ask, not to
+      // fail silently. Merge settles it, or he says they are separate and the
+      // same key rules again.
+      if (out.error === 'needs_a_look') {
+        stage.classList.remove('go', 'yes', 'no', 'pass');
+        busy = false;
+        if (confirm(out.why + ' OK = they are separate, keep both.')) {
+          keepApart = true;
+          return act('approve');
+        }
+        return;
+      }
+      // ANY OTHER ERROR STOPS, SAYS WHY, AND KEEPS THE CARD. A merge with
+      // nothing picked in the drawer answers 400 here; so does anything the
+      // server refuses. Falling through counted it as done and dropped it.
+      if (out.error) return fail(out.why || out.error);
+      if (out.progress) progress = out.progress;
+      const also = out.propagated || [];
+      propagated += also.length;
+      if (action !== 'skip') done += 1;
+      const gone = new Set([c.id].concat(also));
+      cards = cards.filter(x => !gone.has(x.id));
+      if (action === 'skip') cards.push(c);   // to the back, not out
+      $('rv-err').hidden = true;
+    } catch (e) {
+      // A 500 answers HTML, so .json() throws here. Dropping the card on that
+      // is how a crashed ruling passed for a completed one.
+      return fail('Wikimatica could not rule that one. Nothing was changed — '
+                  + 'the details are in wikimatica.log.');
+    }
+    busy = false;
+    setTimeout(draw, 110);
+    if (cards.length < 5) top_up();
+  }
+
+  async function top_up() {
+    const ex = cards.map(c => c.id).join(',');
+    const out = await (await fetch(`/world/${WORLD}/review/cards?kind=` +
+      encodeURIComponent(kind) + '&group=' + encodeURIComponent(group) +
+      '&exclude=' + encodeURIComponent(ex))).json();
+    const have = new Set(cards.map(c => c.id));
+    (out.cards || []).forEach(c => { if (!have.has(c.id)) cards.push(c); });
+    if (out.progress) progress = out.progress;
+    if (cards.length === (out.cards || []).length) draw();
+  }
+
+  $('rv-undo').addEventListener('click', async () => {
+    const out = await (await fetch(`/world/${WORLD}/review/undo`, {method: 'POST'})).json();
+    if (!out.undone) return;
+    done = Math.max(0, done - 1);
+    propagated = Math.max(0, propagated - (out.propagated || []).length);
+    cards = []; await top_up(); draw();
+  });
+
+  document.querySelectorAll('.rv-acts [data-a]').forEach(b =>
+    b.addEventListener('click', () => act(b.dataset.a)));
+
+  (function swipe() {
+    const stage = $('rv-centre');
+    let x0 = null;
+    stage.addEventListener('touchstart', e => { x0 = e.touches[0].clientX; });
+    stage.addEventListener('touchend', e => {
+      if (x0 === null) return;
+      const dx = e.changedTouches[0].clientX - x0; x0 = null;
+      if (Math.abs(dx) > 70) act(dx > 0 ? 'approve' : 'reject');
+    });
+  })();
+
+  [$('rv-kind'), $('rv-group')].forEach(sel => sel.addEventListener('change',
+    () => { location.search = '?kind=' + $('rv-kind').value +
+                              '&group=' + $('rv-group').value; }));
+
+  document.addEventListener('keydown', e => {
+    // The dialog owns every key while it is open - including the ones that
+    // land on ITS buttons, which are not inputs and so would otherwise fall
+    // through to the queue and rule on the card behind it.
+    if (editing) return;
+    if (e.target.matches('input, textarea, select')) return;
+    // WASD and the arrows, both, on all four - his call. The arrow cross
+    // matches the button cross, so the hand can sit on either.
+    const k = e.key.toLowerCase();
+    if (k === 'd' || k === 'arrowright') act('approve');
+    else if (k === 'a' || k === 'arrowleft') act('reject');
+    else if (k === 's' || k === 'arrowdown') act('skip');
+    else if (k === 'w' || k === 'arrowup') act('edit');
+    else if (k === 'u') $('rv-undo').click();
+    // MERGE ONLY WHERE THE CARD OFFERS IT. Pressing it on a fact should do
+    // nothing rather than post a verb the kind has no meaning for.
+    else if (k === 'm' && !$('rv-merge').hidden) act('merge');
+    else return;
+    // A bound arrow gives up its default: an arrow that rules on a card must
+    // not ALSO scroll the panel under it, or one press does two things.
+    if (k.startsWith('arrow')) e.preventDefault();
+  });
+
+  draw();
+})();
+</script>
+{% endblock %}

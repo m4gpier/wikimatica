@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "_picker.html" import picker %}
 {% block title %}Threads · {{ world.name }}{% endblock %}
 {% block content %}
 <div class="row">
@@ -7,6 +8,21 @@
   <a href="#threads-{{ key }}" class="pill {{ 'warn' if key == 'open' else ('ok' if key == 'paid_off' else '') }}">{{ items | length }} {{ label | lower }}</a>
   {% endfor %}
 </div>
+{# THE DEDICATED BUTTON, his ask: a reread of every thread mark on demand.
+   It runs the second look's THREADS job and nothing else - the same reread
+   and payoff check the end of a scan runs - through the shared run modal, so
+   it is watchable and stoppable like every other run. #}
+{{ pass_button(world.id, "threads", open_count, closed_count) }}
+
+<style>
+  /* RETIRED IS STILL THERE AND CLEARLY PAST. Muted rather than struck
+     through: the wording is what he reads to decide whether the ruling was
+     wrong, and a line through it makes that harder for no gain. */
+  tr.t-retired td { color:var(--muted); }
+  tr.t-retired .pill { opacity:0.6; }
+  details.t-fold > summary { cursor:pointer; margin:1.25rem 0 0.25rem;
+    font-weight:600; }
+</style>
 <p class="muted">Select threads, then apply an action. "Paid off" = resolved in the text.
 "Abandon" = never paying this off (dropped idea, extraction noise). Delete removes entirely.
 Sorted by the chapter each thread was planted in; ✎ edits its chapters.</p>
@@ -20,24 +36,40 @@ Sorted by the chapter each thread was planted in; ✎ edits its chapters.</p>
       <span class="mono muted" style="position:absolute; left:{{ a.left }}%; font-size:0.7rem">{{ a.label }}</span>
       {% endfor %}
     </div>
-    {% for t in timeline %}
+    {#- ONE BAR, drawn the same way whether it is live or retired. A second
+        copy of this markup is how the two would come to disagree about what
+        "paid off" looks like. -#}
+    {% macro bar(t) -%}
     <div style="position:relative; height:1.7rem"
-         title="{{ t.desc }} — planted Ch {{ t.planted_ord }}{% if t.resolved_ord %}, paid off Ch {{ t.resolved_ord }}{% elif t.status == 'open' %}, still open{% else %}, {{ t.status }}{% endif %}">
+         title="{{ t.desc }} — planted Ch {{ t.planted_ord }}{% if t.retired %}, retired{% elif t.resolved_ord %}, paid off Ch {{ t.resolved_ord }}{% elif t.thread_state == 'open' %}, still open{% else %}, {{ t.thread_state }}{% endif %}">
       <div style="position:absolute; left:{{ t.left }}%; width:{{ t.width }}%; height:1.4rem; top:0.15rem;
            border-radius:4px; overflow:hidden; display:flex; align-items:center; justify-content:center;
-           background: {{ 'var(--accent)' if t.status == 'paid_off'
-                          else ('var(--line)' if t.status == 'abandoned' else 'var(--stale)') }};
-           {{ 'opacity:0.9; border-right:4px dashed var(--stale);' if t.status == 'open' else '' }}">
+           background: {{ 'var(--line)' if t.retired
+                          else ('var(--accent)' if t.thread_state == 'paid_off'
+                          else ('var(--line)' if t.thread_state == 'abandoned' else 'var(--stale)')) }};
+           {{ 'opacity:0.55;' if t.retired
+              else ('opacity:0.9; border-right:4px dashed var(--stale);' if t.thread_state == 'open' else '') }}">
         <span style="font-size:0.72rem; line-height:1.4rem; padding:0 0.4rem;
               white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
-              color: {{ 'var(--ink-soft)' if t.status == 'abandoned' else 'var(--on-accent)' }}">
+              color: {{ 'var(--ink-soft)' if (t.retired or t.thread_state == 'abandoned') else 'var(--on-accent)' }}">
           {{ t.desc[:80] }}</span>
       </div>
     </div>
-    {% endfor %}
+    {%- endmacro %}
+    {% for t in timeline %}{{ bar(t) }}{% endfor %}
+    {#- RETIRED, BEHIND THE SAME FOLD AS THE TABLE'S OWN (his ruling,
+        2026-09-04). The chart was 215 bars of which 167 were questions
+        already ruled never to have been questions, every one of them yellow. -#}
+    {% if retired_bars %}
+    <details class="t-fold" style="margin-top:0.5rem">
+      <summary>Retired <span class="pill">{{ retired_bars | length }}</span></summary>
+      {% for t in retired_bars %}{{ bar(t) }}{% endfor %}
+    </details>
+    {% endif %}
     <div class="row" style="margin-top:0.75rem; font-size:0.8rem">
       <span><span style="display:inline-block;width:0.9rem;height:0.5rem;background:var(--stale);border-radius:2px"></span> open</span>
       <span><span style="display:inline-block;width:0.9rem;height:0.5rem;background:var(--accent);border-radius:2px"></span> paid off</span>
+      <span><span style="display:inline-block;width:0.9rem;height:0.5rem;background:var(--line);border-radius:2px;opacity:0.55"></span> retired</span>
       <span><span style="display:inline-block;width:0.9rem;height:0.5rem;background:var(--line);border-radius:2px"></span> abandoned</span>
       <span class="muted">open bars run to the latest chapter (dashed edge)</span>
     </div>
@@ -47,7 +79,7 @@ Sorted by the chapter each thread was planted in; ✎ edits its chapters.</p>
 
 <form method="post" action="/world/{{ world.id }}/threads">
 <div class="row" style="position:sticky; top:var(--header-h, 0px); background:var(--paper); padding:0.5rem 0; z-index:5">
-  <label><input type="checkbox" onchange="document.querySelectorAll('.t-check').forEach(c => c.checked = this.checked)"> select all</label>
+  <label><input type="checkbox" onchange="tSelectAll(this)"> select all</label>
   <button name="action" value="paid_off">Mark paid off</button>
   <button name="action" value="abandon" class="quiet">Abandon</button>
   <button name="action" value="reopen" class="quiet">Reopen</button>
@@ -56,31 +88,71 @@ Sorted by the chapter each thread was planted in; ✎ edits its chapters.</p>
 </div>
 
 {% for label, key, items in sections %}
-<h2 id="threads-{{ key }}" style="margin-bottom:0.25rem">{{ label }}
+{#- RETIRED FOLDS AWAY, his ask. It is 167 of his 215 rows and every one of
+    them is a question already ruled never to have been one - so the screen
+    that reports what the book holds was mostly reporting what it does not.
+    A `<details>`, closed, carrying its own count: the shape the run log's
+    "N more steps" and Settings' "Advanced 56 settings" already use. -#}
+{% set folded = key == 'retired' %}
+{% if folded %}<details class="t-fold" id="threads-{{ key }}">
+  <summary>{{ label }} <span class="pill">{{ items | length }}</span></summary>
+{% endif %}
+<h2 {% if not folded %}id="threads-{{ key }}"{% endif %} class="t-head"
+    style="margin-bottom:0.25rem{% if folded %}; font-size:1rem; margin-top:0.4rem{% endif %}">
+  {%- if not folded %}{{ label }}
   <span class="pill {{ 'warn' if key == 'open' else ('ok' if key == 'paid_off' else '') }}">{{ items | length }}</span>
+  {%- endif %}
   <label class="muted" style="font-size:0.8rem; font-weight:normal; margin-left:0.5rem">
-    <input type="checkbox" onchange="this.closest('h2').nextElementSibling.querySelectorAll('.t-check').forEach(c => c.checked = this.checked)">
+    <input type="checkbox" onchange="tSelectIn(this.closest('.t-head').nextElementSibling, this.checked)">
     select section</label>
 </h2>
 <div class="overflow"><table>
   <tr><th></th><th>Thread</th><th>Story</th><th>Chapters</th></tr>
   {% for t in items %}
-  <tr>
+  <tr {% if folded %}class="t-retired"{% endif %}>
     <td><input type="checkbox" class="t-check" name="thread_ids" value="{{ t.id }}"></td>
-    <td>{{ t.description_html | safe }}<br>{{ auth_badge('thread', t.id, t.authority) }}</td>
+    <td>{{ t.description_html | safe }}
+      {%- if t.answer %}
+      {#- A THREAD IS A QUESTION AND ITS ANSWER (his ruling 2026-09-01). A
+          closed one that shows only a chapter number says a question was
+          settled without saying what settled it. -#}
+      <div class="muted" style="font-size:0.86rem; margin-top:0.15rem">
+        &rarr; {{ t.answer }}</div>
+      {%- endif %}
+      <br>{{ auth_badge('thread', t.id, t.authority) }}</td>
     <td><span class="pill">{{ t.story_name }}</span></td>
     <td class="mono" style="white-space:nowrap">{% if t.planted_ord %}Ch {{ t.planted_ord }}{% else %}?{% endif %}
-        {% if t.resolved_ord %} → Ch {{ t.resolved_ord }}{% endif %}
+        {%- if t.resolved_ord and t.planted_ord and t.resolved_ord < t.planted_ord %}
+        {#- ANSWERED BEFORE IT WAS ASKED. The arrow points back because the
+            book had already settled it; a forward arrow here would claim a
+            payoff that never came. -#}
+        <span title="answered before it was asked">&larr; Ch {{ t.resolved_ord }}</span>
+        {%- elif t.resolved_ord %} → Ch {{ t.resolved_ord }}{% endif %}
         <button type="button" class="quiet" style="padding:0 0.3rem; border:none"
                 title="Edit planted / paid-off chapters"
-                onclick='openThreadModal({{ t.id }}, {{ t.description[:70] | tojson }}, {{ t.planted_chapter or "null" }}, {{ t.resolved_chapter or "null" }})'>✎</button></td>
+                onclick='openThreadModal({{ t.id }}, {{ t.description[:70] | tojson }}, {{ t.planted_chapter or "null" }}, {{ t.resolved_chapter or "null" }}, {{ ("Ch " ~ t.planted_ord) | tojson }}, {{ ("Ch " ~ t.resolved_ord) | tojson }})'>✎</button></td>
   </tr>
   {% else %}
   <tr><td colspan="4" class="muted">None.</td></tr>
   {% endfor %}
 </table></div>
+{% if folded %}</details>{% endif %}
 {% endfor %}
 </form>
+<script>
+  // NOTHING HE CANNOT SEE. A closed <details> keeps its inputs in the DOM, so
+  // walking every `.t-check` would let one press of "select all" followed by
+  // Delete remove 167 retired threads he never looked at. `offsetParent` is
+  // null for anything not laid out, which is the cheapest honest test for
+  // "on screen" and covers the fold, a filter and display:none alike.
+  function tSelectIn(root, on) {
+    if (!root) return;
+    root.querySelectorAll('.t-check').forEach(function (c) {
+      if (c.offsetParent !== null) c.checked = on;
+    });
+  }
+  function tSelectAll(box) { tSelectIn(document, box.checked); }
+</script>
 
 <dialog id="thread-modal"
         style="background:var(--surface); color:var(--ink); border:1px solid var(--line);
@@ -89,15 +161,14 @@ Sorted by the chapter each thread was planted in; ✎ edits its chapters.</p>
   <p class="muted" id="tm-desc" style="margin-top:0"></p>
   <form method="post" id="tm-form">
     <p><label>Planted in
-      <select name="planted_chapter" id="tm-planted">
-        <option value="">— unknown —</option>
-        {% for c in chapter_options %}<option value="{{ c.id }}">{{ c.label }}</option>{% endfor %}
-      </select></label></p>
+      {{ picker('planted_chapter', 'chapter', world_id=world.id,
+                label='unknown', placeholder='Which chapter plants it?') }}
+      </label></p>
     <p><label>Paid off in
-      <select name="resolved_chapter" id="tm-resolved">
-        <option value="">— not paid off (open) —</option>
-        {% for c in chapter_options %}<option value="{{ c.id }}">{{ c.label }}</option>{% endfor %}
-      </select></label></p>
+      {{ picker('resolved_chapter', 'chapter', world_id=world.id,
+                label='not paid off (open)',
+                placeholder='Which chapter pays it off?') }}
+      </label></p>
     <p class="muted" style="font-size:0.85rem">Picking a paid-off chapter marks the thread
     paid off; clearing it reopens the thread.</p>
     <div class="row">
@@ -109,11 +180,31 @@ Sorted by the chapter each thread was planted in; ✎ edits its chapters.</p>
 </dialog>
 
 <script>
-function openThreadModal(tid, desc, planted, resolved) {
+// SETTING A PICKER MEANS SETTING BOTH HALVES: the hidden input the form
+// posts, and the button face the writer reads. Writing only the input leaves
+// the button saying whatever the last thread said, which is a control that
+// lies about what it is holding.
+// SETTING A PICKER MEANS SETTING BOTH HALVES: the hidden input the form
+// posts, and the button face the writer reads. Writing only the input leaves
+// the button saying whatever the last thread said, which is a control that
+// lies about what it is holding.
+//
+// THE LABEL COMES FROM THE ROW, not from a chapter map shipped to the
+// browser. The row already renders "Ch 12" beside the button it was clicked
+// from, so the page does not have to carry a copy of every chapter label to
+// name two of them — which is the thing the search page was just relieved of.
+function setPicker(name, value, label, blank) {
+  const span = document.querySelector('[data-name="' + name + '"]');
+  if (!span) return;
+  span.querySelector('input').value =
+    value === null || value === undefined ? '' : String(value);
+  span.querySelector('.pk-btn').textContent = value ? label : blank;
+}
+function openThreadModal(tid, desc, planted, resolved, plantedLabel, resolvedLabel) {
   document.getElementById('tm-desc').textContent = desc;
   document.getElementById('tm-form').action = '/world/{{ world.id }}/threads/' + tid + '/edit';
-  document.getElementById('tm-planted').value = planted === null ? '' : String(planted);
-  document.getElementById('tm-resolved').value = resolved === null ? '' : String(resolved);
+  setPicker('planted_chapter', planted, plantedLabel, 'unknown');
+  setPicker('resolved_chapter', resolved, resolvedLabel, 'not paid off (open)');
   document.getElementById('thread-modal').showModal();
 }
 </script>

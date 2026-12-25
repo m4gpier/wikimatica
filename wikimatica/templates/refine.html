@@ -7,6 +7,14 @@
 Only the chapters where they appear are re-read, with a prompt focused on them. Refined data
 supersedes broad-pass data — previewing spends nothing.</p>
 
+{% if refine_offline %}
+{# Says so BEFORE anything is pressed. A button that only fails on click is
+   worse than a page that explains itself. The preview below still works and
+   still costs nothing, so the picker stays useful. #}
+<p class="muted" style="margin:0 0 0.9rem">
+  <span class="pill warn">offline</span> {{ refine_offline }}</p>
+{% endif %}
+
 {# The selection form owns no layout: its controls sit in the page header and
    its checkboxes in the picker below, joined by form="refine-pick". That lets
    the cost preview slot between them without nesting forms. #}
@@ -42,28 +50,20 @@ supersedes broad-pass data — previewing spends nothing.</p>
         <tr>
           <td><input type="checkbox" name="chapter_ids" value="{{ ch.id }}" checked
                      form="refine-run-form"></td>
-          <td>Ch {{ ch.ordinal }}{% if ch.title %} · {{ ch.title }}{% endif %}</td>
+          <td>Ch {{ chapter_no(ch) }}{% if ch.title %} · {{ ch.title }}{% endif %}</td>
           <td class="muted">{{ ch.work_title }}</td>
           <td class="mono">{{ ch.mention_count }}</td>
         </tr>
         {% endfor %}
       </table></div>
-      <div class="pane-cost">{{ cost_table(est) }}</div>
+      <div class="pane-cost">{{ cost_table(est, backend=est.per_model.get(default_model, {}).get('provider', '')) }}</div>
     </div>
     <div class="row" style="margin-top:1rem">
       <label>Model
-        <select name="model">
-          {% for g in est.groups %}
-          <optgroup label="{{ g.label }}">
-            {% for o in g.options %}
-            <option value="{{ o.value }}" {{ 'selected' if o.value == default_model }}>{{ o.name }}</option>
-            {% endfor %}
-          </optgroup>
-          {% endfor %}
-        </select>
+        {{ model_select('model', default_model) }}
       </label>
       <label><input type="checkbox" name="override" value="true"> Override budget cap</label>
-      <button>Run refine</button>
+      <button{% if refine_offline %} disabled title="{{ refine_offline }}"{% endif %}>Run refine</button>
     </div>
   </div>
 </form>

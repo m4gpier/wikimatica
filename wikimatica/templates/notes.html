@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "_picker.html" import picker %}
 {% from "_filterbar.html" import filter_bar %}
 {% block title %}Notes · {{ world.name }}{% endblock %}
 {% block main_class %}main-wide{% endblock %}
@@ -166,7 +167,7 @@
         <div class="row">
           <span class="pill {{ 'warn' if n.type == 'inbox' else 'ok' }}">{{ n.type }}</span>
           {% if n.target_name %}<span class="pill"><a
-            href="/world/{{ world.id }}/entity/{{ n.target_id }}">{{ n.target_name }}</a></span>{% endif %}
+            href="/world/{{ world.id }}/entity/{{ n.target_id }}">{{ n.target_name | named }}</a></span>{% endif %}
           <span class="muted mono" style="font-size:0.8rem">{{ fmt_time(n.created_at) }}</span>
           <button type="button" class="quiet edit-ui" style="margin-left:auto"
             title="Edit, refile or delete this note"
@@ -203,14 +204,9 @@
         <form method="post" action="/world/{{ world.id }}/notes">
           <textarea name="body" rows="3" placeholder="Jot it down. File it later." required></textarea>
           <label class="muted" style="font-size:0.8rem; display:block; margin-top:0.4rem">Kind
-            <select name="type">
-              <option value="inbox">inbox (file later)</option>
-              <option value="intent">intent</option>
-              <option value="misdirection">misdirection</option>
-              <option value="planned">planned</option>
-              <option value="retcon">retcon</option>
-              <option value="disambiguation">disambiguation</option>
-            </select></label>
+            {{ picker('type', 'enum', options=note_types(),
+                      value='inbox', label='inbox',
+                      placeholder='What kind of note?') }}</label>
           <label class="muted" style="font-size:0.8rem; display:block; margin-top:0.5rem">About</label>
           <label class="epick-item" style="margin:0.15rem 0">
             <input type="radio" name="target_entity" value="" checked>
@@ -240,11 +236,9 @@
   <form method="post" id="note-refile-form">
     <h3 style="margin:0 0 0.5rem">Refile note</h3>
     <label class="muted" style="font-size:0.85rem">Kind
-      <select name="type" id="note-refile-type">
-        {% for t in ['inbox','intent','misdirection','planned','retcon','disambiguation'] %}
-        <option value="{{ t }}">{{ t }}</option>
-        {% endfor %}
-      </select></label>
+      {{ picker('type', 'enum', options=note_types(),
+                value='inbox', label='inbox',
+                placeholder='What kind of note?') }}</label>
     <p class="muted" style="margin:0.6rem 0 0.2rem; font-size:0.85rem">About</p>
     <label class="epick-item" style="margin:0.15rem 0">
       <input type="radio" name="target_entity" value="" checked>
@@ -289,7 +283,12 @@ function noteRefile(id, type, target) {
   const dlg = document.getElementById('note-refile');
   document.getElementById('note-refile-form').action =
     '/world/{{ world.id }}/notes/' + id + '/file';
-  document.getElementById('note-refile-type').value = type;
+  // BOTH HALVES OF THE PICKER: the hidden input the form posts, and the
+  // button face. Writing only the input leaves the button saying whatever
+  // the last note said — a control that lies about what it is holding.
+  const pk = dlg.querySelector('[data-name="type"]');
+  pk.querySelector('input').value = type;
+  pk.querySelector('.pk-btn').textContent = type;
   dlg.querySelectorAll('input[name="target_entity"]').forEach(r => {
     r.checked = r.value === String(target);
   });

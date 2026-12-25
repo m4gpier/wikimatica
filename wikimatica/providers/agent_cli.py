@@ -51,7 +51,7 @@ class AgentCliProvider(base.Provider):
         """(resolved argv, prompt_over_stdin)."""
         argv = list(self.config.get("argv") or [])
         if not argv:
-            raise base.ClaudeError(
+            raise base.ProviderUnavailable(
                 "agent CLI command is not configured (Settings → LLM backend)")
         via_stdin = self.config.get("prompt_via", "stdin") == "stdin" \
             and not any("{prompt}" in a for a in argv)
@@ -59,11 +59,24 @@ class AgentCliProvider(base.Provider):
                 for a in argv]
         exe = shutil.which(argv[0])
         if exe is None:
-            raise base.ClaudeError(f"{argv[0]!r} not found on PATH")
+            raise base.ProviderUnavailable(f"{argv[0]!r} not found on PATH")
         return [exe, *argv[1:]], via_stdin
 
     def complete(self, prompt: str, model: str, timeout: int = 600,
-                 run_id: int | None = None) -> dict:
+                 run_id: int | None = None, schema: dict | None = None,
+                 sample: dict | None = None,
+                 think: bool | None = None) -> dict:
+        # `think` is accepted and IGNORED: an agent CLI cannot be told.
+        # Declared here rather than left to raise TypeError at the model.
+        # `sample` is accepted and IGNORED, as `base.complete` says a
+        # backend that cannot express decode settings should: this one
+        # takes no temperature or seed, so a retry is simply no worse
+        # than the attempt before it. ACCEPTED is the point - `call.ask`
+        # passes it to every provider, and a signature that refused it
+        # raised TypeError before the model was ever reached.
+        # `schema` is accepted and IGNORED: this backend cannot constrain
+        # decoding, so callers fall back to parse-and-repair. Declared by
+        # `supports_schema = False` rather than left to be discovered.
         argv, via_stdin = self._argv(model, prompt)
         start = time.time()
         proc = subprocess.Popen(
@@ -78,7 +91,7 @@ class AgentCliProvider(base.Provider):
                                               timeout=timeout)
         except subprocess.TimeoutExpired as e:
             proc.kill()
-            raise base.ClaudeError(f"CLI call timed out after {timeout}s") from e
+            raise base.CallTimedOut(f"CLI call timed out after {timeout}s") from e
         finally:
             base.unregister(handle)
         duration = time.time() - start
@@ -100,9 +113,9 @@ class AgentCliProvider(base.Provider):
         log_name = base.log_call(self.id, model, prompt, text, usage,
                                  raw=stdout, stderr=stderr, error=error,
                                  endpoint=" ".join(argv[:3]),
-                                 duration_s=duration)
+                                 duration_s=duration, run_id=run_id)
         if error:
-            raise base.ClaudeError(error)
+            raise base.failure(error)
         return {"text": text, **usage, "log_name": log_name}
 
     def health(self, live: bool = False) -> list[dict]:

@@ -1,0 +1,44 @@
+{# Confidence as a small colour dot.  Import with:
+     {% from "_confidence.html" import band_dot %}
+
+   HIS RULING, 2026-08-31: *"just a small colour reusing the warning colours to
+   indicate confidence for all non-approved facts, approved facts don't need a
+   confidence mark."*  So an approved row renders NOTHING here -- once he has
+   ruled on a claim its score has done its job, and a mark beside it is noise
+   competing with the claim itself.
+
+   The band name rides in `title` and `aria-label`: colour alone is not a
+   label, and a bare coloured circle is nothing at all to a screen reader or
+   to anyone who cannot separate the middle of the ramp by hue. #}
+{% macro band_dot(status, band, band_key, confidence=None) -%}
+{%- if status != 'canon' -%}
+<span class="band-dot t-{{ band_key or 'unscored' }}" role="img"
+      aria-label="confidence: {{ band or 'unscored' }}"
+      title="{{ band or 'unscored' }}
+{%- if confidence is not none %} - {{ '%.2f'|format(confidence) }}{% endif %}"></span>
+{%- endif -%}
+{%- endmacro %}
+
+{# The same colour, where the confidence IS the subject rather than a mark
+   beside a claim: a filter chip that selects a band, a column headed "conf".
+
+   HIS RULING ABOUT APPROVED ROWS DOES NOT APPLY HERE, and the difference is
+   the reason there are two macros. `band_dot` stays quiet on a ruled claim
+   because a mark beside it competes with the claim itself. A chip labelled
+   "trash" or a number in a confidence column has nothing to compete with --
+   it is the confidence, so hiding it would empty the control. #}
+{% macro band_swatch(band, band_key, confidence=None) -%}
+<span class="band-dot t-{{ band_key or 'unscored' }}" role="img"
+      aria-label="confidence: {{ band or 'unscored' }}"
+      title="{{ band or 'unscored' }}
+{%- if confidence is not none %} - {{ '%.2f'|format(confidence) }}{% endif %}"></span>
+{%- endmacro %}
+
+{# A raw score, coloured. For a table cell that shows the number itself. #}
+{% macro band_score(confidence) -%}
+{%- if confidence is none -%}—
+{%- else -%}
+{{ band_swatch(band_of(confidence), band_key_of(confidence), confidence) }}
+<span>{{ '%.2f'|format(confidence) }}</span>
+{%- endif -%}
+{%- endmacro %}

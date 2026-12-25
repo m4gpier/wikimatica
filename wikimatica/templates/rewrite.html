@@ -1,0 +1,87 @@
+{% extends "base.html" %}
+{% block title %}Last rewrite · {{ e.name | named }}{% endblock %}
+{% block content %}
+{# WHAT THE LAST REGENERATE CHANGED. `pages.prior_html` has been stored on
+   every rewrite since the column was declared and read by nothing, so an
+   article he had read was replaced by one he had not and the only way to
+   tell what moved was to remember it.
+
+   READ-ONLY on his ruling: this shows the difference, it does not put the
+   old version back. There is one step of history and a restore would spend
+   it silently. #}
+<style>
+  .rw-row { border-left:3px solid transparent; padding:0.15rem 0 0.15rem 0.7rem;
+    margin:0.35rem 0; }
+  .rw-changed { border-left-color:var(--stale); }
+  .rw-added { border-left-color:var(--accent); }
+  .rw-removed { border-left-color:var(--danger); }
+  .rw-tag { font-family:var(--font-mono); font-size:0.68rem; text-transform:uppercase;
+    letter-spacing:0.04em; color:var(--ink-soft); }
+  .rw-was { color:var(--ink-soft); }
+  .rw-gone { color:var(--danger); text-decoration:line-through; }
+  .rw-new { color:var(--accent-ink); font-weight:600; }
+  .rw-same summary { cursor:pointer; color:var(--ink-soft);
+    font-size:0.85rem; }
+  .rw-same p { color:var(--ink-soft); margin:0.3rem 0; }
+  .rw-h { font-weight:600; }
+</style>
+
+<div class="row">
+  <h1 style="margin:0">Last rewrite</h1>
+  <a class="pill" href="/world/{{ world.id }}/entity/{{ e.id }}">← {{ e.name | named }}</a>
+</div>
+
+{% if not ch.has_prior %}
+<p class="muted">This article has only been written once. The comparison appears
+after the next rewrite.</p>
+{% else %}
+<p class="muted">The stored article against the one it replaced{% if ch.meta.model %},
+  written by <span class="mono" title="{{ ch.meta.model }}">{{ nick(ch.meta.model) }}</span>{% endif %}{%
+  if ch.meta.generated_at %} on {{ fmt_time(ch.meta.generated_at) }}{% endif %}.
+  Only the last rewrite is kept.</p>
+
+{# EVERY NUMBER ON THE SURFACE, including the one that did not move. #}
+<div class="row" style="margin:0.5rem 0 1rem">
+  <span class="pill warn">{{ ch.counts.changed }} rewritten</span>
+  <span class="pill ok">{{ ch.counts.added }} added</span>
+  <span class="pill bad">{{ ch.counts.removed }} removed</span>
+  <span class="pill">{{ ch.counts.same }} unchanged</span>
+</div>
+
+{% if not (ch.counts.changed or ch.counts.added or ch.counts.removed) %}
+<p class="muted">Nothing changed: the rewrite produced the same prose.</p>
+{% endif %}
+
+{% for r in ch.rows %}
+{% if r.op == 'same' %}
+<details class="rw-same rw-row">
+  <summary>{{ r.blocks | length }} unchanged {{ 'paragraph' if r.blocks | length == 1 else 'paragraphs' }}</summary>
+  {% for b in r.blocks %}
+  <p class="{{ 'rw-h' if b.tag.startswith('h') }}">{{ b.text }}</p>
+  {% endfor %}
+</details>
+
+{% elif r.op == 'changed' %}
+<div class="rw-row rw-changed">
+  <div class="rw-tag">rewritten{% if r.tag.startswith('h') %} · heading{% endif %}</div>
+  <p class="rw-was">{% for w in r.was_parts %}<span
+    class="{{ 'rw-gone' if w.op == 'moved' }}">{{ w.text }}</span> {% endfor %}</p>
+  <p class="{{ 'rw-h' if r.tag.startswith('h') }}">{% for w in r.now_parts %}<span
+    class="{{ 'rw-new' if w.op == 'moved' }}">{{ w.text }}</span> {% endfor %}</p>
+</div>
+
+{% elif r.op == 'added' %}
+<div class="rw-row rw-added">
+  <div class="rw-tag">added{% if r.tag.startswith('h') %} · heading{% endif %}</div>
+  <p class="{{ 'rw-h' if r.tag.startswith('h') }}">{{ r.text }}</p>
+</div>
+
+{% else %}
+<div class="rw-row rw-removed">
+  <div class="rw-tag">removed{% if r.tag.startswith('h') %} · heading{% endif %}</div>
+  <p class="rw-was">{{ r.text }}</p>
+</div>
+{% endif %}
+{% endfor %}
+{% endif %}
+{% endblock %}

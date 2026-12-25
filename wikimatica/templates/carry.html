@@ -1,0 +1,75 @@
+{% extends "base.html" %}
+{% block title %}Carry across · Wikimatica{% endblock %}
+
+{# THE 0.3 -> 0.4 HANDOVER. An updated install opens on an empty new-format
+   record with its whole library in the old file; the Library hands off here
+   (scan.carry_pending) until a choice is recorded. Only rendered while the
+   new record is empty - the route guards it, because the carry preserves the
+   earlier file's ids. #}
+
+{% block content %}
+<h1 style="margin-bottom:0.15rem">Carry across</h1>
+<p class="muted" style="margin:0.2rem 0 1rem">This version keeps its records
+  in a new database file. Manuscripts and settings carry across; the earlier
+  file is never changed.</p>
+
+<div class="card">
+  <div class="row" style="align-items:baseline">
+    <h2 style="margin:0">In the earlier file</h2>
+    <span class="muted" style="margin-left:auto">{{ earlier|length }}
+      world{{ '' if earlier|length == 1 else 's' }}</span>
+  </div>
+  <table style="margin-top:0.5rem">
+    <tr>
+      <th style="text-align:left">World</th>
+      <th style="text-align:right">Stories</th>
+      <th style="text-align:right">Chapters</th>
+      <th style="text-align:right">Notes</th>
+      <th style="text-align:right">Entities</th>
+      <th style="text-align:right">Facts</th>
+    </tr>
+    {% for w in earlier %}
+    <tr>
+      <td><strong>{{ w.name }}</strong></td>
+      <td class="mono" style="text-align:right">{{ w.stories }}</td>
+      <td class="mono" style="text-align:right">{{ w.chapters }}</td>
+      <td class="mono" style="text-align:right">{{ w.notes }}</td>
+      <td class="mono" style="text-align:right">{{ w.entities }}</td>
+      <td class="mono" style="text-align:right">{{ w.facts }}</td>
+    </tr>
+    {% endfor %}
+    {% if earlier|length > 1 %}
+    <tr>
+      <td class="muted">All</td>
+      <td class="mono" style="text-align:right">{{ earlier|sum(attribute='stories') }}</td>
+      <td class="mono" style="text-align:right">{{ earlier|sum(attribute='chapters') }}</td>
+      <td class="mono" style="text-align:right">{{ earlier|sum(attribute='notes') }}</td>
+      <td class="mono" style="text-align:right">{{ earlier|sum(attribute='entities') }}</td>
+      <td class="mono" style="text-align:right">{{ earlier|sum(attribute='facts') }}</td>
+    </tr>
+    {% endif %}
+  </table>
+  <p class="muted" style="margin:0.6rem 0 0">Manuscripts, stories, notes and
+    the world's own kinds carry across. Notes arrive unfiled. Entities, facts
+    and articles stay in the earlier file &mdash; scanning rebuilds them in
+    the new format.</p>
+  {% if portraits %}
+  <p class="muted" style="margin:0.4rem 0 0">Portraits &mdash; {{ portraits }},
+    moved to <span class="mono">{{ portraits_to }}</span>. Each is added again
+    once its entry exists.</p>
+  {% endif %}
+</div>
+
+<div class="row" style="gap:0.8rem; margin-top:1rem">
+  <form method="post" action="/carry" data-loading="Carrying across">
+    <input type="hidden" name="choice" value="across">
+    <button type="submit">Carry across</button>
+  </form>
+  <form method="post" action="/carry">
+    <input type="hidden" name="choice" value="fresh">
+    <button type="submit">Start fresh</button>
+  </form>
+</div>
+<p class="muted" style="margin-top:0.8rem">The earlier file stays at
+  <span class="mono">{{ legacy_path }}</span> either way.</p>
+{% endblock %}

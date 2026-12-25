@@ -9,10 +9,13 @@ from urllib.parse import quote, quote_plus
 from fastapi import APIRouter, Form, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 
-from .. import (ai, asof, budget, db, diagnostics, housekeeping, ingest,
-                mentions, pages, reader, snapshots, updater, web)
+from .. import (ai, anchors, asof, budget, clockfilter, db, diagnostics,
+                housekeeping, ingest, mentions, pages, reader, searchterms,
+                snapshots, updater, web)
+from .. import call as call_mod
+from .. import confidence as confidence_mod
 from .. import search as search_mod
-from ..web import db_conn, get_or_404, jinja_env, portrait_file, render
+from ..web import db_conn, get_or_404, portrait_file, render
 
 router = APIRouter()
 
@@ -32,21 +35,19 @@ def stats_page(request: Request, world_id: int):
         order = mentions.reading_order(con, world_id)
         pos = {cid: i for i, cid in enumerate(order)}
         chapters = {r["id"]: dict(r) for r in con.execute(
-            "SELECT c.id, c.ordinal, c.title, LENGTH(c.text) AS chars, "
+            "SELECT c.id, c.ordinal, c.title, WM_WORDS(c.text) AS words, "
             "w.title AS work_title, s.name AS story_name "
             "FROM chapters c JOIN works w ON c.work_id=w.id "
             "JOIN stories s ON w.story_id=s.id WHERE s.world_id=?",
             (world_id,)).fetchall()}
         ordered = [chapters[cid] for cid in order if cid in chapters]
-        for ch in ordered:
-            ch["words"] = (ch["chars"] or 0) // 6
         max_words = max((ch["words"] for ch in ordered), default=0) or 1
         # Cast growth: how many entities have appeared by each point.
         first_pos: dict[int, int] = {}
         for r in con.execute(
             "SELECT m.entity_id, m.chapter_id FROM mentions m "
             "JOIN entities e ON m.entity_id=e.id WHERE e.world_id=? "
-            "AND e.status IN ('active','dormant')", (world_id,)).fetchall():
+            "AND e.status != 'obsolete'", (world_id,)).fetchall():
             p = pos.get(r["chapter_id"])
             if p is not None and (r["entity_id"] not in first_pos
                                   or p < first_pos[r["entity_id"]]):
@@ -65,7 +66,7 @@ def stats_page(request: Request, world_id: int):
         top = [dict(r) for r in con.execute(
             "SELECT e.id, e.name, e.type, COALESCE(SUM(m.count),0) AS n "
             "FROM entities e LEFT JOIN mentions m ON m.entity_id=e.id "
-            "WHERE e.world_id=? AND e.status IN ('active','dormant') "
+            "WHERE e.world_id=? AND e.status != 'obsolete' "
             "GROUP BY e.id ORDER BY n DESC LIMIT 25", (world_id,)).fetchall()]
         total_mentions = sum(t["n"] for t in top) or 1
         max_top = top[0]["n"] if top and top[0]["n"] else 1
@@ -74,13 +75,18 @@ def stats_page(request: Request, world_id: int):
             "chapters": len(ordered),
             "entities": con.execute(
                 "SELECT COUNT(*) n FROM entities WHERE world_id=? "
-                "AND status IN ('active','dormant')", (world_id,)).fetchone()["n"],
+                "AND status != 'obsolete'", (world_id,)).fetchone()["n"],
             "facts": con.execute(
                 "SELECT COUNT(*) n FROM facts f JOIN entities e ON f.entity_id=e.id "
-                "WHERE e.world_id=? AND f.status='canon'", (world_id,)).fetchone()["n"],
+                "WHERE e.world_id=? AND f.status != 'obsolete'", (world_id,)).fetchone()["n"],
         }
+        from .. import writing
+        w = writing.stats(con, world_id)
+        by_id = {c["id"]: c for c in w["chapters"]}
+        for ch in ordered:
+            ch["dialogue"] = by_id.get(ch["id"], {}).get("dialogue", 0)
     return render(request, "stats.html", world=dict(world), ordered=ordered,
-                  max_words=max_words, max_cast=max_cast or 1, top=top,
+                  w=w, max_words=max_words, max_cast=max_cast or 1, top=top,
                   total_mentions=total_mentions, max_top=max_top, totals=totals)
 
 
@@ -94,67 +100,218 @@ def facts_index(world_id: int):
 
 @router.get("/world/{world_id}/search", response_class=HTMLResponse)
 def search_page(request: Request, world_id: int, q: str = "", ask: str = "",
-                do: str = "", facts: int = 0):
+                do: str = "", facts: int = 0, model: str = "",
+                go: str = ""):
+    """One bar, three buttons (plan §16).
+
+    SIMPLE costs nothing and is the engine the other two stand on. LITE spends
+    exactly one call. DEEP is not built yet and its button is not shown -- a
+    dead control is worse than an absent one.
+
+    The answer sits ABOVE the ordinary results, which always render: his
+    ruling, 2026-09-01. The raw hits an answer was built from are never hidden
+    behind the prose.
+    """
     from .. import ask as ask_mod
-    # One bar, two buttons: "Ask the wiki" submits the same q with do=ask.
-    if do == "ask" and q.strip() and not ask.strip():
-        ask, q = q, ""
+    from .. import retrieval
+    # `do=ask` is the old button's name and stays a valid bookmark.
+    mode = {"ask": "lite", "search": "simple", "": "simple"}.get(do, do)
+    if mode not in ("simple", "lite", "deep"):
+        mode = "simple"
+    if mode in ("lite", "deep") and q.strip() and not ask.strip():
+        ask = q
     ask_result = None
+    deep_plan = None
     fact_rows = []
     with db_conn() as con:
         world = get_or_404(con.execute(
             "SELECT * FROM worlds WHERE id=?", (world_id,)).fetchone(), "world")
         asof_state = asof.get(request, con, world_id)
         allowed = asof_state["allowed"] if asof_state else None
-        results = search_mod.search(con, world_id, q, allowed=allowed)
-        if asof_state and q.strip():
+        # ONE retrieval for the page. Lite's answer and the sections beneath it
+        # are the same evidence, so what he reads is what the model read.
+        query = ask.strip() or q.strip()
+        evidence = retrieval.gather(con, world_id, query, allowed=allowed,
+                                    question=bool(ask.strip())) if query else []
+        results = retrieval.sections(evidence)
+        if asof_state and query:
             visible = asof.visible_entities(con, world_id, asof_state["allowed"])
             results["entities"] = [e for e in results["entities"]
                                    if e["id"] in visible]
-            # Summaries are written from the full corpus: spoilers.
-            for e in results["entities"]:
-                e["summary"] = ""
             results["facts"] = [f for f in results["facts"]
                                 if f["entity_id"] in visible]
-        # Ask-the-wiki: full-corpus evidence, so keep it out of as-of mode
-        # (a capped audience view must not leak later chapters).
-        if ask.strip() and not asof_state:
-            ask_result = ask_mod.ask(con, world_id, ask)
-        # The "show all facts" switch: same canon-only filter as the Stats
-        # tile, so the count on the switch always matches the tile.
+        # LITE UNDER AS-OF IS CAPPED, NOT REFUSED (his ruling, 2026-09-01). It
+        # used to disable itself entirely so it could not leak a later chapter;
+        # retrieval is chapter-aware throughout now, so the cap does that job
+        # and as-of gains the thing it was built for.
+        if ask.strip() and mode == "deep":
+            # TWO STEPS, because he rules on the cost before it is spent.
+            # D1 runs first and IS spent -- an estimate made without reading
+            # the question is a guess, and this screen exists to show a real
+            # number. Cancelling costs one small call and tells him what the
+            # question would have taken.
+            from .. import deep as deep_mod
+            deep_plan = deep_mod.plan(con, world_id, ask, allowed=allowed,
+                                      model=model)
+            if go and (deep_plan.get("facts") or deep_plan.get("needs_find")):
+                ask_result = deep_mod.run(con, world_id, deep_plan,
+                                          model=model)
+                ask_result["deep"] = True
+        elif ask.strip():
+            ask_result = ask_mod.ask(con, world_id, ask, allowed=allowed,
+                                     model=model, raw=evidence)
+        # THE QUOTE, per model, before he spends anything (his ask,
+        # 2026-09-01). It costs no call: retrieval is already done, and packing
+        # against each model's window is pure Python.
+        lite_models = ask_mod.offered_models(con)
+        lite_model = model or (lite_models[0] if lite_models else "")
+        # Reuse the page's own evidence when it was gathered the way Lite
+        # would gather it; a plain Simple search ANDs its terms, so quoting
+        # from that would understate what Lite is about to send.
+        lite_est = {e["model"]: e for e in ask_mod.estimates(
+            con, world_id, query, allowed=allowed, models=lite_models,
+            raw=evidence if ask.strip() else None)} if query else {}
+        # The "show all facts" switch counts what the browser below actually
+        # lists -- everything not ruled away -- and the Stats tile uses the same
+        # filter, so switch and tile still agree. `facts_waiting` is the part of
+        # that total nobody has ruled on yet, stated separately rather than
+        # blended in: a reader must be able to tell the two apart at a glance.
         facts_total = con.execute(
             "SELECT COUNT(*) n FROM facts f JOIN entities e ON f.entity_id=e.id "
-            "WHERE e.world_id=? AND f.status='canon'", (world_id,)).fetchone()["n"]
-        fx_ents, fx_chaps = {}, {}
+            "WHERE e.world_id=? AND f.status != 'obsolete'", (world_id,)).fetchone()["n"]
+        facts_waiting = con.execute(
+            "SELECT COUNT(*) n FROM facts f JOIN entities e ON f.entity_id=e.id "
+            "WHERE e.world_id=? AND f.status='provisional'",
+            (world_id,)).fetchone()["n"]
         if facts:
             fact_rows = [dict(r) for r in con.execute(
                 "SELECT f.id, f.statement, f.created_at, f.chapter_id, "
-                "f.authority, c.ordinal ch_ordinal, c.title ch_title, "
+                "f.status, f.authority, c.ordinal ch_ordinal, c.title ch_title, "
                 "w2.title work_title, s2.timeline tl, e.id entity_id, "
                 "e.name entity_name, e.type entity_type "
                 "FROM facts f JOIN entities e ON f.entity_id=e.id "
                 "LEFT JOIN chapters c ON f.chapter_id=c.id "
                 "LEFT JOIN works w2 ON c.work_id=w2.id "
                 "LEFT JOIN stories s2 ON w2.story_id=s2.id "
-                "WHERE e.world_id=? AND f.status='canon' "
+                "WHERE e.world_id=? AND f.status != 'obsolete' "
                 "ORDER BY e.name COLLATE NOCASE, f.id", (world_id,)).fetchall()]
             if asof_state:
                 fact_rows = [r for r in fact_rows
                              if r["chapter_id"] in asof_state["allowed"]]
             for r in fact_rows:
                 r["source_label"], r["source_key"] = web.fact_source(r)
-            # name -> id maps for the drawer's type-aheads.
-            fx_ents = {r["name"]: r["id"] for r in con.execute(
-                "SELECT id, name FROM entities WHERE world_id=? "
-                "AND status IN ('active','dormant') "
-                "ORDER BY name COLLATE NOCASE", (world_id,)).fetchall()}
-            fx_chaps = web.chapter_labels(con, world_id)
+        # WHAT THE SYNONYMS ADDED (plan 12.1). A search that matched a word he
+        # did not type has to say which word, or the results look like magic
+        # and a wrong one looks like a bug in the record.
+        expansions = retrieval.expansion_note(con, world_id, query)
     n = sum(len(v) for v in results.values())
     return render(request, "search.html", world=dict(world), q=q,
-                  results=results, n=n, asof=asof_state,
+                  deep_plan=deep_plan, deep_go=bool(go),
+                  results=results, n=n, asof=asof_state, mode=mode,
                   ask_q=ask, ask_result=ask_result,
+                  lite_models=lite_models, lite_model=lite_model,
+                  lite_est=lite_est,
                   facts_open=bool(facts), facts_total=facts_total,
-                  fact_rows=fact_rows, fx_ents=fx_ents, fx_chaps=fx_chaps)
+                  facts_waiting=facts_waiting, expansions=expansions,
+                  fact_rows=fact_rows)
+
+
+@router.get("/world/{world_id}/search/words", response_class=HTMLResponse)
+def search_words(request: Request, world_id: int):
+    """The words each concept expands to, and which of them are this world's.
+
+    Plan 12.1 asks for shipped defaults he can override per world. This is the
+    screen that makes that true: every concept, its words, and whether the row
+    in force is the shipped one or his.
+    """
+    with db_conn() as con:
+        world = get_or_404(con.execute(
+            "SELECT * FROM worlds WHERE id=?", (world_id,)).fetchone(), "world")
+        searchterms.seed(con)
+        shipped = {r["concept"]: r["words"] for r in con.execute(
+            "SELECT concept, words FROM search_terms WHERE world_id=0")}
+        mine = {r["concept"]: r["words"] for r in con.execute(
+            "SELECT concept, words FROM search_terms WHERE world_id=?",
+            (world_id,))}
+        rows = []
+        for concept in sorted(set(shipped) | set(mine)):
+            words = mine.get(concept, shipped.get(concept, ""))
+            rows.append({
+                "concept": concept,
+                "words": [w.strip() for w in words.split("|") if w.strip()],
+                "user": concept in mine,
+                "shipped": concept in shipped,
+                "shipped_n": len([w for w in shipped.get(concept, "").split("|")
+                                  if w.strip()])})
+    n_words = sum(len(r["words"]) for r in rows)
+    return render(request, "search_words.html", world=dict(world), rows=rows,
+                  n_words=n_words,
+                  n_user=len([r for r in rows if r["user"]]))
+
+
+@router.post("/world/{world_id}/search/words")
+def search_words_save(world_id: int, concept: str = Form(...),
+                      words: str = Form("")):
+    """One concept, this world's version of it.
+
+    A WORLD ROW REPLACES THE SHIPPED ONE rather than adding to it: "in my book
+    `home` means the estate, not the village" has to be sayable, and a system
+    that could only add words could not say it. Emptying the words is how a
+    concept is switched off here — the row stays, holding nothing, which is
+    what `searchterms.load` reads as "not in this world".
+    """
+    concept = (concept or "").strip().lower()
+    if not concept:
+        return web.flash(f"/world/{world_id}/search/words",
+                         "A concept needs a name.", "blocked")
+    clean = "|".join(
+        w.strip() for w in re.split(r"[|,\n]", words or "") if w.strip())
+    with db_conn() as con:
+        con.execute(
+            "INSERT INTO search_terms (world_id, concept, words) "
+            "VALUES (?,?,?) ON CONFLICT(world_id, concept) DO UPDATE SET "
+            "words=excluded.words", (world_id, concept, clean))
+        con.commit()
+    n = len([w for w in clean.split("|") if w])
+    return web.flash(f"/world/{world_id}/search/words",
+                     f"{concept}: {n} word(s).", "success")
+
+
+@router.post("/world/{world_id}/search/words/reset")
+def search_words_reset(world_id: int, concept: str = Form(...)):
+    """Drop this world's row so the shipped one is in force again."""
+    concept = (concept or "").strip().lower()
+    with db_conn() as con:
+        con.execute("DELETE FROM search_terms WHERE world_id=? AND concept=?",
+                    (world_id, concept))
+        con.commit()
+    return web.flash(f"/world/{world_id}/search/words",
+                     f"{concept}: back to the shipped words.", "success")
+
+
+@router.get("/world/{world_id}/cite/{kind}/{target_id}.json")
+def cite_detail(world_id: int, kind: str, target_id: int):
+    """What a citation mark points at. ONE route for all eight kinds.
+
+    Fetched when somebody actually opens a mark, so a page carrying fifty of
+    them stays as light as a page carrying none -- pages render first, and slow
+    work waits to be asked for. The static export gets plain links instead
+    (his ruling, 2026-09-01), so nothing here has to survive without the app.
+    """
+    from .. import cite as cite_mod
+    with db_conn() as con:
+        get_or_404(con.execute("SELECT id FROM worlds WHERE id=?",
+                               (world_id,)).fetchone(), "world")
+        detail = cite_mod.resolve(con, world_id, kind, target_id)
+    if not detail:
+        # A mark pointing at something that is gone says so. Silently returning
+        # an empty popup would read as "nothing to see", which is the opposite
+        # of what a missing citation means.
+        return JSONResponse({"kind": kind, "id": target_id, "gone": True,
+                             "title": "No longer in the record",
+                             "kind_label": cite_mod.kind_label(kind),
+                             "glyph": cite_mod.glyph(kind)}, status_code=200)
+    return JSONResponse(detail)
 
 
 @router.get("/world/{world_id}/switcher.json")
@@ -167,7 +324,7 @@ def switcher_data(request: Request, world_id: int):
         items = []
         ents = con.execute(
             "SELECT id, name, type, status FROM entities WHERE world_id=? "
-            "AND status IN ('active','dormant') ORDER BY name COLLATE NOCASE",
+            "AND status != 'obsolete' ORDER BY name COLLATE NOCASE",
             (world_id,)).fetchall()
         visible = (asof.visible_entities(con, world_id, asof_state["allowed"])
                    if asof_state else None)
@@ -442,14 +599,15 @@ def set_time_base(world_id: int, story_id: int, chapter_id: str = Form("")):
 
 @router.post("/world/{world_id}/date_events")
 def date_events(request: Request, world_id: int, model: str = Form(""),
-                override: bool = Form(False), reclock: bool = Form(False)):
+                override: bool = Form(False),
+                 confirm: bool = Form(False), reclock: bool = Form(False)):
     """Launch the story-clock build: one AI call per un-clocked chapter.
     reclock wipes the world's clock first so every chapter is re-judged."""
     from .. import runner
     if not model:
         with db_conn() as con:
             model = ai.utility_model(con)
-    run_id = runner.start_date_events(world_id, model, override, reclock=reclock)
+    run_id = runner.start_date_events(world_id, model, override, reclock=reclock, confirmed=confirm)
     if "application/json" in request.headers.get("accept", ""):
         return JSONResponse({"run_id": run_id, "est_seconds": None})
     return RedirectResponse(f"/world/{world_id}/runs", status_code=303)
@@ -460,7 +618,7 @@ def timeline(request: Request, world_id: int, life_min: int = 10):
         world = get_or_404(con.execute(
             "SELECT * FROM worlds WHERE id=?", (world_id,)).fetchone(), "world")
         asof_state = asof.get(request, con, world_id)
-        order = mentions.reading_order(con, world_id)
+        order = mentions.chronological_order(con, world_id)
         if asof_state:
             order = [cid for cid in order if cid in asof_state["allowed"]]
         lmap = pages.link_map(con, world_id)
@@ -476,7 +634,7 @@ def timeline(request: Request, world_id: int, life_min: int = 10):
         for m in con.execute(
             "SELECT m.entity_id, m.chapter_id FROM mentions m "
             "JOIN entities e ON m.entity_id=e.id "
-            "WHERE e.world_id=? AND e.status='active'", (world_id,)).fetchall():
+            "WHERE e.world_id=? AND e.entity_state='active'", (world_id,)).fetchall():
             if visible is not None and m["entity_id"] not in visible:
                 continue
             p = pos.get(m["chapter_id"])
@@ -485,7 +643,7 @@ def timeline(request: Request, world_id: int, life_min: int = 10):
         ent_meta = {r["id"]: {"id": r["id"], "name": r["name"], "type": r["type"]}
                     for r in con.execute(
             "SELECT id, name, type FROM entities WHERE world_id=? "
-            "AND status='active'", (world_id,)).fetchall()
+            "AND entity_state='active'", (world_id,)).fetchall()
             if visible is None or r["id"] in visible}
         ch_firsts: dict[int, list[dict]] = {}
         for eid, p in first_pos.items():
@@ -500,7 +658,7 @@ def timeline(request: Request, world_id: int, life_min: int = 10):
         cat_counts: dict[str, int] = {}
         for cid in order:
             ch = con.execute(
-                "SELECT c.id, c.ordinal, c.title, w.title AS work_title, s.name AS story_name "
+                "SELECT c.id, c.ordinal, c.label, c.title, w.title AS work_title, s.name AS story_name "
                 "FROM chapters c JOIN works w ON c.work_id=w.id "
                 "JOIN stories s ON w.story_id=s.id WHERE c.id=?", (cid,)).fetchone()
             events = []
@@ -543,26 +701,78 @@ def timeline(request: Request, world_id: int, life_min: int = 10):
         for t in con.execute(
             "SELECT t.*, s.id AS sid, s.name AS story_name FROM threads t "
             "JOIN stories s ON t.story_id=s.id WHERE s.world_id=? "
+            # A RETIRED THREAD IS NOT AN ARC - BUT IT IS NOT NOTHING EITHER.
+            # Drawing them as arcs put 213 bars on a chart whose own legend
+            # said 48 were open, so they came out of the query entirely; and
+            # then a 24B run retired 33 of 89, this being the screen he reads
+            # threads on, and the chart simply had fewer bars and said nothing
+            # about it. Both numbers were true of what their query asked and
+            # neither was true of the book.
+            #
+            # SO THEY COME BACK MARKED AND FOLDED AWAY, which is what the
+            # Threads screen already does with the same rows, and what the
+            # rule says: a total on the surface, its parts one press away, and
+            # no number hidden.
             "ORDER BY s.ord, s.sub", (world_id,)).fetchall():
             p = pos.get(t["planted_chapter"])
             if p is None:
                 continue
             r_pos = pos.get(t["resolved_chapter"])
-            status = t["status"]
-            if status == "paid_off" and r_pos is None:
-                status = "open"
+            # The NARRATIVE axis is `thread_state`; `status` is the lifecycle
+            # (provisional/canon/...) and means something else entirely.
+            state = t["thread_state"]
+            if state == "paid_off" and r_pos is None:
+                state = "open"
+            # BOTH ENDS, IN WORDS. `citations.role` has said which line
+            # PROVES a thread since P1 - `source` is where it was asked and
+            # `payoff` is what answered it - and the chart showed neither.
+            # His ask, and the only way to see that a chapter-7 question paid
+            # off at chapter 38 is wrong.
+            lines = {}
+            for c in con.execute(
+                    "SELECT ci.role, s.idx, ch.ordinal, ch.id AS cid, "
+                    "substr(ch.text, s.start_char+1, "
+                    "       s.end_char-s.start_char) AS line "
+                    "FROM citations ci JOIN sentences s ON s.id=ci.sentence_id "
+                    "JOIN chapters ch ON ch.id=s.source_id "
+                    "WHERE ci.target_kind='thread' AND ci.target_id=? AND "
+                    "s.source_kind='chapter' ORDER BY ci.is_primary DESC, ci.id",
+                    (t["id"],)).fetchall():
+                role = c["role"] or "source"
+                if role not in lines:
+                    lines[role] = {
+                        "text": " ".join((c["line"] or "").split())[:240],
+                        "ch": c["ordinal"], "chapter_id": c["cid"],
+                        "idx": c["idx"]}
             story_arcs.setdefault(t["sid"], {
                 "story": t["story_name"], "threads": []})["threads"].append({
-                    "desc": t["description"], "status": status,
+                    "desc": t["description"], "thread_state": state,
+                    "retired": t["status"] == "obsolete",
                     "p": p, "r": r_pos, "chapter_id": t["planted_chapter"],
                     "p_label": ch_label(t["planted_chapter"]),
-                    "r_label": ch_label(t["resolved_chapter"]) if r_pos is not None else None})
+                    "r_label": ch_label(t["resolved_chapter"]) if r_pos is not None else None,
+                    "answer": t["answer"] if "answer" in t.keys() else None,
+                    "asked_line": (lines.get("source") or {}).get("text", ""),
+                    "asked_ch": (lines.get("source") or {}).get("chapter_id"),
+                    "asked_idx": (lines.get("source") or {}).get("idx"),
+                    "paid_line": (lines.get("payoff") or {}).get("text", ""),
+                    "paid_ch": (lines.get("payoff") or {}).get("chapter_id"),
+                    "paid_idx": (lines.get("payoff") or {}).get("idx"),
+                    # HOW FAR THE READER HAD TO WAIT. Measured on his eight
+                    # closes: the five right ones were 0 to 6 chapters apart
+                    # and two of the three wrong ones were 14 and 31.
+                    "gap": (r_pos - p) if r_pos is not None else None})
         for g in story_arcs.values():
             g["threads"].sort(key=lambda t: (t["p"], t["r"] if t["r"] is not None else n))
-        arc_counts = {"open": 0, "paid_off": 0, "abandoned": 0}
+        # RETIRED IS ITS OWN NUMBER, never folded into the three narrative
+        # states - `threadcheck.counts` says why: a thread ruled out was never
+        # ANSWERED, and counting it as paid off says the book resolved
+        # something it never raised.
+        arc_counts = {"open": 0, "paid_off": 0, "abandoned": 0, "retired": 0}
         for g in story_arcs.values():
             for t in g["threads"]:
-                arc_counts[t["status"]] += 1
+                arc_counts["retired" if t["retired"]
+                           else t["thread_state"]] += 1
         step = max(1, round(n / 10) or 1)
         ticks = [{"pct": 100 * i / n,
                   "label": f"Ch {chmeta[order[i]]['ordinal']}"}
@@ -577,9 +787,14 @@ def timeline(request: Request, world_id: int, life_min: int = 10):
             p = pos.get(r["chapter_id"])
             if p is not None:
                 ev_n[p] = r["c"]
+        # The strip beside it counts EVERY event a chapter produced, ruled on
+        # or not, so gating facts alone made the two rows measure different
+        # things and the shape of the book came out wrong -- on his record,
+        # 34 of 141 facts against 254 of 254 events. Both count what the
+        # chapter yielded; the queue is where a claim is judged, not here.
         for r in con.execute(
             "SELECT chapter_id, COUNT(*) c FROM facts "
-            "WHERE status='canon' AND chapter_id IS NOT NULL "
+            "WHERE status != 'obsolete' AND chapter_id IS NOT NULL "
             "GROUP BY chapter_id").fetchall():
             p = pos.get(r["chapter_id"])
             if p is not None:
@@ -720,7 +935,18 @@ def timeline(request: Request, world_id: int, life_min: int = 10):
         life_types: dict[str, int] = {}
         for r in life["rows"]:
             life_types[r["type"]] = life_types.get(r["type"], 0) + 1
+        # THE THREADMARK PASS LIVES HERE TOO, his ask. A thread is a question
+        # the book asks and later answers, so "what is still open" is a
+        # question about the TIMELINE — and the count is what makes the button
+        # worth pressing rather than a mystery. Same route, same run modal and
+        # same pass as the one on the Threads screen; two ways in, one
+        # implementation.
+        from .. import threadcheck as _tc
+        _counts = _tc.counts(con, world_id)
+        open_threads, closed_threads = _counts["open"], _counts["closed"]
+
     return render(request, "timeline.html", world=dict(world), rows=rows,
+                  open_threads=open_threads, closed_threads=closed_threads,
                   arcs=list(story_arcs.values()), n_chapters=n, ticks=ticks,
                   arc_counts=arc_counts, pacing=pacing, ch_labels=ch_labels,
                   chapter_ids=order, st_rows=st_rows, st_flat=st_flat,
@@ -754,14 +980,21 @@ def recent_changes(request: Request, world_id: int, days: int = 14):
             "ORDER BY created_at DESC LIMIT 100", (world_id, since)).fetchall()]
         fact_groups = []
         for g in con.execute(
-            "SELECT e.id, e.name, COUNT(f.id) n, MAX(f.created_at) latest "
+            # WHAT CHANGED IS WHAT CHANGED, ruled on or not -- his ruling,
+            # 2026-08-31. A scan's whole output landing outside the one page
+            # whose job is "what just happened" made this page quietly useless
+            # after the rebuild: 107 of 141 new facts were invisible here.
+            # `waiting` splits the tally rather than blending it.
+            "SELECT e.id, e.name, COUNT(f.id) n, MAX(f.created_at) latest, "
+            "SUM(CASE WHEN f.status='provisional' THEN 1 ELSE 0 END) waiting "
             "FROM facts f JOIN entities e ON f.entity_id=e.id "
             "WHERE e.world_id=? AND f.created_at IS NOT NULL AND f.created_at >= ? "
-            "AND f.status='canon' GROUP BY e.id ORDER BY latest DESC LIMIT 60",
+            "AND f.status != 'obsolete' GROUP BY e.id ORDER BY latest DESC LIMIT 60",
             (world_id, since)).fetchall():
-            samples = [r["statement"] for r in con.execute(
-                "SELECT statement FROM facts WHERE entity_id=? AND created_at >= ? "
-                "AND status='canon' ORDER BY created_at DESC LIMIT 3",
+            samples = [dict(r) for r in con.execute(
+                "SELECT statement, status FROM facts WHERE entity_id=? "
+                "AND created_at >= ? AND status != 'obsolete' "
+                "ORDER BY created_at DESC LIMIT 3",
                 (g["id"], since)).fetchall()]
             fact_groups.append({**dict(g), "samples": samples})
         runs = [{**dict(r), "detail": json.loads(r["detail"]) if r["detail"] else {}}
@@ -789,7 +1022,8 @@ def reader_view(request: Request, world_id: int):
 
 @router.post("/world/{world_id}/reader/{story_id}")
 def reader_generate(request: Request, world_id: int, story_id: int,
-                    model: str = Form(""), override: bool = Form(False)):
+                    model: str = Form(""), override: bool = Form(False),
+                 confirm: bool = Form(False)):
     with db_conn() as con:
         model = model or ai.prose_model(con)
         allowed, reason = budget.check(con, 8000, model, override)
@@ -803,9 +1037,10 @@ def reader_generate(request: Request, world_id: int, story_id: int,
 # ---------- Chapter pages ----------
 
 # One query behind both the shelf and a single book: every chapter with the
-# counts the table sorts on, cheap because it never reads c.text itself.
+# counts the table sorts on. Words are counted, and remembered per text.
 _CH_ROWS = (
-    "SELECT c.id, c.ordinal, c.title, c.story_day, LENGTH(c.text) chars, "
+    "SELECT c.id, c.ordinal, c.label, c.role, c.title, c.story_day, "
+    "WM_WORDS(c.text) words, "
     "c.content_hash, c.last_extracted_hash, "
     "w.id work_id, w.title work_title, s.id story_id, s.name story_name, "
     "s.timeline, "
@@ -842,7 +1077,7 @@ def chapters_index(request: Request, world_id: int):
             books[w["id"]] = {"id": w["id"], "title": w["title"],
                               "source_path": w["source_path"],
                               "story_id": w["story_id"], "story": w["story_name"],
-                              "timeline": w["timeline"], "n": 0, "chars": 0,
+                              "timeline": w["timeline"], "n": 0, "words": 0,
                               "scanned": 0, "clocked": 0, "cast": 0, "events": 0,
                               "first": None, "last": None, "opener": None}
             order.append(w["id"])
@@ -851,7 +1086,7 @@ def chapters_index(request: Request, world_id: int):
             if b is None:
                 continue
             b["n"] += 1
-            b["chars"] += r["chars"] or 0
+            b["words"] += r["words"] or 0
             b["cast"] += r["cast_n"]
             b["events"] += r["events_n"]
             if r["last_extracted_hash"] and r["last_extracted_hash"] == r["content_hash"]:
@@ -859,8 +1094,8 @@ def chapters_index(request: Request, world_id: int):
             if r["story_day"] is not None:
                 b["clocked"] += 1
             if b["first"] is None:
-                b["first"], b["opener"] = r["ordinal"], r["id"]
-            b["last"] = r["ordinal"]
+                b["first"], b["opener"] = db.chapter_no(r), r["id"]
+            b["last"] = db.chapter_no(r)
         shelf, seen = [], []
         for wid in order:
             b = books[wid]
@@ -902,7 +1137,7 @@ def book_view(request: Request, world_id: int, work_id: int):
                 if r["work_id"] == work_id]
     return render(request, "book.html", world=dict(world), work=dict(work),
                   chapters=rows,
-                  words=sum(r["chars"] or 0 for r in rows) // 6,
+                  words=sum(r["words"] or 0 for r in rows),
                   scanned=sum(1 for r in rows
                               if r["last_extracted_hash"]
                               and r["last_extracted_hash"] == r["content_hash"]),
@@ -949,12 +1184,26 @@ def chapter_view(request: Request, world_id: int, chapter_id: int):
             "SELECT id, description, in_world_date, story_day, story_day_curated "
             "FROM events WHERE chapter_id=? ORDER BY id",
             (chapter_id,)).fetchall()]
-        facts = [{"entity": r["name"], "eid": r["entity_id"], "html": lk(r["statement"])}
+        # This list is what the chapter YIELDED, so an unruled claim belongs
+        # on it, marked. The sourced list below reaches the same rows only
+        # when they carry a citation -- gating here left an uncited
+        # provisional fact with nowhere on the page to appear at all.
+        facts = [{"entity": r["name"], "eid": r["entity_id"],
+                  "status": r["status"], "confidence": r["confidence"],
+                  "band": confidence_mod.band(r["confidence"]),
+                  "band_key": confidence_mod.band_key(r["confidence"]),
+                  "html": lk(r["statement"])}
                  for r in con.execute(
-            "SELECT f.statement, f.entity_id, e.name FROM facts f "
-            "JOIN entities e ON f.entity_id=e.id "
-            "WHERE f.chapter_id=? AND f.status='canon' ORDER BY e.name",
+            "SELECT f.statement, f.entity_id, f.status, f.confidence, e.name "
+            "FROM facts f JOIN entities e ON f.entity_id=e.id "
+            "WHERE f.chapter_id=? AND f.status != 'obsolete' ORDER BY e.name",
             (chapter_id,)).fetchall()]
+        # WHICH SENTENCES DID THE WORK, and what came out of each - his ask,
+        # 2026-08-30. The other half of the loop an article's appendix starts:
+        # a fact there links here, and here you see the sentence in its place
+        # with everything else it produced beside it.
+        sourced = anchors.sourced(con, chapter_id)
+
         planted = [lk(r["description"]) for r in con.execute(
             "SELECT description FROM threads WHERE planted_chapter=?",
             (chapter_id,)).fetchall()]
@@ -1014,7 +1263,7 @@ def chapter_view(request: Request, world_id: int, chapter_id: int):
             for m in con.execute(
                 "SELECT m.entity_id, m.chapter_id FROM mentions m "
                 "JOIN entities e ON m.entity_id=e.id "
-                "WHERE e.world_id=? AND e.status='active'", (world_id,)).fetchall():
+                "WHERE e.world_id=? AND e.entity_state='active'", (world_id,)).fetchall():
                 p = pos.get(m["chapter_id"])
                 if p is not None and p < firsts.get(m["entity_id"], len(order)):
                     firsts[m["entity_id"]] = p
@@ -1048,7 +1297,8 @@ def chapter_view(request: Request, world_id: int, chapter_id: int):
     mark_types = sorted(({"key": k, "n": v} for k, v in mark_n.items()),
                         key=lambda d: -d["n"])
     return render(request, "chapter.html", world=dict(world), ch=dict(ch), cast=cast,
-                  events=events, facts=facts, planted=planted, resolved=resolved,
+                  events=events, facts=facts, sourced=sourced,
+                  planted=planted, resolved=resolved,
                   prev_id=prev_id, next_id=next_id, n_scenes=n_scenes, scenes=scenes,
                   words=len(ch["text"].split()), base=base,
                   ch_day_label=_fmt_day(ch["story_day"]), neighbor_day=neighbor_day,
@@ -1108,20 +1358,19 @@ def settings_view(request: Request):
         settings = {r["key"]: r["value"]
                     for r in con.execute("SELECT * FROM settings").fetchall()}
         active = ai.active_provider_id(con)
+        routed = ai.routed_providers(con)
         providers = []
         for pid, cls in ai.PROVIDERS.items():
             cfg = ai.provider_config(con, pid)
             providers.append({
                 "id": pid, "label": ai.provider_label(con, pid),
                 "active": pid == active,
+                # In use, or set up to be: the same test the model lists
+                # apply. Two settings on this page belong to one kind of
+                # backend and show only where that kind is listed.
+                "listed": (pid == active or pid in routed
+                           or ai.is_configured(pid, cfg)),
                 "cfg": cfg,
-                "models_text": "\n".join(
-                    ("- " if m in (cfg.get("hidden_models") or []) else "")
-                    + m + (f" = {(cfg.get('nicknames') or {})[m]}"
-                           if m in (cfg.get("nicknames") or {}) else "")
-                    for m in (cfg.get("models") or [])),
-                "weights_text": json.dumps(cfg.get("weights") or {}),
-                "pricing_text": json.dumps(cfg.get("pricing") or {}),
                 "price_changes": budget.price_changes(cfg),
                 "argv_text": "\n".join(cfg.get("argv") or []),
             })
@@ -1129,14 +1378,57 @@ def settings_view(request: Request):
             task_providers = json.loads(db.get_setting(con, "task_providers"))
         except ValueError:
             task_providers = {}
-        checks = health.run_checks(con, active)
+        # NOT run_checks(). That probes the configured model server with a
+        # 15-second timeout, synchronously, on every load - 4.1 seconds when
+        # the server is not running, which is most of the time. The panel
+        # fetches itself from /settings/health.json once the page is up, which
+        # is what the template was already written to do.
+        checks = {"provider": active, "label": ai.provider_label(con, active),
+                  "ok": None, "checks": [], "pending": True}
         upd = updater.cached_state(con)
         channel = db.get_setting(con, "update_channel")
         check_enabled = db.get_setting(con, "update_check_enabled") == "1"
+        clock_prefilter = db.get_setting(con, "clock_prefilter")
+        pf = budget.preflight_policy(con)
+        try:
+            pf_over = json.loads(db.get_setting(con, "preflight_overrides") or "{}")
+        except ValueError:
+            pf_over = {}
+        pf_over = pf_over if isinstance(pf_over, dict) else {}
+        pf_models = []
+        for g in ai.model_groups(con):
+            for entry in g["models"]:
+                row = pf_over.get(entry["value"])
+                row = row if isinstance(row, dict) else {}
+                pf_models.append({
+                    "value": entry["value"], "label": entry["name"],
+                    "provider_label": g["label"],
+                    "calls": row.get("calls", ""),
+                    "dollars": row.get("dollars", "")})
+        # The banned-phrase ROWS render from the parsed list; a stored value
+        # that does not parse (a pre-row typo) renders as no rows rather
+        # than a crash, and the next save writes clean JSON over it.
+        try:
+            banned_list = json.loads(db.get_setting(con, "banned_phrases"))
+        except ValueError:
+            banned_list = []
+        banned_list = [str(p) for p in banned_list] \
+            if isinstance(banned_list, list) else []
     return render(request, "settings.html", settings=settings, providers=providers,
+                  window_meter=any(
+                      p["listed"]
+                      and p["cfg"].get("budget_mode") == "weighted_window"
+                      for p in providers),
+                  claude_cli_listed=any(
+                      p["listed"] for p in providers if p["id"] == "claude_cli"),
+                  banned_list=banned_list,
                   active_provider=active, task_providers=task_providers,
                   health=checks, provider_labels={p: c.label for p, c in ai.PROVIDERS.items()},
                   upd=upd, channel=channel, check_enabled=check_enabled,
+                  clock_levels=clockfilter.LEVELS,
+                  clock_labels=clockfilter.LEVEL_LABELS,
+                  clock_prefilter=clock_prefilter,
+                  pf=pf, pf_models=pf_models,
                   version=updater.__version__, update_refusal=updater.refusal(),
                   newer=updater.newer(upd.get("latest") or ""))
 
@@ -1146,8 +1438,32 @@ async def settings_save(request: Request):
     form = await request.form()
     with db_conn() as con:
         for key in db.DEFAULT_SETTINGS:
-            if key in form:
+            if key in form and key != "banned_phrases":
                 db.set_setting(con, key, str(form[key]))
+        # BANNED PHRASES ARE ROWS (2026-09-09, his "list treatment" for every
+        # JSON field): one phrase per `banned_phrase` input, order kept,
+        # blanks and repeats dropped. The marker field says the form carried
+        # the rows, so deleting every row still saves an empty list. The
+        # stored JSON is written by the SERVER now — the old textarea stored
+        # whatever was typed, and one typo would have made
+        # `linter.banned_phrases` raise on every article lint.
+        if "banned_phrase_rows" in form or "banned_phrase" in form:
+            phrases: list[str] = []
+            for raw in form.getlist("banned_phrase"):
+                p = str(raw).strip()
+                if p and p not in phrases:
+                    phrases.append(p)
+            db.set_setting(con, "banned_phrases", json.dumps(phrases))
+        elif "banned_phrases" in form:
+            # A legacy post is accepted only when it parses as a list —
+            # never stored raw, for the same linter-bricking reason.
+            try:
+                v = json.loads(str(form["banned_phrases"]))
+                if isinstance(v, list):
+                    db.set_setting(con, "banned_phrases",
+                                   json.dumps([str(x) for x in v]))
+            except ValueError:
+                pass
         # An unchecked box sends nothing, so it can never turn itself off
         # through the loop above — read it explicitly.
         db.set_setting(con, "local_autostart",
@@ -1164,12 +1480,51 @@ def switch_backend(ai_provider: str = Form(...), back: str = Form("/")):
     task routing and every provider's config stay untouched."""
     label = ""
     with db_conn() as con:
-        if ai_provider in ai.PROVIDERS:
-            db.set_setting(con, "ai_provider", ai_provider)
+        if ai.activate(con, ai_provider):
             label = ai.PROVIDERS[ai_provider].label
     back = back if back.startswith("/") else "/"
     msg = quote_plus(f"Active backend: {label}" if label else "Unknown backend.")
     return RedirectResponse(f"{back}?msg={msg}", status_code=303)
+
+
+@router.post("/settings/use_model")
+def settings_use_model(model: str = Form(...), back: str = Form("/"),
+                       provider: str = Form("")):
+    """The sidebar LLM popup's model press (his ask, 2026-09-06): EVERY role
+    — scan, prose and utility — moves to this model, and its backend becomes
+    the active one. One press moves the whole app; the per-provider Settings
+    still set roles individually.
+
+    The task routing is CLEARED, deliberately: a category pinned to another
+    backend would silently keep its old model, and "all models" that moves
+    two of three is a lie wearing a flash message.
+
+    `provider` names the card the press came from, because the popup's select
+    posts the BARE model (the speed test shares that select and wants it
+    bare) — and a bare Ollama id ("gemma3:12b") parses as an unknown prefix.
+    That is exactly how this button was DEAD from the popup until 2026-09-09:
+    the template posted `m.full` (bare), the guard below answered "Unknown
+    model." on every press, and the route's own test passed because it posted
+    a full selector straight to the route.
+    """
+    pid, bare = ai.parse_selector(model)
+    if not pid and provider in ai.PROVIDERS:
+        pid = provider
+    msg = "Unknown model."
+    with db_conn() as con:
+        cfg = ai.provider_config(con, pid) if pid else {}
+        if pid in ai.PROVIDERS and bare in (cfg.get("models") or []):
+            db.set_setting(con, "ai_provider", pid)
+            db.set_setting(con, "task_providers", json.dumps(
+                {"scan": "", "prose": "", "utility": ""}))
+            for key in ("scan_model", "prose_model", "utility_model"):
+                cfg[key] = bare
+            db.set_setting(con, f"provider_{pid}", json.dumps(cfg))
+            # After the blob is written, so the mark is not written over.
+            ai.mark_chosen(con, pid)
+            msg = f"Every model → {ai.display_model(con, model)}."
+    back = back if back.startswith("/") else "/"
+    return RedirectResponse(f"{back}?msg={quote_plus(msg)}", status_code=303)
 
 
 @router.post("/settings/activate")
@@ -1177,13 +1532,16 @@ def settings_activate(ai_provider: str = Form(...),
                       task_scan: str = Form(""), task_prose: str = Form(""),
                       task_utility: str = Form("")):
     with db_conn() as con:
-        if ai_provider in ai.PROVIDERS:
-            db.set_setting(con, "ai_provider", ai_provider)
+        ai.activate(con, ai_provider)
         db.set_setting(con, "task_providers", json.dumps({
             "scan": task_scan if task_scan in ai.PROVIDERS else "",
             "prose": task_prose if task_prose in ai.PROVIDERS else "",
             "utility": task_utility if task_utility in ai.PROVIDERS else "",
         }))
+        # A task routed to a backend is that backend picked, as surely as
+        # making it the active one.
+        for pid in ai.routed_providers(con):
+            ai.mark_chosen(con, pid)
     msg = quote_plus(f"Active backend: {ai.PROVIDERS[ai_provider].label}."
                      if ai_provider in ai.PROVIDERS else "Backend routing saved.")
     return RedirectResponse(f"/settings?msg={msg}", status_code=303)
@@ -1226,13 +1584,40 @@ async def settings_provider_save(request: Request, provider_id: str):
         for k in ("base_url", "api_key", "scan_model", "prose_model",
                   "utility_model", "preset", "prompt_via"):
             _set_str(k)
-        if "models" in form:
-            # One model per line; "id = Nickname" sets a short display name.
-            # A leading "-" keeps the model configured but HIDES it from the
-            # dropdowns. A line without "=" keeps any existing nickname (so a
-            # fetched model list never wipes them); "id =" (empty) clears one.
+        if "model_rows" in form or "model_id" in form:
+            # THE ROW EDITOR (2026-09-09, his ask): one row per model —
+            # id · nickname · shown/hidden — posted as aligned lists (the
+            # hidden flag is a <select>, so every row posts all three and
+            # the lists cannot skew). The FIRST row wins a duplicate id, so
+            # a fetch that re-added a model cannot double it on save.
             models: list[str] = []
             hidden: list[str] = []
+            nicks: dict[str, str] = {}
+            ids = form.getlist("model_id")
+            nick_in = form.getlist("model_nick")
+            hid_in = form.getlist("model_hidden")
+            for i, raw in enumerate(ids):
+                mid = str(raw).strip()
+                if not mid or mid in models:
+                    continue
+                models.append(mid)
+                if i < len(hid_in) and str(hid_in[i]).strip() == "1":
+                    hidden.append(mid)
+                nick = str(nick_in[i]).strip() if i < len(nick_in) else ""
+                if nick:
+                    nicks[mid] = nick
+            cfg["models"] = models
+            cfg["hidden_models"] = hidden
+            cfg["nicknames"] = nicks
+        elif "models" in form:
+            # The pre-row textarea: one model per line; "id = Nickname" sets
+            # a short display name. A leading "-" keeps the model configured
+            # but HIDES it from the dropdowns. A line without "=" keeps any
+            # existing nickname (so a fetched model list never wipes them);
+            # "id =" (empty) clears one. Kept for old forms and tests; a
+            # repeated id is dropped here too since 2026-09-09.
+            models = []
+            hidden = []
             nicks = dict(cfg.get("nicknames") or {})
             for line in str(form["models"]).splitlines():
                 line = line.strip()
@@ -1254,6 +1639,8 @@ async def settings_provider_save(request: Request, provider_id: str):
                         nicks.pop(mid, None)
                 else:
                     mid = line
+                if mid in models:
+                    continue
                 models.append(mid)
                 if is_hidden:
                     hidden.append(mid)
@@ -1272,8 +1659,59 @@ async def settings_provider_save(request: Request, provider_id: str):
             cfg["max_tokens_param"] = str(form["max_tokens_param"])
         _set_int("max_output_tokens", 256, 200000)
         _set_int("num_ctx", 2048, 262144)
-        _set_json("weights", dict)
-        _set_json("pricing", dict)
+        # A PROVIDER setting, not a profile dial: it describes the machine,
+        # not the mood (plan 5.2). 1 means serial, which is the shipped
+        # default; the Detect button measures and recommends, he saves.
+        _set_int("parallel", 1, 4)
+        if "weight_rows" in form or "weight_model" in form:
+            # WEIGHTS ARE ROWS TOO (2026-09-09): $-free sibling of the
+            # pricing rows — how fast a model burns the subscription window,
+            # relative to Sonnet at 1. A blank weight is NO entry, so the
+            # substring fallback and the 1.0 default keep working.
+            w_ids = form.getlist("weight_model")
+            w_vals = form.getlist("weight_value")
+            weights: dict[str, float] = {}
+            for i, raw in enumerate(w_ids):
+                mid = str(raw).strip()
+                v = str(w_vals[i]).strip() if i < len(w_vals) else ""
+                if not mid or mid in weights or not v:
+                    continue
+                try:
+                    weights[mid] = float(v)
+                except ValueError:
+                    continue
+            cfg["weights"] = weights
+        else:
+            _set_json("weights", dict)
+        if "price_rows" in form or "price_model" in form:
+            # THE PRICING ROWS (2026-09-09, his ask): $ per 1M tokens, in and
+            # out, one row per model or fragment (a fragment prices every
+            # model whose id contains it, `budget._price`'s rule). Both boxes
+            # blank = unpriced, the row is dropped. A scheduled change
+            # (`then`) on an existing entry is KEPT — the rows edit today's
+            # rate and the schedule still switches itself on the day.
+            old_pricing = cfg.get("pricing") or {}
+            new_pricing: dict[str, dict] = {}
+            p_ids = form.getlist("price_model")
+            p_in = form.getlist("price_in")
+            p_out = form.getlist("price_out")
+            for i, raw in enumerate(p_ids):
+                mid = str(raw).strip()
+                vi = str(p_in[i]).strip() if i < len(p_in) else ""
+                vo = str(p_out[i]).strip() if i < len(p_out) else ""
+                if not mid or mid in new_pricing or (not vi and not vo):
+                    continue
+                try:
+                    entry: dict = {"in": float(vi or 0), "out": float(vo or 0)}
+                except ValueError:
+                    continue
+                prev = old_pricing.get(mid)
+                if isinstance(prev, dict) and isinstance(prev.get("then"), dict):
+                    entry["then"] = prev["then"]
+                new_pricing[mid] = entry
+            cfg["pricing"] = new_pricing
+        else:
+            _set_json("pricing", dict)
         if "dollar_cap" in form:
             try:
                 cfg["dollar_cap"] = max(0.0, float(str(form["dollar_cap"]) or 0))
@@ -1287,6 +1725,77 @@ async def settings_provider_save(request: Request, provider_id: str):
         db.set_setting(con, f"provider_{provider_id}", json.dumps(cfg))
     msg = quote_plus(f"{ai.PROVIDERS[provider_id].label} saved.")
     return RedirectResponse(f"/settings?msg={msg}#backends", status_code=303)
+
+
+@router.post("/settings/preflight")
+async def settings_preflight(request: Request):
+    """The thresholds that decide when a run is worth seeing first."""
+    form = await request.form()
+    limits = {"preflight_calls": (1, 10000), "preflight_dollars": (0, 1000),
+              "preflight_budget_pct": (0, 100)}
+    with db_conn() as con:
+        for key, (lo, hi) in limits.items():
+            if key not in form:
+                continue
+            try:
+                value = max(lo, min(hi, float(str(form[key]).strip())))
+            except ValueError:
+                # A box that cannot be read keeps the value it had. Writing a
+                # 0 here would silently stop the app from ever asking.
+                continue
+            db.set_setting(con, key, str(value))
+        con.commit()
+    return web.flash("/settings#preflight", "Saved.", "success")
+
+
+@router.post("/settings/preflight/model")
+async def settings_preflight_model(request: Request):
+    """Per-model thresholds. A blank box means 'use the global one', which is
+    why they are cleared out rather than stored as 0 -- 0 is a real answer
+    ('never ask on cost') and must not be what emptiness means."""
+    form = await request.form()
+    over: dict = {}
+    for field, raw in form.items():
+        if "__" not in field:
+            continue
+        key, _, model = field.partition("__")
+        if key not in ("calls", "dollars"):
+            continue
+        text = str(raw).strip()
+        if not text:
+            continue
+        try:
+            value = float(text)
+        except ValueError:
+            continue
+        over.setdefault(model, {})[key] = value
+    with db_conn() as con:
+        db.set_setting(con, "preflight_overrides", json.dumps(over))
+        con.commit()
+    n = len(over)
+    return web.flash(
+        "/settings#preflight",
+        f"{n} model{'' if n == 1 else 's'} have their own limits."
+        if n else "Every model now uses the global limits.", "success")
+
+
+@router.post("/settings/clock")
+async def settings_clock(request: Request):
+    """How much of a chapter the story clock is allowed to skip."""
+    form = await request.form()
+    level = str(form.get("clock_prefilter") or "off")
+    if level not in clockfilter.LEVELS:
+        level = "off"
+    with db_conn() as con:
+        db.set_setting(con, "clock_prefilter", level)
+        con.commit()
+    if level == "off":
+        return web.flash("/settings#clock",
+                         "The story clock will read whole chapters.", "success")
+    return web.flash(
+        "/settings#clock",
+        f"The story clock will read {clockfilter.LEVEL_LABELS[level].lower()}. "
+        "Re-clock a story to see the difference.", "success")
 
 
 @router.post("/updates/check")
@@ -1575,14 +2084,18 @@ def settings_test_speed(provider_id: str = Form(...), model: str = Form("")):
                                f"{warm['detail']}"[:300]})
         start = time.time()
         try:
-            result = ai.call(prompt, selector, timeout=180, task="speed-test")
-        except ai.ClaudeError as e:
+            # `raw=True`: a speed test wants tokens out, not a shape, so the
+            # JSON ladder has nothing to check. Everything else the door does
+            # applies - and it is what put this call on the ledger and in the
+            # trail, which the legacy path never did. `call.ask` records.
+            _txt, _res, result = call_mod.ask(
+                con, "speed-test", prompt, raw=True, timeout=180,
+                model=selector)
+        except (ai.ClaudeError, call_mod.CallRefused) as e:
             return JSONResponse({"ok": False, "sev": "error",
                                  "detail": f"{bare} did not answer: "
                                            f"{e}"[:300]})
         duration = max(0.1, time.time() - start)
-        budget.record(con, None, "speed-test", selector, None,
-                      result["input_tokens"], result["output_tokens"], False)
         tps = round(result["output_tokens"] / duration, 1)
         speeds = json.loads(db.get_setting(con, "model_speeds") or "{}")
         speeds[selector] = {"tps": tps, "at": time.time()}
@@ -1603,6 +2116,47 @@ def settings_test_speed(provider_id: str = Form(...), model: str = Form("")):
                                  f"{article} per article."})
 
 
+@router.post("/settings/detect_parallel")
+def settings_detect_parallel(provider_id: str = Form(...)):
+    """Measure what a backend can run side by side and recommend a number
+    (plan 5.2, his ruling: the software detects what it can do by itself).
+    The recommendation returns WITH the timings it was made from; applying
+    it stays his press — the screen fills the field, Save keeps it."""
+    from .. import health
+    with db_conn() as con:
+        # Refused while anything is running, same argument as the speed
+        # test above: probing a backend a run is hammering measures the
+        # traffic jam, not the machine.
+        busy = con.execute(
+            "SELECT r.kind, w.name AS world FROM runs r "
+            "LEFT JOIN worlds w ON w.id = r.world_id "
+            "WHERE r.status = 'running' ORDER BY r.created_at LIMIT 1"
+        ).fetchone()
+        if busy:
+            where = f" in {busy['world']}" if busy["world"] else ""
+            return JSONResponse({
+                "ok": False,
+                "detail": f"A {busy['kind']} run is going{where}. Measuring "
+                          "while it is busy would measure the traffic jam "
+                          "rather than the machine. Wait for it, or stop "
+                          "it, then try again."})
+        out = health.detect_parallel(con, provider_id)
+    return JSONResponse(out)
+
+
+@router.get("/backend.json")
+def backend_json():
+    """Is the model server answering? The probe a PAGE will not wait for.
+
+    Separated so a page can render immediately and fill this in: the answer
+    takes the better part of a second when the server is down, and a banner
+    arriving late is worth far more than a dashboard arriving late.
+    """
+    from .. import health
+    with db_conn() as con:
+        return JSONResponse(health.backend_state(con))
+
+
 @router.get("/settings/health.json")
 def settings_health(provider: str = "", live: int = 0):
     from .. import health
@@ -1619,14 +2173,7 @@ def settings_models(provider: str):
     return JSONResponse({"provider": provider, "models": models})
 
 
-# ---------- Static export ----------
-
-TYPE_LABELS = {"character": "Characters", "location": "Locations",
-               "faction": "Factions", "concept": "Concepts & Lore", "item": "Items"}
-
-_ENTITY_HREF = re.compile(r'href="/world/\d+/entity/(\d+)"')
-_OTHER_APP_HREF = re.compile(r'href="/world/[^"]*"')
-
+# ---------- Exports ----------
 
 @router.post("/world/{world_id}/export_obsidian")
 def export_obsidian(request: Request, world_id: int):
@@ -1641,7 +2188,7 @@ def export_obsidian(request: Request, world_id: int):
         allowed = asof_state["allowed"] if asof_state else None
         entities = [dict(r) for r in con.execute(
             "SELECT id, name, type, summary FROM entities WHERE world_id=? "
-            "AND status='active' ORDER BY name COLLATE NOCASE",
+            "AND entity_state='active' ORDER BY name COLLATE NOCASE",
             (world_id,)).fetchall()]
         if allowed is not None:
             visible = asof.visible_entities(con, world_id, allowed)
@@ -1653,6 +2200,8 @@ def export_obsidian(request: Request, world_id: int):
         for e in entities:
             view = pages.entity_view(con, e["id"], world_id, allowed=allowed)
             view["entity"] = dict(view["entity"])
+            view["page_html"] = pages.reader_numbers(
+                con, world_id, view["page_html"], e["id"], allowed)
             portrait_ref = None
             p = portrait_file(e["id"])
             if p:
@@ -1679,81 +2228,21 @@ def export_obsidian(request: Request, world_id: int):
 
 @router.post("/world/{world_id}/export")
 def export_world(request: Request, world_id: int):
-    """Static wiki export, styled like the live pages. Honours the as-of cookie:
-    with a cap set, the export is a spoiler-safe wiki up to that chapter."""
+    """Build the world's website. `publish.build` owns the whole public path:
+    it stages, checks and swaps, so a refused build leaves the last one as it
+    was. Publishing is off until the author turns it on for the world."""
+    from .. import publish
     with db_conn() as con:
-        world = get_or_404(con.execute(
-            "SELECT * FROM worlds WHERE id=?", (world_id,)).fetchone(), "world")
-        asof_state = asof.get(request, con, world_id)
-        allowed = asof_state["allowed"] if asof_state else None
-        out = web.EXPORT_DIR / world["name"]
-        out.mkdir(parents=True, exist_ok=True)
-        stale = {s["entity_id"]: s for s in mentions.staleness(con, world_id)}
-        alias_map: dict[int, list[str]] = {}
-        for r in con.execute(
-            "SELECT a.entity_id, a.alias FROM aliases a "
-            "JOIN entities e ON a.entity_id=e.id WHERE e.world_id=?",
-            (world_id,)).fetchall():
-            alias_map.setdefault(r["entity_id"], []).append(r["alias"])
-        entities = []
-        for r in con.execute(
-            "SELECT e.id, e.name, e.type, e.summary, p.kind AS page_kind "
-            "FROM entities e LEFT JOIN pages p ON p.entity_id=e.id "
-            "WHERE e.world_id=? AND e.status='active' "
-            "ORDER BY e.name COLLATE NOCASE", (world_id,)).fetchall():
-            s = stale.get(r["id"], {})
-            entities.append({**dict(r), "aliases": alias_map.get(r["id"], []),
-                             "total_mentions": s.get("total_mentions", 0),
-                             "chapters_ago": s.get("chapters_ago")})
-        if allowed is not None:
-            visible = asof.visible_entities(con, world_id, allowed)
-            entities = [e for e in entities if e["id"] in visible]
-        exported = {e["id"] for e in entities}
-        generated = time.strftime("%Y-%m-%d")
-        # Exports bypass render(), so the theme rides along explicitly and the
-        # static pages match the live wiki's look.
-        from .. import themes
-        theme_css, _theme = themes.active_css(con)
-        labels = web.type_labels(world_id)
-
-        def rewrite(body: str) -> str:
-            # Entity links point at their exported page; everything else in the
-            # app (chapters, search, ...) has no static counterpart.
-            body = _ENTITY_HREF.sub(
-                lambda m: (f'href="entity-{m.group(1)}.html"'
-                           if int(m.group(1)) in exported else 'href="#"'), body)
-            return _OTHER_APP_HREF.sub('href="#"', body)
-
-        for e in entities:
-            view = pages.entity_view(con, e["id"], world_id, allowed=allowed)
-            view["entity"] = dict(view["entity"])
-            view["fact_appendix"] = [
-                {**g, "facts": [{**f, "html": rewrite(f["html"])} for f in g["facts"]]}
-                for g in view["fact_appendix"]]
-            portrait_name = None
-            p = portrait_file(e["id"])
-            if p:
-                portrait_name = f"portrait-{e['id']}{p.suffix}"
-                (out / portrait_name).write_bytes(p.read_bytes())
-            (out / f"entity-{e['id']}.html").write_text(
-                jinja_env.get_template("export_entity.html").render(
-                    world=dict(world), v=view, body=rewrite(view["page_html"]),
-                    asof=asof_state, portrait_name=portrait_name,
-                    exported=exported, generated=generated, theme_css=theme_css,
-                    type_label=labels.get(e["type"], e["type"])),
-                encoding="utf-8")
-        sections = [{"key": t, "label": labels.get(t, t),
-                     "entries": [e for e in entities if e["type"] == t]}
-                    for t in labels]
-        counts = {"prose": 0, "stub": 0, "manual": 0}
-        for e in entities:
-            kind = e["page_kind"] if e["page_kind"] in ("prose", "manual") else "stub"
-            counts[kind] += 1
-        (out / "index.html").write_text(
-            jinja_env.get_template("export_index.html").render(
-                world=dict(world), sections=sections, total=len(entities),
-                counts=counts, generated=generated, asof=asof_state,
-                theme_css=theme_css),
-            encoding="utf-8")
-    msg = f"Static wiki exported: {len(entities)} pages in {out}"
-    return RedirectResponse(f"/world/{world_id}?msg={quote(msg)}", status_code=303)
+        get_or_404(con.execute(
+            "SELECT id FROM worlds WHERE id=?", (world_id,)).fetchone(), "world")
+        if not publish.settings(con, world_id)["enabled"]:
+            return web.flash(f"/world/{world_id}/website",
+                             "Publishing is off for this world.", "warning")
+        try:
+            out = publish.build(con, world_id)
+        except publish.PublishError as exc:
+            return web.flash(f"/world/{world_id}/website", str(exc), "error")
+    msg = (f"Website built: {out['articles']} articles, {out['stubs']} stubs "
+           f"in {out['out']}")
+    return RedirectResponse(f"/world/{world_id}/website?msg={quote(msg)}",
+                            status_code=303)

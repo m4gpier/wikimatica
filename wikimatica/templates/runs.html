@@ -33,6 +33,8 @@
       {% else %}
       <span class="pill {{ 'ok' if r.status == 'done' else ('bad' if r.status == 'failed' else 'warn') }}">{{ r.status }}</span>
       {% endif %}
+      {% if r.detail.parallel %}<span class="pill"
+        title="Citation reads run side by side on this backend">{{ r.detail.parallel }} at a time</span>{% endif %}
       {% if r.status == 'running' and not r.detail.stopping %}
       <form method="post" action="/world/{{ r.world_id or (world.id if world) }}/runs/{{ r.id }}/stop" class="inline"
             onsubmit="return confirm('Stop run #{{ r.id }}? In-flight LLM calls are killed; finished chapters are kept and unfinished ones return on the next scan.')">

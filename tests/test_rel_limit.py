@@ -65,6 +65,14 @@ assert len(pair_rows(ut, adam)) == 1, "a later scan must not multiply the pair"
 print("insert-time one-row-per-pair OK")
 
 # --- consolidation merges legacy multiplication, authority-safely ---
+#
+# PER PAIR, PER CANONICAL TYPE, his ruling of 2026-08-31. The multiplication
+# this pass was written for is REWORDINGS - "uneasy ally", "ally", "close
+# ally" - and every one of those normalises to `ally`, so they still collapse
+# to a single row. What must survive is a pair genuinely holding two
+# DIFFERENT ties: the rebuilt schema's uniqueness is (entity_a, entity_b,
+# type) on purpose, and this pass now runs at the end of every scan, so the
+# old pair-only rule would have deleted one of the two every time.
 def raw_rel(a, b, rtype, auth="ai", overview=""):
     con.execute("INSERT INTO relationships (entity_a, entity_b, type, overview, "
                 "authority) VALUES (?, ?, ?, ?, ?)",
@@ -72,23 +80,27 @@ def raw_rel(a, b, rtype, auth="ai", overview=""):
 
 
 raw_rel(ut, may, "ally")
-raw_rel(ut, may, "mentor/student")
-raw_rel(ut, may, "romantic", overview="Utarou and May run the kitchen together.")
+raw_rel(ut, may, "uneasy ally")                              # same tie, reworded
+raw_rel(ut, may, "close ally", overview="Utarou and May run the kitchen.")
+raw_rel(ut, may, "romantic")                                 # a DIFFERENT tie
 raw_rel(adam, may, "enemy", auth="semi")
-raw_rel(adam, may, "rival")                                  # ai loser
-raw_rel(adam, may, "watcher", auth="authorial")              # curated, stays
+raw_rel(adam, may, "sworn enemy")                            # ai loser, same tie
+raw_rel(adam, may, "bitter enemy", auth="authorial")         # curated, stays
 con.commit()
 merged = extraction.consolidate_relationships(con, 1)
 assert merged == 3, merged
 um = pair_rows(ut, may)
-assert len(um) == 1 and um[0]["overview"], "the refinement-written row wins"
-assert "also recorded:" in um[0]["note"] and "ally" in um[0]["note"], um[0]
+assert len(um) == 2, f"the three ally rewordings collapse; romantic survives: {um}"
+ally = next(r for r in um if r["type"] != "romantic")
+assert ally["overview"], "the refinement-written row wins"
+assert "also recorded:" in ally["note"] and "ally" in ally["note"], ally
+assert any(r["type"] == "romantic" for r in um),     "two entities may be allies AND lovers - the schema says so, and one scan "     "must not quietly delete half of it"
 am = pair_rows(adam, may)
 assert len(am) == 2, "semi and authorial rows both survive; only ai merged away"
 assert {r["authority"] for r in am} == {"semi", "authorial"}
 keeper = next(r for r in am if r["authority"] == "authorial")
-assert "rival" in (keeper["note"] or ""), "the ai loser's type folded into the keeper"
-print("consolidation keeper + authority rules OK")
+assert "enemy" in (keeper["note"] or ""), "the ai loser's type folded into the keeper"
+print("consolidation keeper + authority rules, per pair per type OK")
 
 # --- idempotent: a second pass finds nothing left to merge ---
 assert extraction.consolidate_relationships(con, 1) == 0

@@ -13,15 +13,12 @@ from ..web import db_conn, render
 
 router = APIRouter()
 
-# What each backend needs, in wizard-speak. Order = display order.
+# What each backend needs, in wizard-speak. Order = display order, and it is
+# `ai.PROVIDERS`' order: the local server, the two API keys, the two command
+# lines. A test holds the two lists to each other. The Claude CLI was first
+# here and its card said "Best quality per dollar" (2026-12-26): a card says
+# what the backend is and what it needs, and recommends nothing.
 BACKEND_CARDS = [
-    {"id": "claude_cli", "name": "Claude Code CLI",
-     "tag": "subscription · no API key",
-     "blurb": "Uses your Claude subscription through the `claude` command. "
-              "Best quality per dollar if you already pay for Claude.",
-     "needs": "Install Claude Code (claude.com/claude-code), run it once and "
-              "log in. Nothing to configure here.",
-     "quick": []},
     {"id": "openai_compat", "name": "Local server (Ollama, LM Studio…)",
      "tag": "free · private · your hardware",
      "blurb": "Everything stays on your machine. Also covers OpenRouter and "
@@ -41,6 +38,12 @@ BACKEND_CARDS = [
      "blurb": "Google's models; the free tier covers a lot of scanning.",
      "needs": "Create a key at aistudio.google.com and paste it below.",
      "quick": ["api_key"]},
+    {"id": "claude_cli", "name": "Claude Code CLI",
+     "tag": "subscription · no API key",
+     "blurb": "Uses a Claude subscription through the `claude` command.",
+     "needs": "Install Claude Code (claude.com/claude-code), run it once and "
+              "log in. Nothing to configure here.",
+     "quick": []},
     {"id": "agent_cli", "name": "Other agent CLI",
      "tag": "Codex CLI, Gemini CLI…",
      "blurb": "Any headless CLI that reads a prompt and prints a completion, "
@@ -57,9 +60,28 @@ def setup_view(request: Request, step: int = 1, warming: str = "",
     with db_conn() as con:
         active = ai.active_provider_id(con)
         cfg = ai.provider_config(con, active)
-        checks = health.run_checks(con, active) if step >= 3 else None
+        # NOT run_checks(). It probes the configured server with a
+        # 15-second timeout, and this step is the FIRST thing a new user sees
+        # after choosing a backend - four seconds of blank page is where they
+        # decide the app is broken. The panel fetches itself, behind a bar, so
+        # the answer arrives on a page that is already there.
+        checks = ({"label": ai.provider_label(con, active), "ok": None,
+                   "checks": [], "pending": True} if step >= 4 else None)
         n_worlds = con.execute("SELECT COUNT(*) AS n FROM worlds").fetchone()["n"]
-    return render(request, "setup.html", step=max(1, min(4, step)),
+    # The profile step's questions come from `profiles`; a wizard that could
+    # not show them would be a wizard that skips the first decision.
+    # `with` on a sqlite3 connection is a TRANSACTION, not a close, so this
+    # opens and shuts it by hand like every other db_next caller.
+    from .. import db_next, profiles
+    ncon = db_next.connect()
+    try:
+        prof_ctx = {"intents": profiles.INTENTS, "budgets": profiles.BUDGETS,
+                    "active_profile": profiles.active(ncon),
+                    "by_key": {p["key"]: p for p in profiles.all_profiles()},
+                    "next": "/setup?step=3", "submit_label": "Continue →"}
+    finally:
+        ncon.close()
+    return render(request, "setup.html", step=max(1, min(5, step)), **prof_ctx,
                   cards=BACKEND_CARDS, active=active, active_cfg=cfg,
                   health=checks, n_worlds=n_worlds, warming=warming[:80],
                   labels={c["id"]: c["name"] for c in BACKEND_CARDS})
@@ -127,7 +149,7 @@ def use_local(base_url: str = Form(...), model: str = Form(""),
         threading.Thread(target=health.warm_model, args=(base_url, chosen),
                          daemon=True).start()
         warming = f"&warming={quote_plus(chosen)}"
-    return RedirectResponse(f"/setup?step=3{warming}", status_code=303)
+    return RedirectResponse(f"/setup?step=4{warming}", status_code=303)
 
 
 @router.get("/setup/probe.json")
@@ -162,8 +184,10 @@ def setup_backend(provider: str = Form(...), base_url: str = Form(""),
     full editor stays in Settings."""
     with db_conn() as con:
         if provider not in ai.PROVIDERS:
-            return RedirectResponse("/setup?step=2", status_code=303)
-        db.set_setting(con, "ai_provider", provider)
+            return RedirectResponse("/setup?step=3", status_code=303)
+        # `activate`, not a bare setting: picking a backend here is what puts
+        # one with no key to look for (the Claude CLI) into the model lists.
+        ai.activate(con, provider)
         cfg = ai.provider_config(con, provider)
         if base_url.strip():
             cfg["base_url"] = base_url.strip()
@@ -188,7 +212,7 @@ def setup_backend(provider: str = Form(...), base_url: str = Form(""),
                     if cfg.get(key) not in served:
                         cfg[key] = served[0]
         db.set_setting(con, f"provider_{provider}", json.dumps(cfg))
-    return RedirectResponse("/setup?step=3", status_code=303)
+    return RedirectResponse("/setup?step=4", status_code=303)
 
 
 @router.post("/setup/finish")

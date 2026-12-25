@@ -1,0 +1,171 @@
+{% extends "base.html" %}
+{% from "_picker.html" import picker %}
+{% block title %}Build wiki · {{ world.name }}{% endblock %}
+{% block content %}
+<style>
+  .bw-stages { display:grid; grid-template-columns:repeat(7,minmax(0,1fr));
+               gap:0.6rem; margin:0.8rem 0 1rem; }
+  @media(max-width:1100px){.bw-stages{grid-template-columns:repeat(auto-fit,minmax(8rem,1fr))}}
+  .bw-stage { border:1px solid var(--line); background:var(--surface);
+              border-radius:10px; padding:0.6rem 0.75rem; }
+  .bw-stage.now { border-color:var(--accent); }
+  .bw-stage b { display:block; }
+  .bw-n { font-size:1.35rem; font-weight:600; line-height:1.2; }
+  .bw-box { border:1px solid var(--line); background:var(--surface);
+            border-radius:10px; padding:0.8rem 0.9rem; margin:0 0 0.8rem; }
+  .bw-box h3 { margin:0 0 0.5rem; font-size:1rem; }
+  .bw-row { display:flex; gap:0.8rem; align-items:baseline; flex-wrap:wrap;
+            padding:0.25rem 0; }
+  .bw-row > label, .bw-row > span:first-child { min-width:6.5rem; }
+  .cut-bars { display:flex; align-items:flex-end; gap:2px; height:4rem;
+              margin:0.3rem 0 0.2rem; }
+  .cut-bars span { flex:1; background:var(--line); border-radius:2px 2px 0 0;
+                   min-height:2px; cursor:pointer; }
+  .cut-bars span.in { background:var(--accent); }
+</style>
+
+<div class="row" style="align-items:baseline">
+  <h1 style="margin:0">Build wiki</h1>
+  <span class="pill {{ 'ok' if st.status == 'done' else 'warn' if st.status in ('paused','stopped','failed') else '' }}"
+        id="bw-status" style="margin-left:0.6rem">{{
+    {'idle': 'Not built', 'running': 'Running', 'paused': 'Paused',
+     'done': 'Built', 'stopped': 'Stopped', 'failed': 'Failed'}[st.status] }}</span>
+</div>
+{% if st.note %}<p style="margin:0.4rem 0 0">{{ st.note }}</p>{% endif %}
+
+{# One box per stage: what it will do now, and what it did last time. #}
+<div class="bw-stages">
+  {% set todo = {'read': plan.read, 'organise': plan.entities, 'review': plan.waiting,
+                 'write': plan.write, 'verify': plan.problems, 'publish': none} %}
+  {% set unit = {'read': 'chapters', 'organise': 'entities', 'review': 'in Queue',
+                 'write': 'articles', 'verify': 'problems'} %}
+  {% set singular = {'read': 'chapter', 'organise': 'entity', 'review': 'in Queue',
+                     'write': 'article', 'verify': 'problem'} %}
+  {% for key, label in stages %}
+  <div class="bw-stage{{ ' now' if st.status in ('running','paused') and (st.stage == key) }}">
+    <b>{{ label }}</b>
+    {% if key in ('publish', 'preview') %}
+      <span class="bw-n">{{ 'On' if plan.publish else 'Off' }}</span>
+      <span class="muted">website</span>
+    {% else %}
+      <span class="bw-n" {% if key == 'write' %}id="bw-write"{% endif %}>{{ todo[key] }}</span>
+      <span class="muted">{{ singular[key] if todo[key] == 1 else unit[key] }}</span>
+    {% endif %}
+    {% if st.done.get(key) %}<div class="muted" style="font-size:0.82rem">{{ st.done[key] }}</div>{% endif %}
+    {% if st.runs.get(key) %}<div style="font-size:0.82rem"><a href="/world/{{ world.id }}/runs/{{ st.runs[key] }}">Run {{ st.runs[key] }}</a></div>{% endif %}
+  </div>
+  {% endfor %}
+</div>
+
+<form method="post" action="/world/{{ world.id }}/build" id="bw-form">
+  <div class="bw-box">
+    <h3>Review</h3>
+    <div class="bw-row">
+      <span>Pause</span>
+      {{ picker('trust', 'enum', world_id=world.id, value=st.trust,
+                label=trust_label[st.trust], options=trust_options) }}
+      <span class="muted" id="bw-trust-help">{{ trust_help[st.trust] }}</span>
+    </div>
+  </div>
+
+  <div class="bw-box">
+    <h3>Articles</h3>
+    <div class="cut-bars" id="cut-bars" aria-hidden="true"></div>
+    <input type="range" id="cut-slide" min="0" max="1" value="0" step="1"
+           aria-label="Article cutoff" style="width:100%">
+    <div class="bw-row">
+      <label>Cutoff
+        <input type="number" name="cutoff" id="cut-num" value="{{ st.cutoff }}"
+               min="0" style="width:4.5rem"> mentions</label>
+      <span><b id="cut-n">{{ plan.write }}</b> to write</span>
+      <span class="muted" id="cut-rest"></span>
+      <span title="Written articles with {{ update_at }} or more fact changes since they were written. A build rewrites these."
+        ><b>{{ plan["update"] }}</b> to update</span>
+      <a href="/world/{{ world.id }}/articles/style">Article style</a>
+    </div>
+  </div>
+
+  <div class="bw-box">
+    <h3>Model</h3>
+    <div class="bw-row">
+      <span>Whole build</span>
+      {{ model_select('model', model) }}
+    </div>
+  </div>
+
+  <div class="row" style="gap:0.5rem">
+    {% if st.status == 'running' %}
+      <button type="button" disabled>Building</button>
+      {% set live = st.runs.get(st.stage) %}
+      {% if live %}<a href="/world/{{ world.id }}/runs/{{ live }}"><button type="button" class="quiet">Open run</button></a>{% endif %}
+    {% elif st.status in ('paused', 'stopped', 'failed') and st.resume %}
+      <button name="resume" value="{{ st.resume }}">Continue</button>
+      <button class="quiet">Start over</button>
+    {% else %}
+      <button>Build wiki</button>
+    {% endif %}
+    <button class="quiet" formaction="/world/{{ world.id }}/build/settings">Save</button>
+    {% if plan.waiting %}<a href="/world/{{ world.id }}/queue"><button type="button" class="quiet">Queue</button></a>{% endif %}
+    <a href="/world/{{ world.id }}/website"><button type="button" class="quiet">Website</button></a>
+  </div>
+</form>
+
+<script>
+(function () {
+  var counts = {{ cutoff_counts | tojson }};          // high to low
+  var top = counts.length ? counts[0] : 0;
+  var steps = [0], v = 1;
+  while (v <= top) { steps.push(v); v += v < 10 ? 1 : v < 50 ? 5 : v < 200 ? 25 : 100; }
+  function at(cut) { var n = 0; while (n < counts.length && counts[n] >= cut) n++; return n; }
+  var bars = document.getElementById('cut-bars'), slide = document.getElementById('cut-slide'),
+      num = document.getElementById('cut-num'), out = document.getElementById('cut-n'),
+      rest = document.getElementById('cut-rest'), tile = document.getElementById('bw-write');
+  var peak = counts.length || 1;
+  steps.forEach(function (s) {
+    var b = document.createElement('span');
+    b.style.height = Math.max(3, 100 * at(s) / peak) + '%';
+    b.title = s + ' mentions: ' + at(s) + ' articles';
+    b.addEventListener('click', function () { set(s); });
+    bars.appendChild(b);
+  });
+  slide.max = steps.length - 1;
+  function set(cut) {
+    cut = Math.max(0, parseInt(cut, 10) || 0);
+    num.value = cut;
+    var i = 0; while (i + 1 < steps.length && steps[i + 1] <= cut) i++;
+    slide.value = i;
+    var n = at(cut);
+    out.textContent = n;
+    if (tile) {
+      tile.textContent = n;
+      tile.nextElementSibling.textContent = n === 1 ? 'article' : 'articles';
+    }
+    const remaining = counts.length - n;
+    rest.textContent = remaining === 1 ? '1 stays a stub' : remaining + ' stay stubs';
+    Array.prototype.forEach.call(bars.children, function (b, j) {
+      b.classList.toggle('in', j === i);
+    });
+  }
+  slide.addEventListener('input', function () { set(steps[+slide.value]); });
+  num.addEventListener('input', function () { set(num.value); });
+  set(num.value);
+
+  // The line beside Pause says what the chosen setting does.
+  var help = {{ trust_help | tojson }};
+  var trust = document.querySelector('#bw-form input[name="trust"]');
+  if (trust) trust.addEventListener('change', function () {
+    document.getElementById('bw-trust-help').textContent = help[trust.value] || '';
+  });
+
+  // A running build is followed here: reload when its state moves.
+  var was = {{ st.status | tojson }}, stage = {{ st.stage | tojson }};
+  if (was === 'running') {
+    setInterval(function () {
+      fetch('/world/{{ world.id }}/build.json').then(function (r) { return r.json(); })
+        .then(function (s) { if (s.status !== was || s.stage !== stage) location.reload(); })
+        .catch(function () {});
+    }, 3000);
+  }
+})();
+</script>
+{% endblock %}

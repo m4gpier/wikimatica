@@ -7,6 +7,9 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+# Run on its own, this would reach a real backend: `run_checks` on claude_cli
+# looks for the real command line.
+import _offline  # noqa: E402,F401
 
 import wikimatica.db as db
 
@@ -18,9 +21,22 @@ import httpx
 from wikimatica import ai, budget, health
 from wikimatica.providers import base
 
+# THE LOGS VIEWER BELOW WRITES TWO RECORDS, and they went into the real
+# call_logs/ on every run (found 2026-12-25). Same discipline as DB_PATH.
+base.LOG_DIR = Path(tempfile.mkdtemp()) / "call_logs"
+
 con = db.connect()
 
-# --- weighted mode (default claude_cli) unaffected by other providers' spend.
+# --- A FRESH RECORD STARTS ON THE LOCAL SERVER, which has no meter at all
+# (his ruling 2026-12-26). It was the Claude CLI and its weighted window.
+state = budget.window_state(con)
+assert ai.active_provider_id(con) == "openai_compat" == ai.DEFAULT_PROVIDER
+assert (state["mode"], state["provider"]) == ("none", "openai_compat"), state
+
+# --- weighted mode: the Claude CLI's meter, so that backend is PICKED here,
+# the way Setup or the LLM popup picks it. Unaffected by other providers'
+# spend.
+assert ai.activate(con, "claude_cli") is True
 budget.record(con, None, "extract", "sonnet", None, 100_000, 20_000)
 con.execute(
     "INSERT INTO token_log (run_id, task, model, world_id, input_tokens, "
@@ -37,6 +53,34 @@ budget.record(con, None, "page", "gemini_api:gemini-2.5-pro", None, 1000, 2000)
 row = con.execute("SELECT provider, model FROM token_log ORDER BY id DESC "
                   "LIMIT 1").fetchone()
 assert (row["provider"], row["model"]) == ("gemini_api", "gemini-2.5-pro"), dict(row)
+
+# --- A REAL CALL IS CHARGED TO THE PROVIDER THAT ANSWERED IT, not to whichever
+# one is active: a Claude pass run from a local setup never reached its cap.
+from wikimatica import call  # noqa: E402
+
+
+class Answers:
+    supports_schema = False
+
+    def __init__(self, pid):
+        self.id = pid
+
+    def complete(self, prompt, model, **kw):
+        assert model == "haiku", model
+        return {"text": '{"ok": 1}', "input_tokens": 70, "output_tokens": 7}
+
+
+was = db.get_setting(con, "ai_provider")
+db.set_setting(con, "ai_provider", "openai_compat")
+for pid in ("claude_cli", "openai_compat"):
+    call.ask(con, "summaries", "Say ok.", model="haiku", provider=Answers(pid))
+    row = con.execute("SELECT provider, model, input_tokens FROM token_log "
+                      "ORDER BY id DESC LIMIT 1").fetchone()
+    assert tuple(row) == (pid, "haiku", 70), dict(row)
+con.execute("DELETE FROM token_log WHERE model='haiku'")
+db.set_setting(con, "ai_provider", was)
+con.commit()
+print("a call is charged to the provider that answered it OK")
 
 # --- dollars mode: pricing math, caps, unpriced models.
 gcfg = ai.provider_config(con, "gemini_api")

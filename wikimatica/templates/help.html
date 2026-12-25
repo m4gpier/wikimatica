@@ -64,9 +64,11 @@ scan, and nothing the LLM finds enters the wiki until you approve it.</p>
 
 <div class="card" id="spoilers">
   <h3 style="margin-top:0">Spoiler safety</h3>
-  <p>Reader view hides every authoring control and shows the wiki as a wiki.
-    The Audience page goes further: pick a chapter and see only what someone
-    who has read that far would know — the static export honours the same cap.</p>
+  <p>Reader view opens the world's website: the pages a reader gets, with
+    approved entries only and nothing past the website's publication cutoff.
+    It asks to build the website the first time. The Audience page works
+    inside the app: pick a chapter and see only what someone who has read that
+    far would know.</p>
 </div>
 
 <div class="card" id="notes-help">
@@ -80,10 +82,11 @@ scan, and nothing the LLM finds enters the wiki until you approve it.</p>
 
 <div class="card" id="backends">
   <h3 style="margin-top:0">LLM backends &amp; budget</h3>
-  <p>Any backend works: the Claude Code CLI on a subscription, a local server
-    (Ollama, LM Studio…), an OpenAI-compatible cloud endpoint, or the Anthropic
-    / Gemini APIs. Each keeps its own model list and budget style — a weighted
-    window for the CLI, estimated dollars for APIs, plain counts for local.
+  <p>Any backend works: a local server (Ollama, LM Studio…), an
+    OpenAI-compatible cloud endpoint, the Anthropic or Gemini APIs, or the
+    Claude Code CLI on a subscription. Each keeps its own model list and budget
+    style — plain counts for local, estimated dollars for APIs, a weighted
+    window for the CLI.
     Different tasks can route to different backends (bulk scans local, prose
     premium). Every call is logged verbatim under Call logs.</p>
 </div>
@@ -92,7 +95,7 @@ scan, and nothing the LLM finds enters the wiki until you approve it.</p>
   <h3 style="margin-top:0">Themes</h3>
   <p>Appearance holds the theme system: bundled looks, full color-and-font
     editing, import/export as .json, and automatic light/dark for themes that
-    define both. Static exports carry the active theme with them.</p>
+    define both. A built website carries its theme with it.</p>
 </div>
 
 <div class="card" id="data">

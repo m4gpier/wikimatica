@@ -1,7 +1,14 @@
 {% extends "base.html" %}
+{% from "_picker.html" import picker %}
 {% block title %}{{ world.name }} · Wikimatica{% endblock %}
 {% block content %}
-<h1 style="margin-bottom:0.1rem">{{ world.name }}</h1>
+<div class="ov-head">
+  <h1>World overview</h1>
+  <span style="margin-left:auto">
+    <a href="{{ wp }}/build"><button type="button">{{ glyph('/build') }} {{
+      'Continue build' if over.build.status == 'paused' else 'Build wiki' }}</button></a>
+  </span>
+</div>
 {% if world.tone %}<p class="muted" style="margin:0 0 0.5rem">{{ world.tone }}</p>{% endif %}
 
 
@@ -10,6 +17,40 @@
     gap:1rem; align-items:start; }
   .activity { display:flex; align-items:center; gap:0.9rem; margin:0 0 1rem;
     padding:0.5rem 0.8rem; border:1px solid var(--line); border-radius:8px; }
+  .ov-head { display:flex; align-items:baseline; gap:0.8rem; flex-wrap:wrap; }
+  .ov-box { border:1px solid var(--line); background:var(--surface);
+    border-radius:10px; padding:0.7rem 0.9rem; break-inside:avoid;
+    margin:0 0 0.8rem; }
+  .ov-box h3 { margin:0 0 0.45rem; font-size:1rem; display:flex; gap:0.5rem;
+    align-items:baseline; }
+  .ov-box h3 .muted { font-weight:400; font-size:0.85rem; }
+  .ov-cols { display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,23rem),1fr));gap:1rem;margin-top:1rem }
+  .ov-notice { display:flex; gap:0.6rem; align-items:baseline; padding:0.2rem 0; }
+  .ov-notice span { flex:1; }
+  .ov-group { font-size:0.78rem; text-transform:uppercase; letter-spacing:0.04em;
+    color:var(--muted); margin:0.45rem 0 0.1rem; }
+  .ov-group:first-of-type { margin-top:0; }
+  .ov-group.intervention { color:var(--danger, #b3261e); }
+  .ov-segs { display:flex; gap:1px; height:0.8rem; margin:0.15rem 0 0.5rem; }
+  .ov-segs a { flex:1; min-width:0; background:var(--line); border-radius:1px; }
+  .ov-segs a.scanned { background:var(--accent); }
+  .ov-segs a.revised { background:var(--band-toss, #c8922a); }
+  .ov-segs a.excluded { background:transparent; border:1px dashed var(--line); }
+  .ov-cat { display:flex; gap:0.5rem; align-items:center; padding:0.12rem 0; }
+  .ov-cat .bar { flex:1; height:0.5rem; background:var(--side-bg);
+    border-radius:3px; overflow:hidden; }
+  .ov-cat .bar i { display:block; height:100%; background:var(--accent); }
+  .ov-cat .n { min-width:2rem; text-align:right; font-variant-numeric:tabular-nums; }
+  .ov-cal { display:flex; gap:2px; }
+  .ov-cal div { display:flex; flex-direction:column; gap:2px; }
+  .ov-cal i { width:0.72rem; height:0.72rem; border-radius:2px;
+    background:var(--side-bg); display:block; }
+  .ov-cal i.l1 { background:color-mix(in srgb, var(--accent) 30%, var(--side-bg)); }
+  .ov-cal i.l2 { background:color-mix(in srgb, var(--accent) 55%, var(--side-bg)); }
+  .ov-cal i.l3 { background:color-mix(in srgb, var(--accent) 80%, var(--side-bg)); }
+  .ov-cal i.l4 { background:var(--accent); }
+  .ov-cal i.future { visibility:hidden; }
+  .ov-kv { display:flex; justify-content:space-between; gap:0.8rem; padding:0.1rem 0; }
 </style>
 {# Inventory only: what the world CONTAINS. Outstanding work belongs to Todo
    below, which counts it properly — a second "in the queue" tile here counted
@@ -19,19 +60,129 @@
   {'n': tiles.articles, 'label': 'articles', 'href': wp ~ '/wiki',
    'title': 'Entities with a written article rather than a stub'},
   {'n': tiles.chapters, 'label': 'chapters', 'href': wp ~ '/chapters'},
-  {'n': tiles.facts, 'label': 'canon facts', 'href': wp ~ '/search?facts=1',
-   'title': 'Every canon fact in one scrollable, searchable list'}]) }}
+  {'n': "{:,}".format(tiles.words), 'label': 'words', 'href': wp ~ '/stats'},
+  {'n': tiles.facts, 'label': 'facts', 'href': wp ~ '/search?facts=1',
+   'title': 'Every fact in one scrollable, searchable list'}]) }}
 
-{% if activity.total %}
-<div class="activity">
-  {{ sparkline(activity.days, label='facts recorded per day') }}
-  <span class="muted" style="font-size:0.88rem">{{ "{:,}".format(activity.total) }}
-    fact{{ 's' if activity.total != 1 }} recorded in the last
-    {{ activity.window }} days{% if activity.days[-1] %} ·
-    <strong>{{ activity.days[-1] }}</strong> today{% endif %}</span>
+{% if running %}
+<div class="card">
+  {% for r in running %}
+  <div class="row">
+    <span>⏳ {{ r.kind }} run #{{ r.id }} in progress (<span title="{{ r.model }}">{{ nick(r.model) }}</span>) ·
+      <a href="/world/{{ world.id }}/runs/{{ r.id }}">watch</a></span>
+    {% if r.detail.stopping %}
+    <span class="pill warn">stopping…</span>
+    {% else %}
+    <form method="post" action="/world/{{ world.id }}/runs/{{ r.id }}/stop" class="inline"
+          onsubmit="return confirm('Stop run #{{ r.id }}? In-flight LLM calls are killed; finished chapters are kept.')">
+      <button class="danger">STOP</button>
+    </form>
+    {% endif %}
+  </div>
+  {% endfor %}
 </div>
 {% endif %}
 
+{# THE NOTICE BOARD: what is waiting, most urgent first, each with the screen
+   that clears it. Nothing waiting is one line. #}
+<div class="ov-box" id="notice-board">
+  <h3>{{ glyph('bell') }} Notice board{% if over.notices %} <span class="muted">{{ over.notices | length }}</span>{% endif %}</h3>
+  {% if not over.notices %}
+  <span class="muted">Nothing waiting.</span>
+  {% else %}
+  {% for key, label in over.groups %}
+    {% set mine = over.notices | selectattr('group', 'equalto', key) | list %}
+    {% if mine %}
+    <p class="ov-group {{ key }}">{{ label }}</p>
+    {% for n in mine %}
+    <div class="ov-notice"><span>{{ n.text }}</span>
+      <a href="{{ n.href }}">{{ n.action }}</a></div>
+    {% endfor %}
+    {% endif %}
+  {% endfor %}
+  {% endif %}
+</div>
+
+<div class="ov-cols">
+  <div class="ov-column">
+  <div class="ov-box">
+    <div class="ov-kv"><h3>Categories</h3>
+      <div class="segmented" id="ov-switch">
+        <button class="quiet" aria-pressed="false" data-field="articles">Articles</button>
+        <button class="quiet" aria-pressed="true" data-field="entities">Entities</button>
+      </div>
+    </div>
+    {% set top = (over.categories | map(attribute='entities') | max) if over.categories else 1 %}
+    {% for c in over.categories %}
+    <div class="ov-cat" data-articles="{{ c.articles }}" data-entities="{{ c.entities }}">{{ c.symbol | safe }}
+      <a href="{{ wp }}/wiki#{{ c.key }}" style="min-width:8rem">{{ c.label }}</a>
+      <span class="bar"><i style="width:{{ (100 * c.entities / top) | round(1) }}%"></i></span>
+      <span class="n">{{ c.entities }}</span></div>
+    {% else %}
+    <span class="muted">No entities yet.</span>
+    {% endfor %}
+  </div>
+
+  <div class="ov-box">
+    <h3>Writing activity <span class="muted">12 weeks</span></h3>
+    <div class="ov-kv"><a href="{{ wp }}/stats">Writing stats</a>
+      {% if over.calendar.samples > 1 %}<span>{{ "{:+,}".format(over.calendar.total) }} words</span>
+      {% else %}<span class="muted">Word changes appear after syncing edits.</span>{% endif %}</div>
+    <div class="ov-cal">
+      {% for week in over.calendar.weeks %}<div>
+        {% for d in week %}<i class="l{{ d.level }}{{ ' future' if d.future }}"
+           title="{{ d.date }} · {{ '%+d'|format(d.n) }} words"></i>{% endfor %}
+      </div>{% endfor %}
+    </div>
+  </div>
+  </div>
+  <div class="ov-column">
+  <div class="ov-box">
+    <h3>Manuscripts <span class="muted">{{ over.sources | length }}</span></h3>
+    {% for m in over.sources %}
+    <div class="ov-kv"><span>{{ m.title }}{% if m.missing %} <span class="pill warn">file missing</span>{% endif %}</span>
+      <span class="muted" title="{{ m.scanned }} scanned · {{ m.revised }} revised · {{ m.unscanned }} unscanned · {{ m.excluded }} excluded"
+        >{{ m.scanned }}/{{ m.segments | length - m.excluded }} scanned</span></div>
+    <div class="ov-segs">
+      {% for s in m.segments %}<a class="{{ s.state }}" href="{{ wp }}/chapter/{{ s.id }}"
+         title="{{ s.label }} · {{ s.state }}"></a>{% endfor %}
+    </div>
+    {% else %}
+    <span class="muted">None yet.</span> <a href="{{ wp }}/manuscripts">Manuscripts</a>
+    {% endfor %}
+  </div>
+
+  <div class="ov-box">
+    <div class="ov-kv"><h3>Website <span class="muted">{{ 'On' if over.site.enabled else 'Off' }}</span></h3>
+    <a href="{{ wp }}/website">Website</a></div>
+    {% if over.site.enabled %}
+    <div class="ov-kv"><span>Last build</span>
+      <span>{% if over.site.built %}{{ fmt_time(over.site.built) }}{% else %}—{% endif %}</span></div>
+    <div class="ov-kv"><span>Pages</span><span>{{ over.site.pages }}</span></div>
+    <div class="ov-kv"><span>Cutoff</span><span>{{ over.site.cutoff or 'None' }}</span></div>
+    <div class="ov-kv"><span>Changed since</span><span>{{ over.site.changed }}</span></div>
+    {% else %}<span class="muted">Publishing is off.</span>{% endif %}
+  </div>
+
+  </div>
+</div>
+
+<script>
+document.getElementById('ov-switch').addEventListener('click', event => {
+  const key = event.target.dataset.field;
+  if (!key) return;
+  const rows = [...document.querySelectorAll('.ov-cat')];
+  const peak = Math.max(1,...rows.map(r => Number(r.dataset[key])));
+  rows.forEach(r => {
+    r.querySelector('.n').textContent = r.dataset[key];
+    r.querySelector('i').style.width = (100 * Number(r.dataset[key]) / peak) + '%';
+  });
+  event.currentTarget.querySelectorAll('button').forEach(b =>
+    b.setAttribute('aria-pressed', String(b.dataset.field === key)));
+});
+</script>
+<details class="ov-details">
+<summary>Entity tools and work details</summary>
 {# Workbench: find an entity or make one, without leaving the page you land
    on. The jump box searches the same list the Ctrl+K switcher uses. #}
 <div class="page-head" style="position:static">
@@ -44,22 +195,15 @@
     </label>
     <button type="button" class="quiet" onclick="document.getElementById('wb-new').hidden = !document.getElementById('wb-new').hidden">＋ New entity</button>
     <a href="{{ wp }}/scan"><button type="button" class="quiet">Scan for changes</button></a>
-    {# The count lives on the Todo tile; a second one here was a third
-       different number for the same page. #}
-    {% if todo.decisions %}
-    <a href="{{ wp }}/queue"><button type="button">{{ todo.decisions }} awaiting your ruling</button></a>
-    {% endif %}
   </div>
   <ul id="wb-hits" hidden style="list-style:none; margin:0.4rem 0 0; padding:0;
       max-height:14rem; overflow-y:auto"></ul>
   <form method="post" action="{{ wp }}/entities/new" id="wb-new" hidden
         class="row" style="margin-top:0.5rem; gap:0.5rem">
     <input type="text" name="name" placeholder="Name" required size="18">
-    <select name="etype">
-      {% for t in ['character','location','faction','concept','item'] %}
-      <option value="{{ t }}">{{ t }}</option>
-      {% endfor %}
-    </select>
+    {{ picker('etype', 'enum', options=kind_options(world.id),
+              value='character', label='character',
+              placeholder='What kind of thing?') }}
     <input type="text" name="aliases" placeholder="aliases, comma separated" size="20">
     <input type="text" name="summary" placeholder="One-line summary" style="flex:1; min-width:12rem">
     <button>Create</button>
@@ -107,28 +251,8 @@ function wbKey(ev) {
 }
 </script>
 
-{% if running %}
-<div class="card">
-  {% for r in running %}
-  <div class="row">
-    <span>⏳ {{ r.kind }} run #{{ r.id }} in progress (<span title="{{ r.model }}">{{ nick(r.model) }}</span>) ·
-      <a href="/world/{{ world.id }}/runs/{{ r.id }}">watch</a></span>
-    {% if r.detail.stopping %}
-    <span class="pill warn">stopping…</span>
-    {% else %}
-    <form method="post" action="/world/{{ world.id }}/runs/{{ r.id }}/stop" class="inline"
-          onsubmit="return confirm('Stop run #{{ r.id }}? In-flight LLM calls are killed; finished chapters are kept.')">
-      <button class="danger">STOP</button>
-    </form>
-    {% endif %}
-  </div>
-  {% endfor %}
-</div>
-{% endif %}
-
 {% if todo.decisions or todo.run %}
-<h2 style="margin-bottom:0.2rem">Todo</h2>
-<p class="muted" style="margin-top:0">Outstanding work.</p>
+
 
 {# Two tallies, because the work splits two ways: rulings only you can make,
    and runs the LLM can do. Health's numbers ride along as the breakdown. #}
@@ -176,8 +300,8 @@ function wbKey(ev) {
       <p class="nglabel" style="margin:0.1rem 0 0.2rem">New entities · {{ todo.parts.queue }}</p>
       {% for e in needs.queue %}
       <div class="row" style="gap:0.5rem; padding:0.15rem 0">
-        <span style="flex:1">{{ e.name }}</span>
-        <span class="pill">{{ e.type }}</span>
+        <span style="flex:1">{{ e.name | named }}</span>
+        <span class="pill">{{ kind_word(e.type) }}</span>
         {% if e.dup_hint_entity_id %}<span class="pill warn">possible duplicate</span>{% endif %}
       </div>
       {% endfor %}
@@ -197,8 +321,8 @@ function wbKey(ev) {
       <p class="nglabel" style="margin:0.5rem 0 0.2rem">New aliases · {{ todo.parts.aliases }}</p>
       {% for a in needs.aliases %}
       <div class="row" style="gap:0.5rem; padding:0.15rem 0">
-        <span style="flex:1"><strong>{{ a.alias }}</strong>
-          <span class="muted">→ {{ a.name }}</span></span>
+        <span style="flex:1"><strong>{{ a.alias | named }}</strong>
+          <span class="muted">→ {{ a.name | named }}</span></span>
       </div>
       {% endfor %}
       {% endif %}
@@ -207,7 +331,7 @@ function wbKey(ev) {
         plus {{ todo.parts.flags }} flag{{ 's' if todo.parts.flags != 1 }} on
         <a href="{{ wp }}/health#flags">Health</a></p>
       {% endif %}
-      <p style="margin:0.55rem 0 0"><a href="{{ wp }}/queue">Rule on these →</a></p>
+      <p style="margin:0.55rem 0 0"><a href="{{ wp }}/queue">Queue →</a></p>
     </div>
   </div>
   {% endif %}
@@ -223,8 +347,8 @@ function wbKey(ev) {
       <p class="nglabel" style="margin:0.5rem 0 0.2rem">Stubs · {{ needs.stub_total }}</p>
       {% for e in needs.stubs[:6] %}
       <div class="row" style="gap:0.5rem; padding:0.15rem 0">
-        <a href="{{ wp }}/entity/{{ e.id }}" style="flex:1">{{ e.name }}</a>
-        <span class="pill">{{ e.type }}</span>
+        <a href="{{ wp }}/entity/{{ e.id }}" style="flex:1">{{ e.name | named }}</a>
+        <span class="pill">{{ kind_word(e.type) }}</span>
         <span class="muted mono" style="font-size:0.78rem">{{ e.mentions }}×</span>
       </div>
       {% endfor %}
@@ -233,7 +357,7 @@ function wbKey(ev) {
       <p class="nglabel" style="margin:0.5rem 0 0.2rem">Out of date · {{ needs.outdated_total }}</p>
       {% for e in needs.outdated[:6] %}
       <div class="row" style="gap:0.5rem; padding:0.15rem 0">
-        <a href="{{ wp }}/entity/{{ e.id }}" style="flex:1">{{ e.name }}</a>
+        <a href="{{ wp }}/entity/{{ e.id }}" style="flex:1">{{ e.name | named }}</a>
         <span class="pill warn">+{{ e.new_facts }} facts</span>
       </div>
       {% endfor %}
@@ -250,14 +374,15 @@ function wbKey(ev) {
 <div class="card" style="padding:0.5rem 0.9rem">
   {% for e in needs.recent %}
   <div class="row" style="gap:0.5rem; padding:0.15rem 0">
-    <a href="{{ wp }}/entity/{{ e.id }}" style="flex:1">{{ e.name }}</a>
-    <span class="pill">{{ e.type }}</span>
+    <a href="{{ wp }}/entity/{{ e.id }}" style="flex:1">{{ e.name | named }}</a>
+    <span class="pill">{{ kind_word(e.type) }}</span>
     <span class="muted mono" style="font-size:0.78rem">{{ fmt_time(e.touched) }}</span>
   </div>
   {% endfor %}
 </div>
 {% endif %}
 
+</details>
 <details style="margin-top:1.5rem">
   <summary class="muted" style="cursor:pointer">All features — every page this
     world offers</summary>

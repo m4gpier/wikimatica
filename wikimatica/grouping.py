@@ -31,7 +31,7 @@ class _UnionFind:
 def compute_groups(con: sqlite3.Connection, world_id: int,
                    min_shared_chapters: int = 3, min_cluster: int = 3) -> dict:
     ents = {e["id"]: dict(e) for e in con.execute(
-        "SELECT id, name, type FROM entities WHERE world_id=? AND status='active'",
+        "SELECT id, name, type FROM entities WHERE world_id=? AND entity_state='active'",
         (world_id,)).fetchall()}
     chars = {i for i, e in ents.items() if e["type"] == "character"}
     hubs = {i for i, e in ents.items() if e["type"] in ("faction", "location")}
@@ -92,7 +92,7 @@ def compute_groups(con: sqlite3.Connection, world_id: int,
     name_owners: dict[str, dict] = {}
     alias_rows = con.execute(
         "SELECT a.entity_id, a.alias FROM aliases a JOIN entities e ON a.entity_id=e.id "
-        "WHERE e.world_id=? AND e.status='active'", (world_id,)).fetchall()
+        "WHERE e.world_id=? AND e.entity_state='active'", (world_id,)).fetchall()
     entity_aliases: dict[int, set[str]] = defaultdict(set)
     for i, e in ents.items():
         slot = name_owners.setdefault(e["name"].lower(), {"display": e["name"], "ids": set()})

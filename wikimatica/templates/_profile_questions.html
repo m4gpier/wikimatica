@@ -1,0 +1,73 @@
+{# THE TWO FIRST-RUN QUESTIONS (§9.5), in one place.
+
+   Included by both the setup wizard's profile step and `/profiles/start`,
+   because two copies of a question are two copies to keep saying the same
+   thing. Expects: intents, budgets, active, by_key, next, and `submit_label`.
+
+   THE QUESTIONS DESCRIBE THE PERSON, his framing. Someone who has never seen
+   this app can say which of three sentences they are without first learning
+   what "Exacting" means - and each option names the profile it lands on, so
+   the answer is never a guess about what will happen. #}
+<style>
+  .q-block { margin-bottom:2.2rem; }
+  .q-block h2 { font-size:1.15rem; margin:0 0 0.2rem; }
+  .q-block .why { color:var(--ink-soft); font-size:0.84rem; margin:0 0 0.9rem; }
+  .q-opts { display:grid; gap:0.6rem; max-width:46rem; }
+  .q-opt { display:flex; gap:0.8rem; align-items:flex-start;
+           border:1px solid var(--line); border-radius:12px;
+           background:var(--surface); padding:0.85rem 1rem; cursor:pointer; }
+  .q-opt:has(input:checked) { border-color:var(--accent); }
+  .q-opt input { margin-top:0.35rem; }
+  .q-opt b { display:block; font-size:1.02rem; }
+  .q-opt span.detail { color:var(--ink-soft); font-size:0.86rem; }
+  .q-opt .lands { margin-left:auto; font-size:0.72rem; color:var(--ink-soft);
+                  white-space:nowrap; border:1px solid var(--line);
+                  border-radius:999px; padding:0.05rem 0.5rem;
+                  align-self:center; }
+  .q-row { display:flex; gap:0.8rem; align-items:center; flex-wrap:wrap; }
+  .q-note { color:var(--ink-soft); font-size:0.9rem; max-width:42rem;
+            margin:0.3rem 0 2rem; }
+</style>
+
+<form method="post" action="/profiles/start">
+  <input type="hidden" name="next" value="{{ next }}">
+
+  <div class="q-block">
+    <h2>Which of these is you?</h2>
+    <p class="why">Picks your profile: how many checks run and how much is
+      sent to you for review.</p>
+    <div class="q-opts">
+      {% for i in intents %}
+      <label class="q-opt">
+        <input type="radio" name="intent" value="{{ i.key }}"
+               {{ 'checked' if i.key == active_profile }}>
+        <span><b>&ldquo;{{ i.answer }}&rdquo;</b>
+          <span class="detail">{{ i.detail }}</span></span>
+        <span class="lands">{{ by_key[i.key].name if i.key in by_key else i.key }}</span>
+      </label>
+      {% endfor %}
+    </div>
+  </div>
+
+  <div class="q-block">
+    <h2>How much should a run spend?</h2>
+    <p class="why">Sets how many LLM calls a run makes. More calls take
+      longer on a local model.</p>
+    <div class="q-opts">
+      {% for b in budgets %}
+      <label class="q-opt">
+        <input type="radio" name="budget" value="{{ b.key }}"
+               {{ 'checked' if b.key == 'high' }}>
+        <span><b>{{ b.answer }}</b>
+          <span class="detail">{{ b.detail }}</span></span>
+      </label>
+      {% endfor %}
+    </div>
+  </div>
+
+  <div class="q-row">
+    <button type="submit">{{ submit_label }}</button>
+    <a href="/profiles" class="muted" style="font-size:0.85rem">or pick a
+      profile yourself</a>
+  </div>
+</form>

@@ -9,6 +9,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import wikimatica.db as db
 
@@ -16,6 +17,7 @@ db.DB_PATH = Path(tempfile.mkdtemp()) / "t.db"
 db.init()
 
 from wikimatica import ai, extraction, linter, pages
+import _fakecall as fakecall  # noqa: E402
 
 # --- the substitution table -------------------------------------------------
 # Every case is (input, expected). The four marked (flag) are the dashes off
@@ -126,7 +128,7 @@ def draft_with_dashes(prompt, model, timeout=600, **kwargs):
              "summary": "A fighter—of the gate", "relationships": [],
              "obsolete_fact_ids": []}, usage)
 
-with patch("wikimatica.ai.call_json", side_effect=draft_with_dashes):
+with fakecall.patched(draft_with_dashes):
     html, violations = pages.generate_prose(con, None, 1, "sonnet")
 assert len(calls) == 1, f"a dash must not buy a lint-retry call, got {len(calls)}"
 assert violations == [], violations

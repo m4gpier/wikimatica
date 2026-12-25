@@ -17,9 +17,9 @@ runs that produced them.</p>
 <div class="entry-grid">
   {% for e in new_entities %}
   <div class="card" style="margin:0; padding:0.6rem 0.85rem">
-    <strong><a href="/world/{{ world.id }}/entity/{{ e.id }}">{{ e.name }}</a></strong>
-    <span class="pill">{{ e.type }}</span>
-    {% if e.status == 'pending_approval' %}<span class="pill warn">awaiting approval</span>{% endif %}
+    <strong><a href="/world/{{ world.id }}/entity/{{ e.id }}">{{ e.name | named }}</a></strong>
+    <span class="pill">{{ kind_word(e.type) }}</span>
+    {% if e.status == 'provisional' %}<span class="pill warn">awaiting approval</span>{% endif %}
     {% if e.summary %}<div class="muted" style="font-size:0.88rem">{{ e.summary }}</div>{% endif %}
     <div class="muted mono" style="font-size:0.75rem; margin-top:0.2rem">{{ fmt_time(e.created_at) }}</div>
   </div>
@@ -35,12 +35,20 @@ feature existed have no creation date and never show here.)</p>
 {% for g in fact_groups %}
 <div class="card" style="padding:0.6rem 1rem; margin:0.5rem 0">
   <div class="row">
-    <strong><a href="/world/{{ world.id }}/entity/{{ g.id }}">{{ g.name }}</a></strong>
+    <strong><a href="/world/{{ world.id }}/entity/{{ g.id }}">{{ g.name | named }}</a></strong>
     <span class="pill ok">+{{ g.n }} fact{{ 's' if g.n != 1 }}</span>
+    {%- if g.waiting %}
+    <a class="pill warn" href="/queue"
+       title="Recorded by a scan, not yet ruled on">{{ g.waiting }} waiting</a>
+    {%- endif %}
     <span class="muted mono" style="font-size:0.75rem; margin-left:auto">{{ fmt_time(g.latest) }}</span>
   </div>
   <ul style="margin:0.25rem 0 0">
-    {% for s in g.samples %}<li class="muted" style="font-size:0.9rem">{{ s }}</li>{% endfor %}
+    {% for s in g.samples %}<li class="muted" style="font-size:0.9rem">{{ s.statement }}
+      {%- if s.status == 'provisional' %}
+      <a class="pill warn" style="font-size:0.7rem" href="/queue"
+         title="Nobody has ruled on this claim yet">waiting</a>
+      {%- endif %}</li>{% endfor %}
     {% if g.n > 3 %}<li class="muted" style="font-size:0.85rem">…and {{ g.n - 3 }} more</li>{% endif %}
   </ul>
 </div>

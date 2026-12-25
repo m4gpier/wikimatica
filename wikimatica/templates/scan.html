@@ -1,8 +1,51 @@
 {% extends "base.html" %}
+{% from "_picker.html" import picker %}
 {% block title %}Scan · {{ world.name }}{% endblock %}
 {% block content %}
-<h1>Scan preview · {{ world.name }}</h1>
-<p class="muted">Nothing is sent to the LLM until you confirm. Uncheck chapters to trim the run.</p>
+<style>
+  .rc-line { margin:0 0 0.8rem; font-size:0.95rem; }
+  .rc-adv { margin-top:0.9rem; border-top:1px solid var(--line);
+            padding-top:0.6rem; }
+  .rc-adv > summary { cursor:pointer; color:var(--accent); font-weight:600; }
+  .rc-adv h3 { font-size:0.9rem; margin:0.9rem 0 0.2rem; }
+  /* TWO LANES, BOUNDED (his note 2026-09-03). One long table put the value
+     column adrift in the middle of the page, with a hand's width of nothing
+     either side of it. Areas are boxes now, laid out in as many lanes as fit,
+     and every row is label · value · source with nothing floating. */
+  .rc-grid { columns:21rem auto; column-gap:0.7rem; }
+  .rc-box { border:1px solid var(--line); border-radius:8px;
+            padding:0.5rem 0.7rem 0.6rem; background:var(--surface);
+            break-inside:avoid; margin:0 0 0.7rem; }
+  .rc-area { font-size:0.72rem; text-transform:uppercase;
+             letter-spacing:0.06em; color:var(--ink-soft);
+             margin:0 0 0.35rem; font-weight:600;
+             display:flex; justify-content:space-between; align-items:baseline; }
+  /* The name takes what is left; the value and its source sit together at the
+     right, so the eye runs down ONE edge for the answers. */
+  .rc-row { display:grid; gap:0.6rem; align-items:baseline; font-size:0.84rem;
+            grid-template-columns:1fr auto 3.2rem;
+            padding:0.14rem 0; border-top:1px solid var(--line); }
+  .rc-row:first-of-type { border-top:0; }
+  .rc-name { overflow-wrap:anywhere; }
+  .rc-val { text-align:right; }
+  .rc-from { text-align:right; font-size:0.72rem; }
+  .rc-over { display:grid; gap:0.5rem 1rem;
+             grid-template-columns:repeat(auto-fit, minmax(14rem, 1fr)); }
+  .rc-over label { display:block; font-size:0.88rem; }
+  .rc-over input, .rc-over select { width:100%; }
+</style>
+
+{# THE SCAN, on the rebuilt record — the first piece of machinery to cross
+   over. The old preview's parts are kept because they were right: only offer
+   what needs doing, price it per model before spending anything, let a model
+   be picked and a cap be overridden, and hand the run to the shared modal.
+
+   What is new is the PREFLIGHT: the profile, the guidance tier, the oversight
+   bar and the gate. None of it existed to show before, and it is the half
+   that decides what the run actually does. #}
+<h1>Scan · {{ world.name }}</h1>
+<p class="muted">Nothing is sent until you confirm. Every claim it keeps will
+  be cited to a sentence and left for you to rule on.</p>
 
 {% if warnings %}
 <div class="card" style="border-color:var(--stale)">
@@ -16,43 +59,283 @@
 {% if deltas %}
 <form method="post" action="/world/{{ world.id }}/scan"
       data-run-modal="Scanning the selected chapters"
-      data-run-done="/world/{{ world.id }}/queue"
-      data-run-done-label="See what it found">
-<div class="overflow"><table>
-  <tr><th></th><th>Work</th><th>Chapter</th><th>Change</th><th>Est. tokens</th></tr>
-  {% for d in deltas %}
-  <tr>
-    <td><input type="checkbox" name="chapter_ids" value="{{ d.chapter_id }}" checked></td>
-    <td>{{ d.work_title }}</td>
-    <td>Ch {{ d.ordinal }}{% if d.title %} · {{ d.title }}{% endif %}</td>
-    <td><span class="pill {{ 'ok' if d.kind == 'new' else 'warn' }}">{{ d.kind }}</span>
-        {% if d.is_excerpt %}<span class="muted">(changed paragraphs only)</span>{% endif %}</td>
-    <td class="mono">{{ "{:,}".format(d.est_tokens) }}</td>
-  </tr>
-  {% endfor %}
-</table></div>
+      data-run-done="/review"
+      data-run-done-label="Review what it found">
+
+<div class="card">
+  <h2 style="margin-top:0">Run configuration</h2>
+  {# ONE LINE FOR A NAIVE USER, everything else a toggle away (his note
+     2026-09-03). Seven of the fifty-six resolved dials were on the screen and
+     the rest were not, so "what will this run actually do" could only be
+     answered by reading the profile file — and a per-run override did not
+     show at all. #}
+  <p class="rc-line">
+    <b>{{ pre.profile_label }}</b> ·
+    {{ pre.oversight.level }} oversight ·
+    promotes above {{ "%.2f"|format(pre.oversight.bars.fact) }} ·
+    {{ "stops to ask" if pre.gate else "runs through" }}
+  </p>
+
+  <div class="row" style="gap:1.6rem; align-items:flex-start; flex-wrap:wrap">
+    <div style="flex:1; min-width:16rem">
+      <label style="display:block; margin-bottom:0.5rem">Profile
+        {{ picker('profile', 'enum', value=chosen,
+                  label=(profiles | selectattr('key', 'equalto', chosen)
+                         | map(attribute='name') | first | default('Choose')),
+                  options=as_options(profiles, 'key', 'name'),
+                  placeholder='Which profile?') }}
+      </label>
+      <label style="display:block; margin-bottom:0.5rem">Oversight
+        <select name="oversight">
+          <option value="">Profile default</option>
+          {% for lv in ("maximum","high","medium","low","off") %}
+          <option value="{{ lv }}">{{ lv }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <label><input type="checkbox" name="gate" value="true"
+        {{ 'checked' if pre.gate }}> Stop after any chapter that leaves
+        something for me</label>
+    </div>
+  </div>
+
+  <details class="rc-adv">
+    <summary>Advanced <span class="muted">{{ pre.resolved | length }} settings</span></summary>
+
+    <h3>This run only</h3>
+    <p class="muted">Blank uses the profile's value. A per-process backend
+      such as the Claude CLI batches by default whatever the profile says.</p>
+    <div class="rc-over">
+      <label>Claims per citation read
+        <input type="number" name="citation_batch" min="1" max="20"
+          placeholder="{{ pre.resolved.get('citation_batch', 1) }}"></label>
+      <label>Entities per missed-facts sweep
+        <input type="text" name="sweep_batch" title="a number, or all"
+          placeholder="{{ pre.resolved.get('sweep_batch', 1) }}"></label>
+      <label>Thinking
+        <select name="think">
+          <option value="">Profile default</option>
+          <option value="off">off</option>
+          <option value="judgements">judgement calls only</option>
+          <option value="all">every call</option>
+        </select></label>
+      <label>Re-ask an empty answer
+        <select name="empty_reask">
+          <option value="">Profile default</option>
+          <option value="off">never</option>
+          <option value="once">once</option>
+        </select></label>
+    </div>
+
+    <h3>Every setting this run resolves</h3>
+    <div class="rc-grid">
+    {% for key, label, help, group in dial_areas() %}
+      {% set shown = group | selectattr('name', 'in', pre.resolved) | list %}
+      {% if shown %}
+      <div class="rc-box">
+        <h4 class="rc-area">{{ label }}
+          <span class="muted">{{ shown | length }}</span></h4>
+        {% for d in shown %}
+        <div class="rc-row" title="{{ d.help }}">
+          <span class="rc-name">{{ d.label }}</span>
+          <span class="mono rc-val">{{ pre.resolved[d.name] }}</span>
+          <span class="muted rc-from">{{ dial_source(pre.won.get(d.name)) }}</span>
+        </div>
+        {% endfor %}
+      </div>
+      {% endif %}
+    {% endfor %}
+    </div>
+    <p class="muted"><a href="{{ wp }}/settings/dials">Settings</a></p>
+  </details>
+
+  {% if pre.oversight.level == "maximum" %}
+  <p class="muted" style="margin:0.7rem 0 0">Oversight is at maximum: nothing
+    will be promoted. This run produces a full record and no canon until you
+    rule on it.</p>
+  {% endif %}
+</div>
+
+{% if warnings %}
+<div class="card" style="border-color:var(--danger)">
+  <h2 style="margin-top:0">Some sources were skipped</h2>
+  <ul style="margin:0">
+    {% for w in warnings %}<li class="muted">{{ w }}</li>{% endfor %}
+  </ul>
+</div>
+{% endif %}
+
+<div class="card">
+  <h2 style="margin-top:0">What to read
+    <span class="muted" style="font-weight:400; font-size:0.9rem">·
+      {{ deltas | length }} chapter{{ '' if deltas | length == 1 else 's' }}
+      waiting</span></h2>
+  {% if not deltas %}
+  <p class="muted">Nothing has changed since the last scan.</p>
+  {% else %}
+  <div class="overflow">
+    <table id="scan-chapters">
+      <tr>
+        <th style="width:2rem"><input type="checkbox" id="pick-all"></th>
+        <th>Chapter</th><th>Why</th><th style="text-align:right">Words</th>
+      </tr>
+      {# SPLIT BY MANUSCRIPT (2026-09-09, his ask): one group per work, its
+         own counts on the heading, and the tick-all keyed on the work's ID —
+         a title is shared by every untitled work and can repeat. #}
+      {% for g in work_groups %}
+        <tr class="scan-work">
+          <td colspan="4">
+            <button type="button" class="quiet pick-work"
+                    data-work="{{ g.id }}"
+                    title="Tick or untick every chapter of this manuscript"
+              >{{ g.title or 'Untitled' }}</button>
+            <span class="muted" style="font-size:0.85rem">·
+              {{ g.chapters | length }}
+              chapter{{ '' if g.chapters | length == 1 else 's' }} ·
+              {{ "{:,}".format(g.words) }} words</span>
+          </td>
+        </tr>
+        {% for d in g.chapters %}
+      <tr data-work="{{ g.id }}">
+        <td><input type="checkbox" name="chapter_ids" value="{{ d.chapter_id }}"
+             {{ 'checked' if not had_selection or d.chapter_id in picked }}></td>
+        <td>Ch {{ chapter_no(d) }}{% if d.title %} · {{ d.title }}{% endif %}</td>
+        <td class="muted">{{ 'never read' if d.kind == 'new' else 'text changed' }}</td>
+        <td class="mono" style="text-align:right">{{ "{:,}".format(d.words) }}</td>
+      </tr>
+        {% endfor %}
+      {% endfor %}
+    </table>
+  </div>
+  {% endif %}
+</div>
+<script>
+(function () {
+  const table = document.getElementById('scan-chapters');
+  if (!table) return;
+  const boxes = () => [...table.querySelectorAll('input[name="chapter_ids"]')];
+  const all = document.getElementById('pick-all');
+  // The header box REFLECTS the rows as well as driving them, so it is never
+  // showing "all selected" over a part-selected list.
+  function sync() {
+    const b = boxes(), on = b.filter(x => x.checked).length;
+    all.checked = on === b.length;
+    all.indeterminate = on > 0 && on < b.length;
+  }
+  all.addEventListener('change', () => {
+    boxes().forEach(x => { x.checked = all.checked; });
+    all.indeterminate = false;
+  });
+  table.addEventListener('change', e => {
+    if (e.target.name === 'chapter_ids') sync();
+  });
+  table.addEventListener('click', e => {
+    const btn = e.target.closest('.pick-work');
+    if (!btn) return;
+    const rows = [...table.querySelectorAll(
+      'tr[data-work="' + CSS.escape(btn.dataset.work) + '"] input[name="chapter_ids"]')];
+    const turnOn = !rows.every(x => x.checked);
+    rows.forEach(x => { x.checked = turnOn; });
+    sync();
+  });
+  sync();
+})();
+</script>
 
 <div class="card">
   <h2 style="margin-top:0">Cost by model · raw estimate {{ "{:,}".format(est.raw_tokens) }} tokens</h2>
-  {{ cost_table(est) }}
+  {{ cost_table(est, backend=est.per_model.get(default_model, {}).get('provider', '')) }}
   <div class="row" style="margin-top:1rem">
     <label>Model
-      <select name="model">
-        {% for g in est.groups %}
-        <optgroup label="{{ g.label }}">
-          {% for o in g.options %}
-          <option value="{{ o.value }}" {{ 'selected' if o.value == default_model }}>{{ o.name }}</option>
-          {% endfor %}
-        </optgroup>
-        {% endfor %}
-      </select>
+      {{ model_select('model', default_model) }}
     </label>
     <label><input type="checkbox" name="override" value="true"> Override budget cap (this run only, logged)</label>
     <button>Run scan</button>
   </div>
 </div>
 </form>
+
+<script>
+// The preflight has to describe the run you are ABOUT to start, so changing
+// the profile reloads it rather than leaving stale numbers above the button.
+// The picker fires `change` on its hidden input, the way the `<select>` it
+// replaced did.
+document.querySelector('[data-name="profile"] input')
+  .addEventListener('change', function () {
+  // Carry the ticked chapters across the reload. Without this, picking one
+  // chapter and then changing profile silently re-ticked all of them.
+  const p = new URLSearchParams();
+  p.set('profile', this.value);
+  document.querySelectorAll('input[name="chapter_ids"]:checked')
+    .forEach(b => p.append('keep', b.value));
+  location.search = '?' + p.toString();
+});
+</script>
+
 {% else %}
-<p>Everything is up to date. No chapter needs extraction, so this scan costs zero tokens.</p>
+<p>Everything is up to date on the rebuilt record. No chapter needs
+  extraction, so this scan costs zero tokens.</p>
+<p class="muted"><a href="/review">Queue</a> ·
+  <a href="/review/blocks">Chapters</a> ·
+  <a href="/review/exceptions">Exceptions</a></p>
+{% endif %}
+{# ------------------------------------------------------------------------
+   READ IT AGAIN (his ask, 2026-09-04): *"a 'reset and reread everything'
+   button in the UI, so Clean slate accessible from UI for any specific set
+   of features that can be reread (so you can do a new model to test)"*.
+
+   BELOW THE SCAN, not beside it. A scan adds; this throws away first, and
+   the two must not be one press apart on the same row. It says what goes
+   and how many calls it costs before it is pressed - his rule that a
+   toggle says what is behind it, applied to a button that deletes.
+   ------------------------------------------------------------------------ #}
+{% if resettable and reread_chapters %}
+<details class="card" style="margin-top:1.25rem">
+  <summary style="cursor:pointer; font-weight:600">Read it again
+    <span class="muted" style="font-weight:normal; font-size:0.88rem">
+      — clear one kind and re-read {{ reread_chapters }} chapter{{ 's' if reread_chapters != 1 }}</span>
+  </summary>
+  <p class="muted" style="margin:0.5rem 0">
+    Throws the chosen kinds away for this world and reads every chapter you
+    have already read again, asking only for those. One call per chapter per
+    kind. Everything else on the record is left alone.</p>
+  <form method="post" action="/world/{{ world.id }}/reread" class="row"
+        style="align-items:flex-end; flex-wrap:wrap; gap:0.9rem"
+        data-run-modal="Reading it again"
+        data-run-done="run" data-run-done-label="See what it found"
+        onsubmit="return rrConfirm(this)">
+    <div class="row" style="gap:0.9rem; flex-wrap:wrap">
+      {% for key, label, help in resettable %}
+      <label class="row" style="gap:0.35rem" title="{{ help }}">
+        <input type="checkbox" name="kinds" value="{{ key }}" class="rr-kind">
+        <span>{{ label }}</span>
+        <span class="pill">{{ reread_counts.get(key, 0) }}</span>
+      </label>
+      {% endfor %}
+    </div>
+    {{ model_select('model', default_model) }}
+    <button class="danger">Clear and read again</button>
+  </form>
+</details>
+<script>
+  // WHAT IS ABOUT TO GO, IN THE SENTENCE HE CONFIRMS. This is the one
+  // control on the screen that deletes before it builds, and a generic
+  // "are you sure" says nothing about how much.
+  function rrConfirm(form) {
+    var picked = [].slice.call(form.querySelectorAll('.rr-kind:checked'));
+    if (!picked.length) {
+      alert('Choose at least one kind to read again.');
+      return false;
+    }
+    var what = picked.map(function (c) {
+      var row = c.closest('label');
+      var pill = row.querySelector('.pill');
+      return (pill ? pill.textContent.trim() + ' ' : '')
+        + row.querySelector('span').textContent.trim().toLowerCase();
+    }).join(', ');
+    return confirm('This deletes ' + what + ' for this world, then reads '
+      + {{ reread_chapters }} + ' chapter(s) again. Continue?');
+  }
+</script>
 {% endif %}
 {% endblock %}

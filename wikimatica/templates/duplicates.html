@@ -1,0 +1,128 @@
+{% extends "base.html" %}
+{% from "_picker.html" import picker %}
+{% block title %}Duplicates · {{ world.name }}{% endblock %}
+
+{# FIND DUPLICATES. Pairs come from mentions.find_duplicates: no model, and
+   nothing merges until it is ticked. The survivor is the more mentioned of
+   the two unless swapped. Keep separate is remembered. #}
+
+{% block content %}
+<style>
+  .dp-row { display:grid; grid-template-columns:1.4rem 1fr auto 1fr auto;
+            gap:0.6rem; align-items:center; padding:0.45rem 0.7rem;
+            border:1px solid var(--line); border-radius:8px;
+            background:var(--surface); margin:0 0 0.4rem; }
+  .dp-side { min-width:0; overflow-wrap:anywhere; }
+  .dp-side .muted { font-size:0.82rem; }
+  .dp-arrow { color:var(--ink-soft); white-space:nowrap; font-size:0.82rem; }
+  .dp-acts { display:flex; gap:0.35rem; align-items:center; }
+</style>
+<div class="page-head">
+  <h1>Duplicates</h1>
+  <div class="row" style="gap:0.5rem; align-items:center">
+    <span class="muted">{{ pairs | length }} pair{{ '' if pairs | length == 1 else 's' }}</span>
+    {% if pairs %}<button form="dp-form">Merge ticked</button>{% endif %}
+  </div>
+</div>
+
+{% if not pairs %}
+<p class="muted">No likely duplicates.</p>
+{% else %}
+<form method="post" action="/world/{{ world.id }}/duplicates/merge" id="dp-form"
+      data-loading="Merging"></form>
+{% for p in pairs %}
+<div class="dp-row" title="{{ p.why }}">
+  <input type="checkbox" form="dp-form" name="pair" value="{{ p.b.id }}:{{ p.a.id }}"
+         data-a="{{ p.a.id }}" data-b="{{ p.b.id }}" aria-label="Merge this pair">
+  <div class="dp-side dp-from">
+    <a href="/world/{{ world.id }}/entity/{{ p.b.id }}">{{ p.b.name | named }}</a>
+    <span class="muted">· {{ type_labels_srv.get(p.b.type, p.b.type) }} · {{ p.b.mentions }} mentions</span>
+  </div>
+  <span class="dp-arrow">into →</span>
+  <div class="dp-side dp-into">
+    <a href="/world/{{ world.id }}/entity/{{ p.a.id }}">{{ p.a.name | named }}</a>
+    <span class="muted">· {{ type_labels_srv.get(p.a.type, p.a.type) }} · {{ p.a.mentions }} mentions</span>
+  </div>
+  <div class="dp-acts">
+    <span class="muted" style="font-size:0.8rem">{{ p.why }}</span>
+    <button type="button" class="quiet dp-swap" title="Keep the other one">Swap</button>
+    <form method="post" action="/world/{{ world.id }}/duplicates/separate" class="inline">
+      <input type="hidden" name="a" value="{{ p.a.id }}">
+      <input type="hidden" name="b" value="{{ p.b.id }}">
+      <button class="quiet" title="Not the same thing. Not offered again.">Keep separate</button>
+    </form>
+  </div>
+</div>
+{% endfor %}
+{% endif %}
+
+{% if shared %}
+<h2 style="margin-top:1.4rem"
+    title="A name more than one entity claims equally. Its uses count for none of them. Remove the name from all but one, or merge them.">Shared names
+  <span class="muted" style="font-weight:400">{{ shared | length }}</span></h2>
+{% for s in shared %}
+<div class="dp-row" style="grid-template-columns:1fr auto 2fr auto">
+  <div class="dp-side">{{ s.surface | named }}</div>
+  <span class="dp-arrow">{{ s.count }} use{{ '' if s.count == 1 else 's' }} · uncounted</span>
+  <div class="dp-side">
+    {% for e in s.claimants %}<a href="/world/{{ world.id }}/entity/{{ e.id }}">{{ e.name | named }}</a>{{ ' · ' if not loop.last }}{% endfor %}
+  </div>
+  <form method="post" action="/world/{{ world.id }}/names/rule" class="row" style="gap:0.35rem"
+        data-loading="Recounting mentions">
+    <input type="hidden" name="surface" value="{{ s.surface }}">
+    {{ picker('entity_id', 'enum', world.id, value=s.claimants[0].id,
+              label=s.claimants[0].name, options=s.options) }}
+    {{ picker('chapter_id', 'chapter', world.id, placeholder='Every chapter') }}
+    <button class="quiet">Means</button>
+  </form>
+</div>
+{% endfor %}
+{% endif %}
+
+{% if ruled %}
+<h2 style="margin-top:1.4rem"
+    title="Shared names you have ruled on. A ruling for one chapter beats one for every chapter.">Ruled names
+  <span class="muted" style="font-weight:400">{{ ruled | length }}</span></h2>
+{% for r in ruled %}
+<div class="dp-row" style="grid-template-columns:1fr auto 2fr auto">
+  <div class="dp-side">{{ r.surface | named }}</div>
+  <span class="dp-arrow">{{ ('Ch ' ~ chapter_no(r)) if r.chapter_id else 'Every chapter' }} →</span>
+  <div class="dp-side"><a href="/world/{{ world.id }}/entity/{{ r.entity_id }}">{{ r.entity | named }}</a></div>
+  <form method="post" action="/world/{{ world.id }}/names/rule" class="inline"
+        data-loading="Recounting mentions">
+    <input type="hidden" name="surface" value="{{ r.surface }}">
+    <input type="hidden" name="chapter_id" value="{{ r.chapter_id or '' }}">
+    <button class="quiet">Remove</button>
+  </form>
+</div>
+{% endfor %}
+{% endif %}
+
+{% if merges %}
+<h2 style="margin-top:1.4rem">Recent merges <span class="muted" style="font-weight:400">{{ merges | length }}</span></h2>
+{% for m in merges %}
+<div class="dp-row" style="grid-template-columns:1fr auto 1fr auto">
+  <div class="dp-side">{{ m.source_name | named }}</div>
+  <span class="dp-arrow">into →</span>
+  <div class="dp-side"><a href="/world/{{ world.id }}/entity/{{ m.target_id }}">{{ m.target_name | named }}</a></div>
+  <form method="post" action="/world/{{ world.id }}/merges/{{ m.id }}/undo" class="inline"
+        data-loading="Undoing merge">
+    <button class="quiet">Undo</button>
+  </form>
+</div>
+{% endfor %}
+{% endif %}
+
+<script>
+document.addEventListener('click', function (e) {
+  var b = e.target.closest('.dp-swap');
+  if (!b) return;
+  var row = b.closest('.dp-row');
+  var box = row.querySelector('input[name=pair]');
+  var ids = box.value.split(':');
+  box.value = ids[1] + ':' + ids[0];
+  var from = row.querySelector('.dp-from'), into = row.querySelector('.dp-into');
+  var held = from.innerHTML; from.innerHTML = into.innerHTML; into.innerHTML = held;
+});
+</script>
+{% endblock %}

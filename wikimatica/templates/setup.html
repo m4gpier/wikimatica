@@ -3,7 +3,7 @@
 {% block content %}
 <h1>Welcome to Wikimatica</h1>
 <div class="row" style="gap:0.4rem; margin-bottom:1rem">
-  {% for n, label in [(1,'Welcome'), (2,'LLM backend'), (3,'Check'), (4,'First world')] %}
+  {% for n, label in [(1,'Welcome'), (2,'Profile'), (3,'LLM backend'), (4,'Check'), (5,'First world')] %}
   <a href="/setup?step={{ n }}" class="pill {{ 'ok' if step == n else '' }}"
      style="text-decoration:none">{{ n }} · {{ label }}</a>
   {% endfor %}
@@ -18,13 +18,13 @@
     (what you haven't mentioned in ages), a timeline, a relationship graph, and a
     spoiler-safe reading mode.</p>
   <p><strong>Everything is local.</strong> Your writing, the database, and the wiki
-    live in this folder. The only thing that ever leaves your machine is the text
-    sent to whichever LLM backend you pick next — and with a local backend, not even
+    live in this folder. Only the text sent to your chosen LLM backend leaves
+    this machine — with a local backend, not even
     that. Nothing is sent anywhere until you confirm a scan, and every prompt is
     logged verbatim under Call logs.</p>
   <p><strong>You approve everything.</strong> New entities the LLM finds wait in a
     queue for your approval; your own edits are never overwritten.</p>
-  <a href="/setup?step=2"><button>Choose an LLM backend →</button></a>
+  <a href="/setup?step=2"><button>Choose how it works →</button></a>
   <form method="post" action="/setup/finish" class="inline" style="margin-left:0.6rem">
     <input type="hidden" name="action" value="skip">
     <button class="quiet">Skip setup for now</button>
@@ -32,6 +32,19 @@
 </div>
 
 {% elif step == 2 %}
+<div class="card">
+  <h2 style="margin-top:0">How should Wikimatica work for you?</h2>
+  <p>Two questions, and every other setting follows from them. You can change
+    your mind whenever you like &mdash; from the profile picker, or from the
+    switcher in the sidebar &mdash; and any single run can overrule both.</p>
+</div>
+{% include "_profile_questions.html" %}
+<div class="row">
+  <a href="/setup?step=3" class="muted" style="font-size:0.85rem">skip for now
+    &mdash; use the balanced defaults →</a>
+</div>
+
+{% elif step == 3 %}
 <p class="muted">Pick the backend that reads your writing. You can add more later —
 every configured backend's models show up in the model dropdowns, and Settings has
 the full options.</p>
@@ -188,7 +201,7 @@ setTimeout(() => {
 }, 1500);
 </script>
 
-{% elif step == 3 %}
+{% elif step == 4 %}
 {% if warming %}
 <div class="card" style="border-color:var(--accent)">
   <strong>⚡ {{ warming }}</strong> is loading into memory in the background —
@@ -198,21 +211,36 @@ setTimeout(() => {
 {% endif %}
 <div class="card">
   <h2 style="margin-top:0">Checking: {{ labels.get(active, active) }}
-    {% if health.ok %}<span class="pill ok">all checks pass</span>
-    {% else %}<span class="pill bad">needs attention</span>{% endif %}</h2>
+    <span id="health-pill">
+      {% if health.pending %}<span class="pill">checking…</span>
+      {% elif health.ok %}<span class="pill ok">all checks pass</span>
+      {% else %}<span class="pill bad">needs attention</span>{% endif %}</span></h2>
   <div id="health-panel">
-    {% for c in health.checks %}
-    <p style="margin:0.3rem 0">{{ '✓' if c.ok else '✗' }}
-      <strong>{{ c.check.replace('_',' ') }}</strong> — {{ c.detail }}
-      {% if c.fix %}<br><span class="muted" style="margin-left:1.2rem">→ {{ c.fix }}</span>{% endif %}</p>
-    {% endfor %}
-    <div id="probe-rows"><p style="margin:0.3rem 0" class="muted">⋯ asking each
-      model to answer one short prompt…</p></div>
+    {# The section says what it is doing, and shows that it is doing it. A
+       blank panel and a spinner-less pause is where someone decides the app
+       has broken rather than that it is working. #}
+    <div id="health-checks">
+      {% if health.pending %}
+      <p style="margin:0.3rem 0" class="muted">Asking {{ labels.get(active, active) }}
+        whether it is answering…</p>
+      <span class="wm-bar" style="display:block; max-width:22rem"></span>
+      {% endif %}
+      {% for c in health.checks %}
+      <p style="margin:0.3rem 0">{{ '✓' if c.ok else '✗' }}
+        <strong>{{ c.check.replace('_',' ') }}</strong> — {{ c.detail }}
+        {% if c.fix %}<br><span class="muted" style="margin-left:1.2rem">→ {{ c.fix }}</span>{% endif %}</p>
+      {% endfor %}
+    </div>
+    <div id="probe-rows">
+      <p style="margin:0.3rem 0" class="muted">Asking each model to answer one
+        short prompt…</p>
+      <span class="wm-bar" style="display:block; max-width:22rem"></span>
+    </div>
   </div>
   <div class="row" style="margin-top:0.7rem">
-    <a href="/setup?step=3&amp;reprobe=1"><button type="button" class="quiet">Re-check</button></a>
+    <a href="/setup?step=4&amp;reprobe=1"><button type="button" class="quiet">Re-check</button></a>
     <a href="/settings#backends"><button type="button" class="quiet">Open full backend settings</button></a>
-    <a href="/setup?step=2"><button type="button" class="quiet">← Pick a different backend</button></a>
+    <a href="/setup?step=3"><button type="button" class="quiet">← Pick a different backend</button></a>
   </div>
 </div>
 <script>
@@ -264,12 +292,48 @@ setTimeout(() => {
 })();
 </script>
 <div class="row">
-  <a href="/setup?step=4"><button>{{ 'Continue →' if health.ok else 'Continue anyway →' }}</button></a>
-  {% if not health.ok %}<span class="muted">You can fix this later in Settings — scans
-    will error clearly until it works.</span>{% endif %}
+  <a href="/setup?step=5"><button id="setup-continue">Continue →</button></a>
+  <span class="muted" id="setup-caveat" style="display:none">You can fix this
+    later in Settings — scans will error clearly until it works.</span>
 </div>
 
-{% elif step == 4 %}
+<script>
+// The checks the PAGE no longer waits for. `/settings/health.json` already
+// does this work; the wizard just could not afford to block on it.
+(async () => {
+  const box = document.getElementById('health-checks');
+  if (!box) return;
+  const esc = s => { const d = document.createElement('span');
+                     d.textContent = s; return d.innerHTML; };
+  try {
+    const data = await (await fetch('/settings/health.json?live=0')).json();
+    box.innerHTML = (data.checks || []).map(c =>
+      '<p style="margin:0.3rem 0">' + (c.ok ? '✓' : '✗') + ' <strong>' +
+      esc(c.check.replace(/_/g, ' ')) + '</strong> — ' + esc(c.detail) +
+      (c.fix ? '<br><span class="muted" style="margin-left:1.2rem">→ '
+             + esc(c.fix) + '</span>' : '') + '</p>').join('');
+    // The model probe writes this pill too, and either can land first. Never
+    // DOWNGRADE a failure to a pass: a red pill means something already
+    // failed, and this answer does not know about it.
+    const pill = document.getElementById('health-pill');
+    const alreadyBad = pill && pill.querySelector('.pill.bad');
+    if (pill && !(data.ok && alreadyBad)) pill.innerHTML = data.ok
+      ? '<span class="pill ok">all checks pass</span>'
+      : '<span class="pill bad">needs attention</span>';
+    if (!data.ok) {
+      const go = document.getElementById('setup-continue');
+      if (go) go.textContent = 'Continue anyway →';
+      const caveat = document.getElementById('setup-caveat');
+      if (caveat) caveat.style.display = '';
+    }
+  } catch (e) {
+    box.innerHTML = '<p class="muted" style="margin:0.3rem 0">Could not run '
+      + 'the checks: ' + esc(String(e)) + '</p>';
+  }
+})();
+</script>
+
+{% elif step == 5 %}
 <div class="card">
   <h2 style="margin-top:0">🐇 Try the demo first <span class="pill ok">recommended</span></h2>
   <p>Five chapters of <em>Alice's Adventures in Wonderland</em> (public domain) as a
@@ -279,7 +343,7 @@ setTimeout(() => {
     found in the Queue, then explore the wiki it built.</p>
   <form method="post" action="/setup/finish">
     <input type="hidden" name="action" value="demo">
-    <button>Set up the demo world →</button>
+    <button>Try the demo →</button>
   </form>
 </div>
 <div class="card">

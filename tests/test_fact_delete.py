@@ -118,14 +118,14 @@ from wikimatica.app import app  # noqa: E402
 
 propose(30, 21, action="update", proposed="Kaeli owns two cats.")
 con.commit()
-page = TestClient(app).get("/world/1/queue").text
+page = TestClient(app).get("/world/1/queue/classic").text
 assert 'value="delete"' in page, "the fact card must offer the third ruling"
 assert "cannot be undone" in page, "and must say it is irreversible"
 
 con.execute("UPDATE proposals SET status='rejected' WHERE id=30")
 propose(31, 12, action="dedup", proposed="12,13")
 con.commit()
-page = TestClient(app).get("/world/1/queue").text
+page = TestClient(app).get("/world/1/queue/classic").text
 assert page.count('value="delete"') == 1, (
     "only the bulk button: a dedup group is ruled by which member survives, "
     "so its card must not offer delete")

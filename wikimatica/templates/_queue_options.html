@@ -1,0 +1,209 @@
+{# THE OPTIONS DRAWER, and there is exactly one of it.
+
+   His ruling, 2026-09-01: the List Queue and the Card Queue do EVERYTHING the
+   same, and only bulk belongs to the list. Two copies of this markup is how
+   that promise rots - one gains a control, the other does not, and nobody
+   notices until a decision is reachable on one screen only. So both views
+   include THIS file, `review.OPTIONS` declares what is in it, and
+   `tests/test_queue_parity.py` walks the declaration against both templates.
+
+   A SCRIPT RATHER THAN MARKUP, and that is forced by the views rather than
+   chosen: both of them render a card CLIENT-SIDE from JSON - the card stream
+   from `/review/cards`, the list from `/queue/card.json` - so a Jinja include
+   would have nothing to render at the moment either one needs it. One shared
+   function is the same guarantee in the only place both can reach it.
+
+   RENDERED FROM DATA, never from the kind. Nothing here knows what an entity
+   is or what an alias is; it knows `select`, `choice`, `entity` and `flag`. A
+   new option is one line in `review.OPTIONS` and appears in both views at
+   once, which is the whole point of the arrangement. #}
+<script>
+(function () {
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, function (m) {
+      return ({'&': '&amp;', '<': '&lt;', '>': '&gt;',
+               '"': '&quot;', "'": '&#39;'})[m];
+    });
+  }
+
+  /* WHAT THIS DRAWER CAN DRAW, said out loud. `select`, `choice` and `entity`
+     all render as a <select> and it would be easy to let anything fall through
+     to one - which would mean a control added to `review.OPTIONS` and never
+     implemented here rendering as a plausible-looking dropdown that does
+     nothing. Naming them lets test_queue_parity check the declaration against
+     the implementation, and makes an unknown one visible instead of silent. */
+  var CONTROLS = ['select', 'choice', 'entity', 'flag'];
+
+  function control(o) {
+    if (CONTROLS.indexOf(o.control) < 0) {
+      return '<span class="qopt-note">no control for “' + esc(o.control)
+           + '”</span>';
+    }
+    if (o.control === 'flag') {
+      return '<input type="checkbox" data-opt="' + esc(o.key) + '" value="1">';
+    }
+    var opts = '';
+    if (o.control === 'entity') opts += '<option value="">— pick one —</option>';
+    (o.choices || []).forEach(function (c) {
+      var v = String(c[0]);
+      opts += '<option value="' + esc(v) + '"'
+            + (v === String(o.value == null ? '' : o.value) ? ' selected' : '')
+            + '>' + esc(c[1]) + '</option>';
+    });
+    return '<select data-opt="' + esc(o.key) + '">' + opts + '</select>';
+  }
+
+  /* A PROPOSED CHANGE: the before, the after, and why.
+
+     HIS SHAPE FOR A DUPLICATE GROUP, 2026-09-01: the card shows the WHOLE
+     group, suggests one as the winner, and lets him pick which one or ones
+     win. Yes rules the group in one press; ticking through the members is a
+     way of ASSEMBLING that answer, not a way of ruling N times - which is
+     why a group is one decision with a payload rather than five decisions.
+
+     The frame and the running count are the part to get right: the failure
+     mode is not knowing whether the next press rules a MEMBER or the next
+     GROUP. So the members sit inside one bordered block that says how many
+     of how many are kept, and the verbs stay where they always are. */
+  function change(c) {
+    if (!c.change) return '';
+    var ch = c.change, out = '<div class="qchg"><p class="qchg-h">'
+           + esc(ch.label) + '</p>';
+    if (ch.reason) out += '<p class="qopt-note">' + esc(ch.reason) + '</p>';
+    if (ch.members && ch.members.length) {
+      out += '<p class="qchg-count"><b data-keepn>' + ch.members.length
+           + '</b> of ' + ch.members.length + ' kept — untick the ones that '
+           + 'say the same thing</p>';
+      ch.members.forEach(function (m, i) {
+        out += '<label class="qchg-m"><input type="checkbox" data-keep="'
+             + m.id + '" checked>' + (i === 0
+               ? '<span class="qchg-win">suggested</span>' : '')
+             + '<span>' + esc(m.statement) + '</span></label>';
+      });
+    } else if (ch.proposed) {
+      out += '<p class="qchg-was">now: ' + esc(c.claim) + '</p>'
+           + '<p class="qchg-now">→ ' + esc(ch.proposed) + '</p>';
+    }
+    /* THE THIRD RULING. Refusing a bad update KEEPS THE WRONG ORIGINAL, and
+       without this there is no way out of the queue - the fact has to be
+       hunted down on the entity page afterwards. It rides on "leave it"
+       rather than becoming a sixth key, because it IS a rejection, of a
+       stronger sort. Not offered on a duplicate group: there, the ruling is
+       which member SURVIVES, so "delete" would be a modifier on yes rather
+       than a ruling at all. */
+    if (!ch.members) {
+      out += '<label class="qopt-row"><input type="checkbox" data-opt="delete"'
+           + ' value="1"><span class="qopt-label">and throw the original out'
+           + ' too</span></label>';
+    }
+    return out + '</div>';
+  }
+
+  /* WHAT THE RECORD ALREADY KNOWS AND ONLY THE CLASSIC SCREEN EVER SAID.
+     Their absence was not cosmetic: the card stream approved past collisions
+     the record had already found, and a spin-off card gave no hint that
+     saying yes MOVES FACTS off another entity. */
+  function notes(c) {
+    var out = '';
+    if (c.dup_hint) {
+      out += '<p class="qopt-note">Possibly <b>' + esc(c.dup_hint.name)
+           + '</b> again — spelling drift found them. Merge, or approve to '
+           + 'keep them apart.</p>';
+    }
+    if (c.spinoff) {
+      out += '<p class="qopt-note">Proposed as a spin-off from <b>'
+           + esc(c.spinoff.source) + '</b>: ' + esc(c.spinoff.reason);
+      if ((c.spinoff.facts || []).length) {
+        out += '<br>Approving moves ' + c.spinoff.facts.length
+             + ' fact(s) across:';
+        c.spinoff.facts.forEach(function (f) {
+          out += '<br>· ' + esc(f);
+        });
+      }
+      out += '</p>';
+    }
+    if ((c.aliases || []).length) {
+      out += '<p class="qopt-note">Also known as: '
+           + c.aliases.map(esc).join(', ') + '</p>';
+    }
+    return out;
+  }
+
+  /* The drawer for one card. '' when the decision carries no choices and the
+     record has nothing extra to say - most facts, which is the common path
+     and must stay uncluttered. */
+  window.wmQueueOptions = function (c) {
+    var body = change(c) + (c.options || []).map(function (o) {
+      return '<label class="qopt-row" data-applies="' + esc(o.applies) + '">'
+           + '<span class="qopt-label">' + esc(o.label) + '</span>'
+           + control(o) + '</label>';
+    }).join('') + notes(c);
+    if (!body) return '';
+    return '<div class="qopt" data-qopt data-kind="' + esc(c.kind)
+         + '" data-id="' + c.id + '">' + body + '</div>';
+  };
+
+  /* Everything the drawer currently holds, as the `options` object
+     `/review/act` reads. Read at RULING TIME rather than on change, so a
+     half-made choice never lands and nothing has to be kept in sync. */
+  window.wmQueueChosen = function (root) {
+    var out = {};
+    if (!root) return out;
+    root.querySelectorAll('[data-opt]').forEach(function (el) {
+      out[el.dataset.opt] = el.type === 'checkbox' ? (el.checked ? 1 : '')
+                                                   : el.value;
+    });
+    /* WHICH MEMBERS SURVIVE, as `authority.resolve` already takes them: a
+       LIST, because a group of five can hold two genuinely distinct facts and
+       three restatements. An empty pick falls back to the computed keeper
+       there rather than retiring every copy. */
+    var keep = [].slice.call(root.querySelectorAll('[data-keep]:checked'))
+                 .map(function (el) { return +el.dataset.keep; });
+    if (root.querySelector('[data-keep]')) out.keep = keep;
+    return out;
+  };
+
+  /* Which verbs this card offers, from `review.VERBS` by way of the card. The
+     views draw them differently - a card has a row of big buttons, a list row
+     a `⋯` popover - but neither decides WHICH there are. */
+  window.wmQueueVerbs = function (c) {
+    return (c.verbs || []).map(function (v) { return v.key; });
+  };
+
+  /* The running count, so ticking through a group never leaves him wondering
+     what Yes is about to do. */
+  document.addEventListener('change', function (e) {
+    if (!e.target.matches || !e.target.matches('[data-keep]')) return;
+    var box = e.target.closest('.qchg');
+    var n = box.querySelectorAll('[data-keep]:checked').length;
+    var out = box.querySelector('[data-keepn]');
+    if (out) out.textContent = n;
+  });
+}());
+</script>
+<style>
+  .qopt { display:flex; flex-wrap:wrap; gap:0.5rem 0.9rem; align-items:center;
+          margin-top:0.6rem; padding-top:0.6rem;
+          border-top:1px solid var(--line); }
+  .qopt-row { display:flex; align-items:center; gap:0.35rem;
+              font-size:0.82rem; color:var(--ink-soft); }
+  .qopt-label { white-space:nowrap; }
+  .qopt select, .qopt input { font:inherit; font-size:0.82rem; }
+  .qopt-note { flex:1 1 100%; margin:0.15rem 0 0; font-size:0.8rem;
+               color:var(--ink-soft); border-left:2px solid var(--line);
+               padding-left:0.6rem; }
+  /* ONE FRAME ROUND THE WHOLE GROUP. The thing to design against is not
+     knowing whether the next press rules a member or the next group, so the
+     members are visibly INSIDE something. */
+  .qchg { flex:1 1 100%; border:1px solid var(--line); border-radius:8px;
+          padding:0.5rem 0.7rem; margin:0 0 0.4rem; background:var(--code-bg); }
+  .qchg-h { margin:0 0 0.3rem; font-size:0.74rem; text-transform:uppercase;
+            letter-spacing:0.06em; color:var(--ink-soft); }
+  .qchg-count { margin:0 0 0.35rem; font-size:0.78rem; color:var(--ink-soft); }
+  .qchg-m { display:flex; gap:0.45rem; align-items:flex-start;
+            padding:0.22rem 0; font-size:0.86rem; }
+  .qchg-win { font-size:0.68rem; text-transform:uppercase; letter-spacing:0.05em;
+              color:var(--accent-ink); white-space:nowrap; }
+  .qchg-was { margin:0.1rem 0; font-size:0.84rem; color:var(--ink-soft); }
+  .qchg-now { margin:0.1rem 0; font-size:0.88rem; }
+</style>

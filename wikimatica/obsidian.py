@@ -15,8 +15,8 @@ from html.parser import HTMLParser
 _j = functools.partial(json.dumps, ensure_ascii=False)
 
 TYPE_LABELS = {"character": "Characters", "location": "Locations",
-               "faction": "Factions", "concept": "Concepts & Lore",
-               "item": "Items"}
+               "faction": "Organisations", "concept": "Concepts & Lore",
+               "item": "Objects"}
 
 _ENTITY_HREF = re.compile(r"^/world/\d+/entity/(\d+)$")
 _BAD_FILE = re.compile(r'[\\/:*?"<>|#^\[\]]')
@@ -27,8 +27,13 @@ def note_names(entities) -> dict[int, str]:
     the vault (Obsidian resolves [[links]] by note name, folder-independent)."""
     names: dict[int, str] = {}
     taken: set[str] = set()
+    from .web import display_name
     for e in entities:
-        base = _BAD_FILE.sub("", e["name"]).strip().rstrip(".") or f"entity-{e['id']}"
+        # THE NOTE NAME IS THE LINK TARGET, so the casing has to happen
+        # HERE and nowhere else: case the [[link]] without casing the
+        # file and every connection in the vault breaks.
+        shown = display_name(e["name"])
+        base = _BAD_FILE.sub("", shown).strip().rstrip(".") or f"entity-{e['id']}"
         name = base if base.lower() not in taken else f"{base} ({e['id']})"
         taken.add(name.lower())
         names[e["id"]] = name

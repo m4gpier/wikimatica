@@ -49,7 +49,7 @@
       <span class="bk-title">{{ b.title }}</span>
       <span class="bk-meta">
         {%- if b.n %}{{ b.n }} chapter{{ 's' if b.n != 1 }} ·
-          {{ "{:,}".format((b.chars / 6) | int) }} words
+          {{ "{:,}".format(b.words) }} words
           {%- if b.first is not none %} · Ch {{ b.first }}–{{ b.last }}{% endif %}
         {%- else %}no chapters yet{% endif -%}
       </span>
@@ -98,7 +98,7 @@
         <span class="bk-title">{{ b.title }}</span>
         <span class="bk-meta">
           {%- if b.n %}{{ b.n }} entr{{ 'y' if b.n == 1 else 'ies' }} ·
-            {{ "{:,}".format((b.chars / 6) | int) }} words
+            {{ "{:,}".format(b.words) }} words
           {%- else %}empty{% endif -%}
         </span>
       </a>

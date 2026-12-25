@@ -1,15 +1,16 @@
 {% extends "base.html" %}
-{% block title %}All features · {{ world.name }}{% endblock %}
+{% block title %}All features{% if world %} · {{ world.name }}{% endif %}{% endblock %}
 {% block content %}
-<h1>All features · {{ world.name }}</h1>
-<p class="muted" style="margin-top:0">Every page this world offers, one line each.
-The concepts behind them live on the <a href="/help">Help page</a>.</p>
+<h1>All features{% if world %} · {{ world.name }}{% endif %}</h1>
+{# Two paragraphs said the same thing in two wordings, and both assumed a
+   world. One line, correct either way. #}
+<p class="muted" style="margin-top:0">Every page
+  {%- if world %} {{ world.name }} offers{% else %} the app offers{% endif %},
+  one line each. <a href="/help">Help</a> explains the concepts.</p>
 
 <div class="card">
-  <p class="muted" style="margin-top:0">Everything this world offers, one line each —
-    the full tour lives on the <a href="/help">Help page</a>.</p>
   <div class="twocol">
-    {% for g in nav_groups if g.world %}
+    {% for g in nav_groups if g.world == (world is not none) %}
     <div>
       <span class="nglabel">{{ g.label }}</span>
       {% for it in g["items"] %}

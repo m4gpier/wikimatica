@@ -37,8 +37,7 @@
   :root { --header-h: 0px; }
   [id] { scroll-margin-top: calc(var(--header-h) + 0.5rem); }
 
-  /* ---------- Persistent sidebar (desktop, author AND reader mode —
-     reader just gets a slimmer link set) ---------- */
+  /* ---------- Persistent sidebar (desktop) ---------- */
   body { display:block; }
   aside.side { display:none; }
   @media (min-width: 1024px) {
@@ -65,6 +64,29 @@
   .world-row .worldname { flex:1; }
   /* The world's own doors, as glyphs on its name: ⚙ its settings, 📚 its
      feature directory. Pages, not actions — so they carry active state. */
+  /* THE ICON TRAY. Every square is the same box whatever sits in it - a
+     glyph, an SVG, a link, a button or a menu - which is the whole point:
+     they were four sizes in four shapes before. */
+  .itray { display:flex; flex-wrap:wrap; gap:0.15rem; align-items:center; }
+  .ico { flex:none; box-sizing:border-box; width:1.8rem; height:1.8rem;
+         display:inline-flex; align-items:center; justify-content:center;
+         padding:0; border:1px solid transparent; border-radius:6px;
+         background:transparent; color:var(--ink-soft); font-size:0.95rem;
+         line-height:1; text-decoration:none; cursor:pointer;
+         filter:grayscale(1); list-style:none; }
+  .ico::-webkit-details-marker { display:none; }
+  .ico:hover { background:var(--code-bg); border-color:var(--line);
+               color:var(--ink); filter:none; }
+  .ico.on, .ico.active { background:var(--code-bg); border-color:var(--line);
+                         filter:none; }
+  .ico svg { width:1rem; height:1rem; display:block; }
+  .ico-menu { position:relative; }
+  /* The alarm is the square itself, not a glyph beside the bolt: there is no
+     room for one, and colour is the louder signal anyway. `llmAlarm` still
+     appends its warning mark and still writes the reason into the title. */
+  .ico.llm-btn.alarm { background:var(--accent); color:var(--on-accent);
+                       border-color:var(--accent); filter:none; }
+  .ico.llm-btn.alarm .bolt, .ico.llm-btn.alarm .llm-warn { display:none; }
   .world-ico { flex:none; text-decoration:none; font-size:0.95rem; line-height:1;
     padding:0.22rem 0.34rem; border-radius:5px; color:var(--ink-soft);
     filter:grayscale(1); }
@@ -94,6 +116,7 @@
   .navmore.open .navmore-btn::before { content:'▴ less'; }
   .side-bottom { margin-top:auto; padding-top:1rem; }
   {% import "_filterbar.html" as fbar %}{{ fbar.filter_bar_css() }}
+  {% import "_picker.html" as pk %}{{ pk.picker_css() }}
   {% import "_notice.html" as wmnotice %}{{ wmnotice.notice_css() }}
   /* The persistent run indicator (4c). Same visual language as the notice
      component: it is another way the app tells you something. */
@@ -194,6 +217,20 @@
      the right border ("8k tokens this window · unmetered" is long). */
   aside.side .meter { white-space:normal; }
 
+  /* THE PROBE BAR. Indeterminate on purpose: nobody knows how long a
+     connection to a server that may not be there takes, and a percentage that
+     is invented is worse than no percentage. Used wherever a page renders
+     before an answer exists rather than waiting for one. */
+  .wm-bar { position:relative; height:3px; border-radius:2px; overflow:hidden;
+            background:color-mix(in srgb, var(--ink) 12%, transparent); }
+  .wm-bar::after { content:""; position:absolute; inset:0 auto 0 0; width:38%;
+                   border-radius:2px; background:var(--accent);
+                   animation:wm-slide 1.15s ease-in-out infinite; }
+  @keyframes wm-slide {
+    0%   { left:-38%; } 100% { left:100%; } }
+  @media (prefers-reduced-motion:reduce) {
+    .wm-bar::after { animation:none; left:0; width:100%; opacity:0.45; } }
+
   /* Shared progress modal: wmProgress(title, sub) — long synchronous
      actions (ask-the-wiki, exports…) show a spinner and elapsed time
      until the navigation completes. */
@@ -263,6 +300,33 @@
     border-radius:8px 8px 0 0; text-align:center; }
   #tools .tools-head h2 { margin:0; font-size:1.25rem;
     letter-spacing:0.16em; text-transform:uppercase; }
+  /* THE TOOLS PANEL (Workbench, 2026-12-19). On a wide window the Author
+     Tools zone is a panel on the right: closed by default so the article has
+     the page, opened by the Tools button, and the article makes room for it
+     rather than sitting underneath. Narrower than 1180px there is no room
+     beside the article, and the zone stays where it always was, below it. */
+  .tools-toggle { display:none; }
+  .tools-close { display:none; }
+  @media (min-width:1180px) {
+    .tools-toggle { display:inline-flex; position:fixed; top:calc(var(--header-h) + 0.7rem); right:1rem;
+      z-index:42; align-items:center; gap:0.35rem; }
+    body.tools-open .tools-toggle { display:none; }
+    #tools { position:fixed; right:0; bottom:0; z-index:41;
+      width:var(--drawer); top:var(--header-h); margin:0; overflow:auto;
+      border-radius:0; border-width:0 0 0 1px; border-top:4px solid var(--accent);
+      transform:translateX(100%); visibility:hidden;
+      transition:transform 0.16s ease, visibility 0s linear 0.16s; }
+    body.tools-open #tools { transform:none; visibility:visible;
+      transition:transform 0.16s ease; box-shadow:-6px 0 22px var(--scrim-1); }
+    body.tools-open.mode-author { grid-template-columns:var(--rail) minmax(0,1fr) var(--drawer); }
+    body.tools-open .layout-toc { grid-template-columns:minmax(0,1fr); }
+    body.tools-open .toc-rail { display:none; }
+    body.tools-open #wm-stack { right:calc(var(--drawer) + 1rem); }
+    #tools .tools-head { position:sticky; top:0; z-index:2; border-radius:0;
+      display:flex; align-items:center; justify-content:space-between; }
+    #tools .tools-head h2 { font-size:1rem; }
+    .tools-close { display:inline-flex; }
+  }
   .tool-tab { cursor:pointer; user-select:none; font:inherit; font-size:0.88rem;
     background:var(--surface); border:1px solid var(--line); color:var(--ink-soft);
     border-radius:999px; padding:0.22rem 0.85rem; line-height:1.4; }
@@ -350,7 +414,6 @@
   @keyframes wmspin { to { transform:rotate(360deg); } }
 
   .stale-num { font-family:var(--font-mono); color:var(--stale); font-weight:500; }
-  body.reader-mode .edit-ui { display:none !important; }
   .kind-pill { cursor:pointer; user-select:none; }
   .kind-pill.active { border-color:var(--accent); color:var(--accent-ink); }
   .auth-badge { cursor:pointer; background:transparent; font-size:0.66rem;
@@ -358,6 +421,13 @@
   .auth-badge.auth-ai { color:var(--ink-soft); border-color:var(--line); }
   .auth-badge.auth-semi { color:var(--stale); border-color:var(--stale); }
   .auth-badge.auth-authorial { color:var(--accent-ink); border-color:var(--accent); }
+  /* THE PER-COLUMN PIN. Quiet until it is on, because most fields are not
+     pinned and a row of grey pins beside every value is noise hiding the one
+     that means something. */
+  .pin { cursor:pointer; background:transparent; border:none; padding:0 0.15em;
+    font-size:0.75rem; line-height:1; opacity:0.28; vertical-align:baseline; }
+  .pin:hover, .pin:focus-visible { opacity:0.85; }
+  .pin.on { opacity:1; filter:none; }
   .fact-save { transition: all 0.15s ease; }
   .fact-save.dirty { background:var(--accent); color:var(--on-accent); border:none;
     font-size:1.05rem; font-weight:700; padding:0.55rem 1.3rem; }
@@ -449,10 +519,35 @@
   #qs li .pill { margin-left:auto; }
   #qs .qs-empty { padding:0.6rem 1rem; color:var(--ink-soft); }
 </style>
+<style>{% include "workbench.css" %}</style>
 </head>
 {% set has_world = world is defined and world %}
 {% set wp = ('/world/' ~ world.id) if has_world else '' %}
-<body class="{{ 'reader-mode mode-reader' if reader_mode else 'mode-author' }}">
+<body class="mode-author" data-screen="{{ 'library' if library is defined else 'world' if has_world else 'app' }}"{% if identity %} style="--world:{{ identity.accent }}"{% endif %}>
+{% macro glyph(key) -%}
+  {% set paths = {
+    '': 'M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z',
+    '/manuscripts':'M5 3h10l4 4v14H5z M14 3v5h5 M8 12h8 M8 16h6',
+    '/wiki':'M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14',
+    '/queue':'M3 13l4-9h10l4 9v7H3z M3 13h5l2 3h4l2-3h5',
+    '/website':'M3 4h18v16H3z M3 9h18 M6 6.5h1 M10 6.5h1',
+    '/build':'M6 3l14 9-14 9z',
+    '/search':'M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0 M15 15l6 6',
+    '/chapters':'M4 4h16v16H4z M9 4v16 M12 9h5 M12 13h5',
+    '/timeline':'M3 12h18 M6 6v12 M12 8v8 M18 5v14',
+    '/health':'M2 12h5l3-8 4 16 3-8h5',
+    '/notes':'M4 4h16v11l-5 5H4z M15 20v-5h5 M8 9h8 M8 12h4',
+    '/':'M4 4v16 M9 4v16 M14 5l6 14',
+    '/appearance':'M20 12a8 8 0 1 1-16 0 8 8 0 1 1 16 0 M12 4v16',
+    'list':'M3 5h1m4 0h13M3 12h1m4 0h13M3 19h1m4 0h13',
+    'edit':'M4 16L17 3l4 4L8 20H4z M14 6l4 4',
+    'tools':'M3 6h5m3 0h10M3 12h12m3 0h3M3 18h5m3 0h10M8 4v4m7 2v4m-7 2v4',
+    'bell':'M5 16h14l-2-3V9a5 5 0 0 0-10 0v4z M10 20h4',
+    'help':'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0 M9 9a3 3 0 1 1 4 3l-1 1v1 M12 17h.1',
+    'bolt':'M14 2 4 14h7l-1 8 10-12h-7z'
+  } %}
+  <svg class="wb-icon" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="{{ paths.get(key,'M5 12l7-7 7 7-7 7z') }}"/></svg>
+{%- endmacro %}
 {% macro nl(href, label, exact=false) -%}
   <a href="{{ href }}" class="{{ 'active' if current_path == href
        or (not exact and current_path.startswith(href ~ '/')) }}"
@@ -464,7 +559,7 @@
   {% set badge = nav_badges.get(it.path) if (g.world and nav_badges is defined) else none %}
   <a href="{{ href }}" class="{{ 'active' if current_path == href
        or (not it.get('exact', false) and current_path.startswith(href ~ '/')) }}"
-     {%- if current_path == href %} aria-current="page"{% endif %}>{{ it.label }}
+     {%- if current_path == href %} aria-current="page"{% endif %}>{{ glyph(it.path) }}{{ it.label }}
     {%- if badge %} <span class="pill warn" style="font-size:0.6rem; padding:0 0.4em"
       title="Sources touched on disk since the last scan">{{ badge }}</span>{% endif %}</a>
   {%- endfor %}
@@ -496,14 +591,16 @@
   </div>
   {% endif %}
 {%- endmacro %}
-{% macro worldicons() -%}
-  {%- for g in nav_groups if g.world %}{% for it in g["items"] if it.tier == 'icon' %}
-  <a class="world-ico{{ ' active' if current_path.startswith(wp ~ it.path) }}"
-     href="{{ wp ~ it.path }}" title="{{ it.label }} — {{ it.help }}">{{ it.icon }}</a>
-  {%- endfor %}{% endfor %}
-{%- endmacro %}
 {% macro authorgroups() -%}
   {% for g in nav_groups if g.world %}{{ navgroup(g) }}{% endfor %}
+  {% if has_world and recent_articles %}
+  <div class="sidegroup">
+    <span class="nglabel">Recent articles</span>
+    {% for r in recent_articles %}
+    <a href="{{ wp }}/entity/{{ r.id }}" class="{{ 'active' if current_path == wp ~ '/entity/' ~ r.id }}">{{ r.name | named }}</a>
+    {% endfor %}
+  </div>
+  {% endif %}
   {% if worlds is defined and worlds | length > 1 %}
   <div class="sidegroup">
     <span class="nglabel">Worlds</span>
@@ -514,33 +611,32 @@
   {% endif %}
   {% for g in nav_groups if not g.world %}{{ navgroup(g) }}{% endfor %}
 {%- endmacro %}
-{% macro readerlinks() -%}
-  {#- Reader view keeps the sidebar; its contents shrink to what a reader
-      of a generic wiki wants — the Read pages, flat, plus world switching. -#}
-  {% if has_world %}
-  <div class="sidegroup">
-    <span class="nglabel">Read</span>
-    {% for g in nav_groups if g.world %}{% for it in g["items"] if it.reader %}
-    {{ nl(wp ~ it.path, it.label) }}
-    {%- endfor %}{% endfor %}
-  </div>
-  {% endif %}
-  {% if worlds is defined and worlds | length > 1 %}
-  <div class="sidegroup">
-    <span class="nglabel">Worlds</span>
-    {% for w in worlds %}
-    <a href="/world/{{ w.id }}/wiki" class="{{ 'active' if has_world and w.id == world.id }}">{{ w.name }}</a>
-    {% endfor %}
-  </div>
-  {% endif %}
-{%- endmacro %}
 {% macro auth_badge(kind, item_id, value) -%}
-  {#- Authority badge: click cycles LLM → Guarded → Authorial. Hidden in
-      reader mode like every editing control. -#}
+  {#- Authority badge: click cycles LLM → Guarded → Authorial. -#}
   <button type="button" class="pill auth-badge edit-ui auth-{{ value }}"
     data-kind="{{ kind }}" data-id="{{ item_id }}"
     title="{% if value == 'ai' %}LLM-authored — scans may update or supersede it freely. Click to guard it.{% elif value == 'semi' %}Guarded — LLM changes wait for your approval in the Queue. Click to lock it.{% else %}Authorial — locked ground truth; the LLM never touches it. Click to release it.{% endif %}"
   >{% if value == 'ai' %}✦ LLM{% elif value == 'semi' %}◐ Guarded{% else %}✎ Authorial{% endif %}</button>
+{%- endmacro %}
+{% macro pin_mark(table, item_id, column, pinned, label='') -%}
+  {#- THE PER-COLUMN PIN, beside the value it pins. The row-level badge is
+      `auth_badge` and owns everything; this owns ONE field and says which,
+      because "the LLM may keep improving this article and must never move
+      this date" is a thing a writer needs to be able to say. Unpinned it is
+      quiet — the signal is the exception. -#}
+  <button type="button" class="pin edit-ui{{ ' on' if pinned }}"
+    data-table="{{ table }}" data-id="{{ item_id }}" data-column="{{ column }}"
+    title="{% if pinned %}{{ label }} is pinned: the LLM may change everything else on this row and not this. Click to release it.{% else %}Pin {{ label }} so no scan or proposal can change it. Everything else on the row stays open.{% endif %}"
+    aria-pressed="{{ 'true' if pinned else 'false' }}">{{ '📌' if pinned else '📍' }}</button>
+{%- endmacro %}
+{% macro provenance(cite_html, tail='') -%}
+  {#- WHERE A CLAIM CAME FROM: the sentence, on its own line under the claim.
+      Who said it is NOT here — his ruling of 2026-09-03 is that it "lives
+      entirely in the tool tip", so a reading surface carries one thing and
+      the reader asks the mark for the rest. The mark carries the derived half
+      as `data-derived` and the popup draws it under its own heading. -#}
+  <span class="prov-wrap"><span class="prov-cite">{{ cite_html | safe }}</span
+    >{{ tail | safe }}</span>
 {%- endmacro %}
 {% macro flag_card(world, f) -%}
   {#- A compact card: every ruling lives behind the ✎ pen, which opens the
@@ -559,7 +655,7 @@
               style="margin-left:auto">✎</button>
     </div>
     <div style="margin-top:0.35rem; font-size:0.92rem">{{ f.detail }}
-      {% if f.entity_name %}(<a href="/world/{{ world.id }}/entity/{{ f.entity_id }}">{{ f.entity_name }}</a>){% endif %}</div>
+      {% if f.entity_name %}(<a href="/world/{{ world.id }}/entity/{{ f.entity_id }}">{{ f.entity_name | named }}</a>){% endif %}</div>
     <p class="muted flag-note" style="margin:0.35rem 0 0; font-size:0.82rem"></p>
     <template class="flag-menu">
       <p class="muted" style="margin:0 0 0.2rem; font-size:0.88rem">{{ f.detail }}</p>
@@ -575,7 +671,7 @@
       </div>
       <div class="fm-group">
         <span class="fm-label">Deliberate variants — every spelling is legitimate</span>
-        <button type="button" data-act="make_aliases">Make aliases (no red mark)</button>
+        <button type="button" data-act="make_aliases" title="No red misspelling mark">Make aliases</button>
       </div>
       {% if sp_ents | length > 1 %}
       <div class="fm-group">
@@ -601,7 +697,7 @@
         <button type="button" class="quiet" data-act="dismiss">Dismiss</button>
         {% if f.entity_name %}
         <a href="/world/{{ world.id }}/entity/{{ f.entity_id }}"
-           style="font-size:0.88rem">Open {{ f.entity_name }} →</a>
+           style="font-size:0.88rem">Open {{ f.entity_name | named }} →</a>
         {% endif %}
       </div>
     </template>
@@ -642,7 +738,7 @@
 {%- endmacro %}
 {% macro brand_mark(size='1.15em') -%}
   {#- The mark, inlined so currentColor picks up whatever ink the active
-      theme (and reader mode) is using — an <img> could not. -#}
+      theme is using — an <img> could not. -#}
   <svg class="brand-mark" viewBox="0 0 64 64" fill="none" aria-hidden="true"
        style="width:{{ size }}; height:{{ size }}">
     <path d="M14 12 V52" stroke="currentColor" stroke-width="5" stroke-linecap="round"/>
@@ -664,8 +760,12 @@
         {% endcall %}
       Panes are switched by toolTab(); the tabkey remembers the last tab per
       page kind. -#}
+  <button type="button" class="quiet tools-toggle edit-ui"
+          onclick="toolsPanel(true)" title="Author tools">✎ Tools</button>
   <div class="edit-ui" id="tools" data-tabkey="{{ tabkey }}">
-    <div class="tools-head"><h2>✎ Author Tools</h2></div>
+    <div class="tools-head"><h2>✎ Author Tools</h2>
+      <button type="button" class="quiet tools-close" onclick="toolsPanel(false)"
+              title="Close">×</button></div>
     <div class="row" role="tablist" style="gap:0.4rem; flex-wrap:wrap; margin-top:0.4rem">
       {% for key, label in tabs %}
       <button type="button" class="tool-tab" data-tab="{{ key }}"
@@ -765,7 +865,7 @@
                    name="{{ field_name }}" value="{{ e.id }}"
                    {% if form_id %}form="{{ form_id }}" {% endif %}
                    {{ 'checked' if e.id in selected }} onchange="epickCount(this)">
-            <span>{{ e.name }}</span>
+            <span>{{ e.name | named }}</span>
             {% if e.hint %}<span class="muted" style="font-size:0.76rem">{{ e.hint }}</span>{% endif %}
           </label>
           {% endfor %}
@@ -775,6 +875,29 @@
       {% if not groups %}<p class="muted" style="margin:0.3rem">No entities yet.</p>{% endif %}
     </div>
   </div>
+{%- endmacro %}
+{% macro pass_button(world_id, job, open_n=None, closed_n=None) -%}
+  {#- ONE BUTTON FOR ANY SECOND-LOOK JOB, from `secondlook.PRESETS`.
+
+      The Timeline called this pass "CLOSE ANSWERED THREADS" and the Threads
+      screen called it "REREAD THE THREADS" - one POST, two verbs, two modal
+      titles and two count formats (his rule 1, one name per destination).
+      Neither screen writes any of that now.
+
+      The counts are the only thing a screen supplies, because they are the
+      only thing that differs: the explanation is a `title=`, which is his
+      rule that explanation is available rather than present. -#}
+  {%- set p = preset(job) -%}
+  <form method="post" action="/world/{{ world_id }}/secondlook/{{ job }}"
+        class="row" style="margin:0.4rem 0 0.8rem; align-items:center"
+        data-run-modal="{{ p.modal }}"
+        data-run-done="run" data-run-done-label="See what it found">
+    <button title="{{ p.help }}">{{ p.label }}</button>
+    {%- if open_n is not none %}
+    <span class="muted" style="font-size:0.88rem; flex:1; min-width:16rem">
+      {{ open_n }} open{% if closed_n %}, {{ closed_n }} closed{% endif %}.</span>
+    {%- endif %}
+  </form>
 {%- endmacro %}
 {% macro model_select(name, selected, form_id='') -%}
   {#- One model dropdown, grouped by provider. `selected` is a
@@ -792,18 +915,37 @@
     {% if not model_options.groups %}<option value="">no models configured — see Settings</option>{% endif %}
   </select>
 {%- endmacro %}
-{% macro cost_table(est, compact=false) -%}
-  {#- Item (s1): the per-model estimate table, once. Three copies (scan,
-      refine, gen_weights) had already drifted — the compact one dropped the
-      Backend column and only badged over-cap. compact=true keeps that shape;
-      the full shape carries backend + an explicit yes. -#}
+{% macro cost_table(est, compact=false, backend='') -%}
+  {#- The per-model estimate, once. Three copies (scan, refine, gen_weights)
+      had already drifted.
+
+      ONE BACKEND AT A TIME (his note 2026-09-03). Every configured provider's
+      models were listed together, so a table meant to answer "what will this
+      cost" was mostly rows for backends this run is not going to use. The
+      others are still there, behind the picker above it. -#}
+  {% set shown = est.per_model.items() | list %}
+  {% set backends = shown | map(attribute='1') | map(attribute='provider')
+                    | unique | list %}
+  {% set here = backend if backend in backends else (backends | first) %}
+  {% if backends | length > 1 %}
+  <label class="ct-pick">Backend
+    <select onchange="ctBackend(this)">
+      {% for b in backends %}
+      <option value="{{ b }}" {{ 'selected' if b == here }}
+        >{{ (shown | selectattr('1.provider', 'equalto', b) | map(attribute='1')
+             | map(attribute='provider_label') | first) }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  {% endif %}
   <div class="overflow"><table>
     <tr>{% if not compact %}<th>Backend</th>{% endif %}<th>Model</th>
       <th>{{ 'Cost' if compact else 'Estimated cost' }}</th>
       <th>{{ 'Time' if compact else 'Estimated time' }}</th>
       <th>{% if not compact %}Fits budget?{% endif %}</th></tr>
-    {% for sel, m in est.per_model.items() %}
-    <tr data-sel="{{ sel }}">
+    {% for sel, m in shown %}
+    <tr data-sel="{{ sel }}" data-backend="{{ m.provider }}"
+        {{ 'hidden' if m.provider != here }}>
       {% if not compact %}<td class="muted">{{ m.provider_label }}</td>
       <td class="mono">{{ m.label }}</td>
       {% else %}<td class="mono" title="{{ m.provider_label }}">{{ m.label }}</td>{% endif %}
@@ -816,6 +958,54 @@
     {% endfor %}
   </table></div>
 {%- endmacro %}
+{% macro icontray() -%}
+{# ONE TRAY FOR EVERY ICON (his note 2026-09-03). Reader view, the LLM
+   backend, the profile and the world's own doors were four different shapes
+   in four places: a bordered pill at the bottom of the sidebar, a small pill
+   by the brand, a rounded `<details>` on its own row, and bare glyphs on the
+   world name. Same size, same place, label on hover.
+
+   READER VIEW IS THE BUILT WEBSITE (his ruling 2026-12-26). The square was a
+   toggle for a mode of this app: a cookie that hid the authoring controls
+   and left the workbench's own pages. It opens the world's website in a new
+   tab, or asks to build it where publishing is off or nothing is built
+   (routers/website.py). With no world open it goes to the list of worlds. #}
+<div class="itray">
+  <a class="ico" href="{{ (wp ~ '/reader-view') if has_world else '/reader-view' }}"
+     {%- if has_world %} target="_blank" rel="noopener"{% endif %}
+     title="Reader view" aria-label="Reader view">{{ glyph('/wiki') }}</a>
+  <button type="button" class="ico llm-btn"
+          onclick="document.getElementById('llm-dlg').showModal()"
+          title="LLM backend" aria-label="LLM backend">{{ glyph('bolt') }}</button>
+  {#- NO PROFILE SQUARE (2026-12-19). Named profiles left the standard
+      interface: Build wiki asks one question, when to pause. Profiles stay
+      for whoever wants them, under Settings. -#}
+  <a class="ico{{ ' active' if '/admin' in current_path or current_path.startswith('/settings') }}"
+     href="{{ (wp ~ '/admin') if has_world else '/settings' }}"
+     title="Settings" aria-label="Settings">{{ glyph('tools') }}</a>
+  <a class="ico{{ ' active' if current_path.endswith('/features') }}"
+     href="{{ (wp ~ '/features') if has_world else '/features' }}"
+     title="All features" aria-label="All features">{{ glyph('') }}</a>
+  <a class="ico{{ ' active' if current_path == '/help' }}" href="/help"
+     title="Help" aria-label="Help">{{ glyph('help') }}</a>
+</div>
+{%- endmacro %}
+
+{% macro profile_mark(shape) -%}
+<svg viewBox="0 0 100 100" fill="none" aria-hidden="true" stroke="var(--accent)"
+     stroke-width="9" stroke-linejoin="round">
+  {% if shape == "triangle" %}<polygon points="50,10 90,82 10,82"/>
+  {% elif shape == "square" %}<rect x="14" y="14" width="72" height="72" rx="6"/>
+  {% elif shape == "diamond" %}<polygon points="50,8 92,50 50,92 8,50"/>
+  {% elif shape == "pentagon" %}<polygon points="50,8 92,39 76,88 24,88 8,39"/>
+  {% elif shape == "hexagon" %}<polygon points="50,7 87,28 87,72 50,93 13,72 13,28"/>
+  {% elif shape == "octagon" %}<polygon points="33,9 67,9 91,33 91,67 67,91 33,91 9,67 9,33"/>
+  {% elif shape == "star" %}<polygon points="50,8 61,38 93,38 67,57 77,88 50,69 23,88 33,57 7,38 39,38"/>
+  {% elif shape == "cross" %}<polygon points="38,12 62,12 62,38 88,38 88,62 62,62 62,88 38,88 38,62 12,62 12,38"/>
+  {% else %}<circle cx="50" cy="50" r="38"/>{% endif %}
+</svg>
+{%- endmacro %}
+
 {% macro knum(n) -%}
   {%- if n >= 1000000 %}{{ "{:.1f}M".format(n / 1000000) }}
   {%- elif n >= 1000 %}{{ "{:.0f}k".format(n / 1000) }}
@@ -845,81 +1035,31 @@
   {% endif %}
 {%- endmacro %}
 
-{% if reader_mode %}
-<aside class="side">
-  <a class="brand" href="/">{{ brand_mark() }}<span>Wikimatica</span></a>
-  {% if has_world %}
-  <a class="worldname" href="{{ wp }}/wiki">{{ world.name }}</a>
-  <button type="button" class="qs-hint" onclick="qsOpen()">⌕ Quick find<kbd>Ctrl K</kbd></button>
-  {% endif %}
-  {{ readerlinks() }}
-  <div class="side-bottom">
-    <a href="/toggle_reader?back={{ current_path }}" class="pill ok"
-       title="Exit the read-only wiki view">✎ exit reader view</a>
-  </div>
-</aside>
-<header class="top">
+<header class="top desktop-bar">
   <details class="mnav">
     <summary>☰ Menu</summary>
     <div class="mnav-panel">
-      {{ readerlinks() }}
-      <div style="margin-top:0.7rem">
-        <a href="/toggle_reader?back={{ current_path }}" class="pill ok">✎ exit reader view</a>
-      </div>
+      {{ icontray() }}{{ authorgroups() }}
     </div>
   </details>
-  <a class="brand" href="/">{{ brand_mark() }}<span>Wikimatica</span></a>
+  <a class="brand" href="/">{{ brand_mark('1.45em') }}<span>wikimatica</span></a>
   {% if has_world %}
-  <a class="worldname" href="{{ wp }}/wiki">{{ world.name }}</a>
-  <a href="#" onclick="qsOpen(); return false" title="Quick find (Ctrl+K)"
-     style="font-size:1.1rem">⌕</a>
-  {% endif %}
+  <a class="worldname" href="{{ wp }}">{{ identity.symbol | safe }}<span>{{ world.name }}</span></a>
+  {% else %}<a class="worldname" href="/">Library</a>{% endif %}
+  <div class="bar-actions">
+    {% if has_world %}<a href="/" class="library-home">{{ glyph('/') }} Library</a>{% endif %}
+    {% if library is defined %}<a href="/appearance" class="library-home">{{ glyph('/appearance') }} Appearance</a>{% endif %}
+    {{ icontray() }}
+  </div>
 </header>
-{% else %}
+{% if library is not defined %}
 <aside class="side">
-  <div class="row" style="justify-content:space-between; align-items:baseline; gap:0.4rem">
-    <a class="brand" href="/">{{ brand_mark() }}<span>Wikimatica</span></a>
-    <button type="button" class="llm-btn" onclick="document.getElementById('llm-dlg').showModal()"
-      title="Current LLM backend — switch between configured ones"><span class="bolt">⚡</span>LLM</button>
-  </div>
   {% if has_world %}
-  <div class="world-row">
-    <a class="worldname" href="{{ wp }}" title="World dashboard">{{ world.name }}</a>
-    {{ worldicons() }}
-  </div>
-  <button type="button" class="qs-hint" onclick="qsOpen()">⌕ Quick find<kbd>Ctrl K</kbd></button>
+  <button type="button" class="qs-hint" onclick="qsOpen()">{{ glyph('/search') }} Quick find<kbd>Ctrl K</kbd></button>
   {% endif %}
   {{ authorgroups() }}
-  <div class="side-bottom">
-    <a href="/toggle_reader?back={{ current_path }}" class="pill"
-       title="Pure wiki view: hides every editing control and authoring page">📖 reader view</a>
-    <div style="margin-top:0.7rem">{{ meter_widget() }}</div>
-  </div>
+  <div class="side-bottom">{{ meter_widget() }}</div>
 </aside>
-<header class="top">
-  <details class="mnav">
-    <summary>☰ Menu</summary>
-    <div class="mnav-panel">
-      {% if has_world %}<div class="world-row" style="margin-bottom:0.2rem">
-        <span class="nglabel" style="flex:1">{{ world.name }}</span>
-        {{ worldicons() }}
-      </div>{% endif %}
-      {{ authorgroups() }}
-      <div class="row" style="margin-top:0.7rem">
-        <a href="/toggle_reader?back={{ current_path }}" class="pill">📖 reader view</a>
-        <button type="button" class="llm-btn"
-          onclick="document.getElementById('llm-dlg').showModal()"><span class="bolt">⚡</span>LLM</button>
-      </div>
-    </div>
-  </details>
-  <a class="brand" href="/">{{ brand_mark() }}<span>Wikimatica</span></a>
-  {% if has_world %}
-  <a class="worldname" href="{{ wp }}">{{ world.name }}</a>
-  <a href="#" onclick="qsOpen(); return false" title="Quick find (Ctrl+K)"
-     style="font-size:1.1rem">⌕</a>
-  {% endif %}
-  {{ meter_widget() }}
-</header>
 {% endif %}
 <main class="{% block main_class %}{% endblock %}">
 {# The flash is NOT rendered here any more. It is handed to wmNotify at the
@@ -974,15 +1114,34 @@
       title="Estimated time to write one typical article at this backend's measured speed"
       >{{ g.est_display }}{{ '/article' if g.est_display }}</span>
     <span class="llm-ctl">
-      {% if g.models | length > 1 %}
-      <select class="llm-speed-model" style="font-size:0.78rem; max-width:10rem"
-              title="Which model the speed test times" onchange="llmMeasured(this)">
-        {% for m in g.models %}
-        <option value="{{ m.full }}" title="{{ m.full }}" data-tps="{{ m.tps or '' }}"
-                {{ 'selected' if m.full == g.prose_model }}>{{ m.name }}</option>
-        {% endfor %}
-      </select>
-      {% endif %}
+      {%- if g.models %}
+      {#- One press moves the WHOLE app to this model (his ask, 2026-09-06):
+          scan, prose and utility, and the backend goes active. The select is
+          shared with the speed test on purpose - one model chooser per card,
+          not two. -#}
+      <form method="post" action="/settings/use_model" class="inline">
+        <input type="hidden" name="back" value="{{ current_path }}">
+        {#- The select's value is the BARE model (the speed test shares it),
+            so the card says which backend it belongs to. Without this the
+            route read "gemma3:12b" as an unknown provider prefix and every
+            press answered "Unknown model." - a dead button. -#}
+        <input type="hidden" name="provider" value="{{ g.provider }}">
+        {% if g.models | length > 1 %}
+        <select class="llm-speed-model" name="model"
+                style="font-size:0.78rem; max-width:10rem"
+                title="Which model to time or use" onchange="llmMeasured(this)">
+          {% for m in g.models %}
+          <option value="{{ m.full }}" title="{{ m.full }}" data-tps="{{ m.tps or '' }}"
+                  {{ 'selected' if m.full == g.prose_model }}>{{ m.name }}</option>
+          {% endfor %}
+        </select>
+        {% else %}
+        <input type="hidden" name="model" value="{{ g.models[0].full }}">
+        {% endif %}
+        <button class="quiet" style="font-size:0.78rem"
+                title="Scan, prose and utility all move to this model">Use everywhere</button>
+      </form>
+      {%- endif %}
       {#- This model's measured speed, right where you'd re-measure it. -#}
       <span class="llm-measured{{ ' none' if not g.measured_tps }}"
             title="Measured generation speed — every ETA in the app is built on it">
@@ -1035,13 +1194,36 @@
   <div style="height:6px; background:var(--code-bg); border-radius:3px; margin:0.75rem 0; overflow:hidden">
     <div id="rm-bar" style="height:100%; width:0%; background:var(--accent); transition:width 1s linear"></div>
   </div>
-  <ul id="rm-steps" class="mono" style="list-style:none; padding:0; margin:0; font-size:0.82rem;
-      max-height:16rem; overflow-y:auto"></ul>
+  {# THE LOG IS ITS OWN REGION, his note: a dark box bounding it so the
+     narration reads as a thing the run is saying rather than as more page. #}
+  <div style="background:var(--code-bg); border:1px solid var(--line);
+              border-radius:6px; padding:0.5rem 0.6rem; margin:0.15rem 0 0.6rem">
+    <div class="row" style="justify-content:space-between; align-items:center;
+                            gap:0.5rem; margin-bottom:0.35rem">
+      <span class="muted" style="font-size:0.78rem">Log</span>
+      {# SIMPLE OR VERBOSE, remembered. Every line was tagged with its level
+         when it was WRITTEN, so this only ever hides lines - it never has to
+         guess what a line is from how it reads. #}
+      <label class="muted" style="font-size:0.78rem; display:flex; gap:0.35rem;
+                                  align-items:center; cursor:pointer">
+        <input type="checkbox" id="rm-verbose"> every step
+      </label>
+    </div>
+    <ul id="rm-steps" class="mono" style="list-style:none; padding:0; margin:0;
+        font-size:0.82rem; max-height:16rem; overflow-y:auto"></ul>
+    <p class="muted" id="rm-hidden" style="margin:0.35rem 0 0; font-size:0.74rem;
+       display:none"></p>
+  </div>
   {# Destination is set per launcher on submit: reload for a run that changes
      the page you are on, a link for one whose output lives elsewhere. #}
   <p id="rm-done" style="display:none"><button type="button">Show the result</button></p>
   <p id="rm-err" style="display:none; color:var(--danger)"></p>
-  <p class="row"><button class="quiet"
+  {# `Close (keeps running)` is only true WHILE something is running. When the
+     launch was refused, or the run failed, or it finished, nothing is running
+     and the parenthesis is a lie - `rmClose()` sets the label to match. #}
+  <p class="row">
+    <button type="button" id="rm-confirm" style="display:none">Run it anyway</button>
+    <button class="quiet" id="rm-close"
       onclick="document.getElementById('run-modal').close(); rmStop()">Close (keeps running)</button>
     <a id="rm-link" class="muted" style="margin-left:auto; font-size:0.85rem"
        href="{{ wp }}/runs">Run details →</a></p>
@@ -1051,6 +1233,15 @@
 // --- Shared entity picker ---
 // Controls usually sit inside their .epick panel; a page header declares
 // data-epick-for="<panel id>" instead and reaches its list through that.
+
+// THE COST TABLE SHOWS ONE BACKEND. Rows carry their provider, so switching
+// is a filter rather than a reload — the estimate itself does not change.
+function ctBackend(sel) {
+  const table = sel.closest('label').nextElementSibling;
+  table.querySelectorAll('tr[data-backend]').forEach(r => {
+    r.hidden = r.dataset.backend !== sel.value;
+  });
+}
 function _epick(el) {
   const host = el.closest('[data-epick-for]');
   return host ? document.getElementById(host.dataset.epickFor) : el.closest('.epick');
@@ -1208,10 +1399,205 @@ async function llmSpeed(btn, pid) {
 
 let _wmpTimer = null;
 {{ fbar.filter_bar_js() }}
+{% import "_picker.html" as pk %}{{ pk.picker_js() }}
 // The ⋯ edge-action drawer, once. Three pages had hand-rolled versions and
 // only the newest one flipped the glyph and boxed its row, so the behaviour an
 // author saw depended on which page they were standing in. A host marks itself
 // with data-menu-host; the button names its drawer with data-menu.
+// ---- Citation marks. Hover to peek, click to pin (his ruling, 2026-09-01).
+// One delegated listener for the whole document, so a mark works wherever it
+// is rendered -- including markup written into the page after load, which is
+// how both queues and the Lite answer build their content.
+(function () {
+  if (window.wmCiteReady) return;      // content scripts run before this file
+  window.wmCiteReady = true;
+  var pop = null, pinned = false, timer = null, current = null;
+  var cache = {};
+
+  function el() {
+    if (pop) return pop;
+    pop = document.createElement('div');
+    pop.className = 'citepop';
+    pop.hidden = true;
+    pop.addEventListener('mouseleave', function () { if (!pinned) hide(); });
+    document.body.appendChild(pop);
+    return pop;
+  }
+
+  function hide() {
+    clearTimeout(timer);
+    pinned = false; current = null;
+    if (pop) pop.hidden = true;
+  }
+
+  function esc(t) {
+    return String(t == null ? '' : t).replace(/[&<>"]/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c];
+    });
+  }
+
+  function render(d, derived) {
+    if (d.gone) {
+      return '<div class="cp-head"><span class="cp-kind">' + esc(d.kind_label) +
+             '</span></div><p class="cp-ctx">This is no longer in the record.</p>';
+    }
+    var h = '<div class="cp-head"><span class="cp-kind">' + esc(d.kind_label) +
+            '</span><span class="cp-title">' + esc(d.title || d.label) + '</span>';
+    // ONE colour system for confidence, everywhere (his note, 2026-09-01):
+    // the same --band-* variables and t-<key> classes the fact appendix uses.
+    // And his earlier ruling holds here too -- an APPROVED row carries no
+    // confidence mark, because once he has ruled on a claim the score has done
+    // its job and a mark beside it competes with the claim itself.
+    if (d.band && d.status !== 'canon') {
+      h += '<span class="band-dot t-' + esc(d.band_key || 'unscored') +
+           '" role="img" aria-label="confidence: ' + esc(d.band) +
+           '" title="' + esc(d.band) + '"></span>' +
+           '<span class="cp-kind">' + esc(d.band) + '</span>';
+    }
+    if (d.status && d.status !== 'canon') {
+      h += '<span class="pill warn" style="font-size:0.72rem">' + esc(d.status) + '</span>';
+    }
+    h += '</div>';
+    if (d.quote) {
+      // The sentence WITH its neighbours, dimmed. A sentence read alone is
+      // easy to misjudge, and the two either side cost nothing.
+      h += '<blockquote>';
+      if (d.before) h += '<span class="cp-ctx">' + esc(d.before) + ' </span>';
+      h += '<span class="cp-cited">' + esc(d.quote) + '</span>';
+      if (d.after) h += '<span class="cp-ctx"> ' + esc(d.after) + '</span>';
+      h += '</blockquote>';
+    }
+    // WHAT WAS DERIVED, NOT WHAT WAS SAID (his note, 2026-09-03). The
+    // blockquote above is the manuscript's own words; this is what the
+    // pipeline worked out about them. It wears the dashed derived style so
+    // the difference is visible without knowing how the app works.
+    if (derived) {
+      h += '<div class="cp-derived"><span class="cp-derived-h">Derived</span>' +
+           '<span class="cp-derived-val">' + esc(derived) + '</span></div>';
+    }
+    if (d.meta && d.meta.length) {
+      h += '<div class="cp-meta">' + d.meta.map(esc).join(' · ') + '</div>';
+    }
+    if (d.source && d.source.quote) {
+      h += '<div class="cp-backs"><div class="cp-backs-h">Drawn from ' +
+           esc(d.source.label) + '</div><blockquote>' + esc(d.source.quote) +
+           '</blockquote></div>';
+    }
+    // WHAT THE RECORD HANGS OFF THIS SENTENCE. Without it a mark only proves a
+    // sentence exists, not that it says what the claim beside it says.
+    if (d.backs && d.backs.length) {
+      h += '<div class="cp-backs"><div class="cp-backs-h">What the record ' +
+           'draws from this sentence</div>';
+      d.backs.forEach(function (b) {
+        h += '<div class="cp-back"><span class="cite-g">' + esc(b.glyph) +
+             '</span><span>' + esc(b.text) + '</span></div>';
+      });
+      h += '</div>';
+    }
+    h += '<div class="cp-foot">';
+    if (d.href) h += '<a href="' + esc(d.href) + '">Open ' + esc(d.kind_label) + ' →</a>';
+    h += '<span class="cp-pin">' + (pinned ? 'click the mark again to close'
+                                           : 'click to keep open') + '</span>';
+    h += '</div>';
+    return h;
+  }
+
+  function place(a) {
+    var box = el(), r = a.getBoundingClientRect();
+    box.hidden = false;
+    var w = box.offsetWidth, h = box.offsetHeight;
+    var left = Math.min(Math.max(8, r.left + window.scrollX),
+                        window.scrollX + document.documentElement.clientWidth - w - 8);
+    // Above the mark when there is no room below, so a citation near the
+    // bottom of a long answer is still readable.
+    var below = r.bottom + 6 + h < window.innerHeight;
+    var top = below ? r.bottom + window.scrollY + 6
+                    : r.top + window.scrollY - h - 6;
+    // The shell's top bar is sticky, so a popup flipped above a mark near the
+    // top of the viewport landed UNDERNEATH the menu. Clamp beneath it.
+    top = Math.max(top, window.scrollY + 56);
+    box.style.left = left + 'px';
+    box.style.top = top + 'px';
+  }
+
+  function open(a) {
+    var key = a.getAttribute('data-cite'),
+        world = a.getAttribute('data-cite-world');
+    if (!key || !world) return;
+    current = a;
+    var box = el();
+    var derived = a.getAttribute('data-derived') || '';
+    if (cache[world + '/' + key]) {
+      box.innerHTML = render(cache[world + '/' + key], derived);
+      place(a);
+      return;
+    }
+    box.innerHTML = '<p class="cp-ctx">Loading…</p>';
+    place(a);
+    var parts = key.split(':');
+    fetch('/world/' + encodeURIComponent(world) + '/cite/' +
+          encodeURIComponent(parts[0]) + '/' + encodeURIComponent(parts[1]) + '.json')
+      .then(function (r) { return r.json(); })
+      .then(function (d) {
+        cache[world + '/' + key] = d;
+        if (current !== a) return;          // he moved on while it loaded
+        box.innerHTML = render(d, derived);
+        place(a);
+      })
+      .catch(function () {
+        if (current !== a) return;
+        box.innerHTML = '<p class="cp-ctx">Could not load this citation.</p>';
+      });
+  }
+
+  // THE PROVENANCE BLOCK IS ONE HOVER TARGET (his note, 2026-09-03: "so it
+  // visually reads as one thing"). Who said it and the sentence it was said
+  // in are one answer, so hovering either half opens the one popup — which
+  // carries both, with the derived half marked as derived.
+  function markAt(t) {
+    if (!t || !t.closest) return null;
+    var a = t.closest('a[data-cite]');
+    if (a) return a;
+    var block = t.closest('.prov');
+    return block ? block.querySelector('a[data-cite]') : null;
+  }
+  document.addEventListener('mouseover', function (e) {
+    var a = markAt(e.target);
+    if (!a || pinned) return;
+    clearTimeout(timer);
+    // A delay, or a paragraph full of marks flickers as the pointer crosses it.
+    timer = setTimeout(function () { open(a); }, 220);
+  });
+  document.addEventListener('mouseout', function (e) {
+    var a = markAt(e.target);
+    if (!a || pinned) return;
+    clearTimeout(timer);
+    timer = setTimeout(function () {
+      if (pop && !pop.matches(':hover') && !pinned) hide();
+    }, 180);
+  });
+  document.addEventListener('click', function (e) {
+    var a = e.target.closest && e.target.closest('a[data-cite]');
+    if (a) {
+      // The mark is a real link, so a middle-click or ctrl-click still opens
+      // the chapter. A plain click pins the popup instead of navigating.
+      if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
+      e.preventDefault();
+      if (pinned && current === a) { hide(); return; }
+      pinned = false;
+      open(a);
+      pinned = true;
+      if (pop) pop.innerHTML = pop.innerHTML.replace('click to keep open',
+                                                     'click the mark again to close');
+      return;
+    }
+    if (pinned && pop && !pop.contains(e.target)) hide();
+  });
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape') hide();
+  });
+})();
+
 function wmMenu(btn) {
   const host = btn.closest('[data-menu-host]');
   const d = host && host.querySelector(btn.dataset.menu || '.wm-drawer');
@@ -1237,6 +1623,37 @@ function wmProgress(title, sub) {
   d.showModal();
 }
 
+// ANYTHING THAT GOES TO THE SERVER SAYS SO (his ruling, 2026-09-02:
+// "everything that loads needs a loading modal"). Declarative, like
+// data-run-modal beside it, so a screen asks for the modal instead of each
+// form carrying its own onsubmit - eleven of those had been hand-written and
+// every new screen had to remember.
+//
+//   <form data-loading="Counting the names" data-loading-sub="No LLM call.">
+//   <a href="..." data-loading="Loading the cast list">
+//
+// A form that already carries data-run-modal is left alone: a RUN has its own
+// modal with a progress bar and a Stop, and two modals is one too many.
+document.addEventListener('submit', function (ev) {
+  const f = ev.target.closest && ev.target.closest('form[data-loading]');
+  if (!f || f.hasAttribute('data-run-modal') || ev.defaultPrevented) return;
+  wmProgress(f.dataset.loading, f.dataset.loadingSub || '');
+}, true);
+document.addEventListener('click', function (ev) {
+  const a = ev.target.closest && ev.target.closest('a[data-loading]');
+  // A modified click opens a new tab and leaves THIS page standing, so a
+  // modal here would sit over a page that never navigates.
+  if (!a || ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.button !== 0) return;
+  wmProgress(a.dataset.loading, a.dataset.loadingSub || '');
+});
+// A page restored from the back/forward cache keeps the DOM it was frozen
+// with - modal included - so it would come back showing a spinner for a load
+// that finished long ago.
+window.addEventListener('pageshow', function () {
+  const d = document.getElementById('wm-progress');
+  if (d && d.open) { clearInterval(_wmpTimer); d.close(); }
+});
+
 // Author Tools tabs (entity + group pages): one pane at a time (a pane with
 // data-join="<key>" shows alongside pane-<key>), last tab remembered per
 // browser under the zone's data-tabkey. Runs after the content block, so
@@ -1255,6 +1672,53 @@ function toolTab(key) {
     b.classList.toggle('active', b.dataset.tab === key));
   try { localStorage.setItem(zone.dataset.tabkey || 'wm-tool-tab', key); } catch (e) {}
 }
+// Infobox views: a tab shows its own rows and portraits; the arrows step
+// through a view's portraits. Delegated, so it works on any page with one.
+document.addEventListener('click', ev => {
+  const tab = ev.target.closest('.ib-tab');
+  if (tab) {
+    const box = tab.closest('.infobox');
+    box.querySelectorAll('.ib-tab').forEach(t => t.classList.toggle('on', t === tab));
+    box.querySelectorAll('[data-view]').forEach(el => {
+      el.hidden = el.dataset.view !== tab.dataset.ibview;
+    });
+    return;
+  }
+  const step = ev.target.closest('[data-ibstep]');
+  if (step) {
+    const figs = [...step.closest('.ib-plate').querySelectorAll('figure')];
+    const at = figs.findIndex(f => !f.hidden);
+    const next = (at + parseInt(step.dataset.ibstep, 10) + figs.length) % figs.length;
+    figs.forEach((f, i) => { f.hidden = i !== next; });
+  }
+});
+// The tools panel: open or closed, remembered per browser. A link to #tools
+// (the article's own contents list has one) opens it.
+function toolsPanel(open) {
+  document.body.classList.toggle('tools-open', !!open);
+  try { localStorage.setItem('wm-tools-open', open ? '1' : ''); } catch (e) {}
+  if (open && typeof fitTextarea === 'function')
+    document.querySelectorAll('#tools .tool-pane .fact-edit-form textarea')
+      .forEach(t => { if (t.offsetParent) fitTextarea(t); });
+}
+document.addEventListener('click', ev => {
+  const a = ev.target.closest('a[href="#tools"]');
+  if (a && document.getElementById('tools') && matchMedia('(min-width:1180px)').matches) {
+    ev.preventDefault();
+    toolsPanel(true);
+    document.querySelector('#tools .tools-close')?.focus({preventScroll:true});
+  }
+});
+document.addEventListener('keydown', ev => {
+  if (ev.key === 'Escape' && document.body.classList.contains('tools-open')
+      && !document.querySelector('dialog[open]')) toolsPanel(false);
+});
+(() => {
+  if (!document.getElementById('tools')) return;
+  let open = false;
+  try { open = localStorage.getItem('wm-tools-open') === '1'; } catch (e) {}
+  if (open || /^#(tools|tool-|pane-)/.test(location.hash)) toolsPanel(true);
+})();
 // Generation panes: keep the weights table pointed at the chosen model.
 function genPick() {
   const sel = document.querySelector('#gen-form select[name=model]');
@@ -1306,6 +1770,11 @@ document.addEventListener('click', ev => {
 // scan/refine-style runs report done/total/current — both shapes render.
 let _rmPoll = null, _rmTick = null;
 function rmStop() { clearInterval(_rmPoll); clearInterval(_rmTick); }
+// `running` is the only state where closing this leaves work behind.
+function rmClose(running) {
+  document.getElementById('rm-close').textContent =
+    running ? 'Close (keeps running)' : 'Close';
+}
 document.addEventListener('submit', async ev => {
   const form = ev.target.closest('form[data-run-modal]');
   if (!form || ev.defaultPrevented) return;   // a cancelled confirm stays cancelled
@@ -1314,7 +1783,11 @@ document.addEventListener('submit', async ev => {
   if (btn) btn.disabled = true;
   let data = null, ok = false;
   try {
-    const r = await fetch(form.action, { method: 'POST', body: new FormData(form),
+    const fd = new FormData(form);
+    // Set by "Run it anyway" below, and cleared here so the NEXT launch asks
+    // again - the preflight gate is per run, not a preference.
+    if (form.dataset.rmConfirm) { fd.set('confirm', 'true'); delete form.dataset.rmConfirm; }
+    const r = await fetch(form.action, { method: 'POST', body: fd,
       headers: { 'Accept': 'application/json' } });
     data = await r.json();
     ok = r.ok;
@@ -1330,7 +1803,49 @@ document.addEventListener('submit', async ev => {
   if (host && host.open) host.close();
   const modal = document.getElementById('run-modal');
   const errEl = document.getElementById('rm-err');
+  const go = document.getElementById('rm-confirm');
+  go.style.display = 'none';
   const steps = document.getElementById('rm-steps');
+  // SIMPLE OR VERBOSE. Levels are stamped when a line is written, so this is
+  // a filter and never a guess. An untagged line - anything logged before the
+  // levels existed - reads as detail, which is what the old log always was.
+  const vbox = document.getElementById('rm-verbose');
+  const hiddenNote = document.getElementById('rm-hidden');
+  const RM_VIEW_KEY = 'wm.runlog.verbose';
+  let rmLast = [];
+  try { vbox.checked = localStorage.getItem(RM_VIEW_KEY) === '1'; } catch (e) {}
+  function rmLevel(line) {
+    if (line.lv === 'headline' || line.lv === 'problem' || line.lv === 'detail')
+      return line.lv;
+    return line.err ? 'problem' : 'detail';
+  }
+  function rmShows(line) {
+    return vbox.checked || rmLevel(line) !== 'detail';
+  }
+  function rmPaint(lines) {
+    rmLast = lines || [];
+    const atBottom = steps.scrollTop + steps.clientHeight >= steps.scrollHeight - 8;
+    steps.innerHTML = '';
+    let hid = 0;
+    rmLast.forEach(line => {
+      if (!rmShows(line)) { hid++; return; }
+      const li = document.createElement('li');
+      // The head and the in-flight markers carry no timestamp; a bare 's'
+      // in front of them reads as a broken number.
+      li.textContent = (line.t === '' || line.t === undefined
+                        ? '' : line.t + 's  ') + line.msg;
+      if (line.err || rmLevel(line) === 'problem') li.style.color = 'var(--stale)';
+      steps.appendChild(li);
+    });
+    hiddenNote.textContent = hid + ' more step' + (hid === 1 ? '' : 's')
+      + ' — tick “every step” to see them';
+    hiddenNote.style.display = hid ? '' : 'none';
+    if (atBottom) steps.scrollTop = steps.scrollHeight;
+  }
+  vbox.onchange = () => {
+    try { localStorage.setItem(RM_VIEW_KEY, vbox.checked ? '1' : '0'); } catch (e) {}
+    rmPaint(rmLast);
+  };
   const bar = document.getElementById('rm-bar');
   document.getElementById('rm-title').textContent = form.dataset.runModal || 'Working…';
   document.getElementById('rm-timer').textContent = '';
@@ -1348,7 +1863,20 @@ document.addEventListener('submit', async ev => {
   bar.style.width = '0%';
   if (!ok || !data || !data.run_id) {
     errEl.textContent = (data && data.error) || 'Blocked';
+    // A run waiting to be confirmed is a QUESTION, not a failure. Answer it
+    // here: sending him back to the form behind the modal would mean
+    // re-picking the model, the profile and the chapter selection.
+    if (data && data.needs_confirm) {
+      go.style.display = '';
+      go.onclick = () => {
+        form.dataset.rmConfirm = '1';
+        go.style.display = 'none';
+        modal.close();
+        form.requestSubmit();
+      };
+    }
     errEl.style.display = '';
+    rmClose(false);                 // nothing was launched
     modal.showModal();
     return;
   }
@@ -1357,6 +1885,7 @@ document.addEventListener('submit', async ev => {
   doneBtn.onclick = () => { if (doneTo) location.href = doneTo; else location.reload(); };
   const est = data.est_seconds || 0, t0 = Date.now();
   let progressFrac = null;   // real done/total once the run reports one
+  rmClose(true);             // from here until it stops, closing leaves it going
   modal.showModal();
   _rmTick = setInterval(() => {
     const s = Math.floor((Date.now() - t0) / 1000);
@@ -1365,46 +1894,32 @@ document.addEventListener('submit', async ev => {
     if (progressFrac !== null) bar.style.width = Math.round(100 * progressFrac) + '%';
     else if (est) bar.style.width = Math.min(96, 100 * s / est) + '%';
   }, 1000);
-  let shown = 0;
   _rmPoll = setInterval(async () => {
     let st;
     try {
       st = await (await fetch('{{ wp }}/runs/' + data.run_id + '/status.json')).json();
     } catch (e) { return; }   // transient poll failure: try again next tick
     const d = st.detail || {};
-    if (Array.isArray(d.steps) && d.steps.length) {
-      for (; shown < d.steps.length; shown++) {
-        const li = document.createElement('li');
-        li.textContent = d.steps[shown].t + 's  ' + d.steps[shown].msg;
-        steps.appendChild(li);
-        steps.scrollTop = steps.scrollHeight;
-      }
-    } else if (d.total) {
+    // ONE NARRATION VOCABULARY (2026-09-03). A generate used to write
+    // `detail.steps` and a scan `detail.log` — the same list of lines under
+    // two names — so the run PAGE, which renders `log`, showed "No events
+    // yet" for the whole of an article. Everything narrates into `log` now
+    // and this branch reads it for both.
+    if (d.total) {
       progressFrac = Math.min(1, ((d.done || 0) + (d.failed || 0)) / d.total);
-      const atBottom = steps.scrollTop + steps.clientHeight >= steps.scrollHeight - 8;
-      steps.innerHTML = '';
-      const head = document.createElement('li');
-      head.textContent = (d.done || 0) + ' of ' + d.total + ' done'
+      // The running head and the in-flight markers are STATE, not log lines:
+      // they belong at both views, so they are prepended as headlines rather
+      // than filtered with the rest.
+      const head = {t: '', msg: (d.done || 0) + ' of ' + d.total + ' done'
         + (d.failed ? ' · ' + d.failed + ' failed' : '')
-        + (d.stage ? ' · ' + d.stage : '');
-      steps.appendChild(head);
-      // The run's own verbose log: per-chapter results with fact attribution,
-      // failures in place as they happen, and the ownership-stage lines.
-      (d.log || []).forEach(line => {
-        const li = document.createElement('li');
-        li.textContent = line.t + 's  ' + line.msg;
-        if (line.err) li.style.color = 'var(--stale)';
-        steps.appendChild(li);
-      });
-      (d.current || []).forEach(label => {
-        const li = document.createElement('li');
-        li.textContent = '⟳ ' + label;
-        steps.appendChild(li);
-      });
-      if (atBottom) steps.scrollTop = steps.scrollHeight;
+        + (d.stage ? ' · ' + d.stage : ''), lv: 'headline'};
+      const tail = (d.current || []).map(label =>
+        ({t: '', msg: '⟳ ' + label, lv: 'headline'}));
+      rmPaint([head].concat(d.log || []).concat(tail));
     }
     if (st.status !== 'running') {
       rmStop();
+      rmClose(false);
       bar.style.width = '100%';
       if (st.status === 'done') {
         document.getElementById('rm-done').style.display = '';
@@ -1442,6 +1957,33 @@ document.addEventListener('click', async ev => {
   } catch (e) { /* leave the badge as it was */ }
   delete b.dataset.busy;
 });
+// The per-column pin, saved the same way. A pin is one field of one row, so
+// nothing else on the page has to change when it flips.
+document.addEventListener('click', async ev => {
+  const b = ev.target.closest('.pin');
+  if (!b || b.dataset.busy) return;
+  b.dataset.busy = '1';
+  try {
+    const r = await fetch('{{ wp }}/pin', {
+      method: 'POST', headers: { accept: 'application/json' },
+      body: new URLSearchParams({ table: b.dataset.table,
+                                  item_id: b.dataset.id,
+                                  column: b.dataset.column }),
+    });
+    const data = await r.json();
+    if (data.ok) {
+      b.classList.toggle('on', data.pinned);
+      b.textContent = data.pinned ? '📌' : '📍';
+      b.setAttribute('aria-pressed', data.pinned ? 'true' : 'false');
+      b.title = data.pinned
+        ? data.label + ' is pinned: the LLM may change everything else on '
+          + 'this row and not this. Click to release it.'
+        : 'Pin ' + data.label + ' so no scan or proposal can change it. '
+          + 'Everything else on the row stays open.';
+    }
+  } catch (e) { /* leave the pin as it was */ }
+  delete b.dataset.busy;
+});
 {% endif %}
 </script>
 {% if has_world %}
@@ -1456,14 +1998,12 @@ let qsItems = null, qsSel = 0;
 const QS_PAGES = [
   {% if has_world %}
   {% for g in nav_groups if g.world %}{% for it in g["items"] %}
-  {% if not reader_mode or it.reader %}{name:{{ it.get('qs', it.label) | tojson }}, url:'{{ wp ~ it.path }}', kind:'page'},{% endif %}
+  {name:{{ it.get('qs', it.label) | tojson }}, url:'{{ wp ~ it.path }}', kind:'page'},
   {% endfor %}{% endfor %}
   {% endif %}
-  {% if not reader_mode %}
   {% for g in nav_groups if not g.world %}{% for it in g["items"] %}
   {name:{{ it.get('qs', it.label) | tojson }}, url:'{{ it.path }}', kind:'page'},
   {% endfor %}{% endfor %}
-  {% endif %}
 ];
 async function qsOpen() {
   qs.showModal();
@@ -1705,8 +2245,18 @@ qs && qs.addEventListener('click', ev => { if (ev.target === qs) qs.close(); });
     line(foot, 'wm-run-t', t);
     a.append(foot);
 
-    // What it is chewing on right now.
-    (r.current || []).forEach(label => {
+    // What it is chewing on right now. `current` is the old pipeline's list
+    // of in-flight chapters; `stage` is the new one's narration. The head says
+    // how far along the RUN is, this says what it is DOING - two lines both
+    // reading "Scanning Monster Girls" said nothing twice.
+    const cur = (r.current || []);
+    if (!cur.length && r.stage && r.total) {
+      const c = document.createElement('span');
+      c.className = 'wm-run-cur';
+      c.textContent = '⟳ ' + r.stage;
+      a.append(c);
+    }
+    cur.forEach(label => {
       const c = document.createElement('span');
       c.className = 'wm-run-cur';
       c.textContent = '\u27F3 ' + label;

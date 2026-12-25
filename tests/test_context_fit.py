@@ -1,4 +1,4 @@
-"""Fitting a prose prompt into the backend's context window.
+﻿"""Fitting a prose prompt into the backend's context window.
 
 The ladder degrades the cheapest thing first and the author's record last: fit
 as-is (free, and what almost every entity does), else digest the scenes
@@ -10,18 +10,28 @@ the number BEFORE it builds anything.
 """
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import wikimatica.db as db
 
 db.DB_PATH = Path(tempfile.mkdtemp()) / "t.db"
 db.init()
+# CALL LOGS GO TO A TEMP DIR TOO (2026-09-06): a real provider class logs
+# every complete(), and without this the suite wrote hundreds of test
+# records into the developer's live call_logs/ - crowding out the evidence
+# of his own runs at LOG_KEEP. Same discipline as DB_PATH, same reason.
+from wikimatica.providers import base as _pbase_iso  # noqa: E402
+
+_pbase_iso.LOG_DIR = Path(tempfile.mkdtemp()) / "call_logs"
 
 from wikimatica import ai, budget, pages
+import _fakecall as fakecall  # noqa: E402
 from wikimatica.providers import base
 from wikimatica.providers.anthropic_api import AnthropicApiProvider
 from wikimatica.providers.claude_cli import ClaudeCliProvider
@@ -46,7 +56,7 @@ assert OpenAICompatProvider({"base_url": "https://openrouter.ai/api/v1",
                              "num_ctx": 8000}).context_limit() == 8000
 
 # The API and CLI backends answer PER MODEL. They used to answer None, which
-# reads as "do not restructure the prompt" — so the whole ladder below, the
+# reads as "do not restructure the prompt" â€” so the whole ladder below, the
 # scene digests and the small-window mandate were dead code on three of the
 # four provider families and only Ollama ever exercised them.
 anth = AnthropicApiProvider({})
@@ -74,7 +84,7 @@ assert AnthropicApiProvider(
     {"context_limits": {"claude-haiku-4-5": "big"}}
 ).context_limit("claude-haiku-4-5") == 200_000
 # agent_cli could be proxying to anything, so None is the honest answer there
-# and it still switches the ladder off — DECLINED on purpose, which is not
+# and it still switches the ladder off â€” DECLINED on purpose, which is not
 # the same as never considered.
 from wikimatica.providers.agent_cli import AgentCliProvider  # noqa: E402
 
@@ -140,36 +150,50 @@ def fake(prompt, model, timeout=600, **kwargs):
              "relationships": [], "obsolete_fact_ids": []}, usage)
 
 scene = dict(picked[0])
-with patch("wikimatica.ai.call_json", side_effect=fake):
+with fakecall.patched(fake):
     first, cached = pages.scene_digest(con, None, e, scene, "m")
     assert not cached and len(digest_calls) == 1
     again, cached2 = pages.scene_digest(con, None, e, scene, "m")
 assert cached2 and again == first, (again, first)
 assert len(digest_calls) == 1, "a cache hit must not call the model"
-# Editing a fact the scene backs changes the key, so the digest is remade.
+# A DIFFERENT FACT SELECTION REUSES THE DIGEST. His ruling of 2026-09-01, and
+# the whole reason generation was unusable on a local backend: `rank_facts` is
+# a model call, so it picks a different set every run, and while the facts were
+# part of the key that meant a different key, a miss, and â€” because the table
+# is UNIQUE per (entity, chapter, scene) â€” an OVERWRITE of the row the previous
+# attempt had just paid for. Measured on a 184-fact entity: 10 hits in 31
+# scenes, against a cache written twenty minutes earlier. Thirty-one silent
+# local calls per attempt, for ever.
 scene["facts"] = [{"id": scene["facts"][0]["id"], "statement": "Kaeli did something else."}]
-with patch("wikimatica.ai.call_json", side_effect=fake):
-    remade, cached3 = pages.scene_digest(con, None, e, scene, "m")
-assert not cached3 and len(digest_calls) == 2, "an edited fact must invalidate"
+with fakecall.patched(fake):
+    reused, cached3 = pages.scene_digest(con, None, e, scene, "m")
+assert cached3 and len(digest_calls) == 1, \
+    "a re-ranked fact set must REUSE the digest, not pay for it again"
+assert reused == first, (reused, first)
+# The manuscript still invalidates it: that is what the digest compresses.
+scene["text"] = scene["text"] + " And then the archive burned."
+with fakecall.patched(fake):
+    remade, cached4 = pages.scene_digest(con, None, e, scene, "m")
+assert not cached4 and len(digest_calls) == 2, "edited manuscript must invalidate"
 assert con.execute("SELECT COUNT(*) n FROM scene_digests WHERE entity_id=1 "
                    "AND chapter_id=1 AND scene_ix=?",
                    (scene["scene_ix"],)).fetchone()["n"] == 1, \
     "the stale digest is replaced, not accumulated"
 con.execute("DELETE FROM scene_digests")
 con.commit()
-print("scene digest caches on its source, invalidates on edit OK")
+print("scene digest keys on its source text, survives a re-rank OK")
 
 # --- a window that fits changes nothing ------------------------------------
 digest_calls.clear()
 with patch("wikimatica.ai.context_limit", return_value=200_000), \
-     patch("wikimatica.ai.call_json", side_effect=fake):
+     fakecall.patched(fake):
     pages.generate_prose(con, None, 1, "m")
 assert not digest_calls, "a prompt that fits must never pay for a digest"
 assert not con.execute("SELECT 1 FROM flags WHERE kind='context'").fetchone()
 # An unknown window is treated the same way: do not restructure what we cannot measure.
 digest_calls.clear()
 with patch("wikimatica.ai.context_limit", return_value=None), \
-     patch("wikimatica.ai.call_json", side_effect=fake):
+     fakecall.patched(fake):
     pages.generate_prose(con, None, 1, "m")
 assert not digest_calls, "an unknown window must not trigger digesting"
 print("fits, or unmeasurable: no digest calls OK")
@@ -185,7 +209,7 @@ def fake_capture(prompt, model, timeout=600, **kwargs):
     return out
 
 with patch("wikimatica.ai.context_limit", return_value=2400), \
-     patch("wikimatica.ai.call_json", side_effect=fake_capture):
+     fakecall.patched(fake_capture):
     pages.generate_prose(con, None, 1, "m")
 assert digest_calls, "an oversized prompt must digest the scenes"
 final = page_prompts[-1]
@@ -200,12 +224,64 @@ assert not con.execute("SELECT 1 FROM flags WHERE kind='context'").fetchone(), \
     "digesting loses nothing, so it must not raise the context flag"
 print("oversized: scenes digested, all facts kept, no flag OK")
 
+# --- the digest loop narrates, and can be stopped --------------------------
+# Both were absent, and together they are what "generation hangs" meant: the
+# loop is one sequential call per scene, said nothing between them, and the
+# run's stop flag was checked only BETWEEN entities. On a 24B that is ten
+# minutes of blank screen with no way out but killing the in-flight process,
+# which reported the page as FAILED rather than stopped.
+con.execute("DELETE FROM scene_digests")
+con.commit()
+digest_calls.clear()
+notes = []
+with patch("wikimatica.ai.context_limit", return_value=2400), \
+     fakecall.patched(fake_capture):
+    pages.generate_prose(con, None, 1, "m", progress=notes.append)
+headline = [n for n in notes if "to write, one model call each" in n]
+assert headline, f"the loop must say what it is about to spend: {notes}"
+per_scene = [n for n in notes if n.startswith("Digesting scene ")]
+assert len(per_scene) == len(digest_calls), \
+    f"one progress line per cold digest: {len(per_scene)} vs {len(digest_calls)}"
+assert per_scene[0].startswith("Digesting scene 1 of "), per_scene[0]
+
+# A warm cache says so, and costs nothing.
+digest_calls.clear()
+notes.clear()
+with patch("wikimatica.ai.context_limit", return_value=2400), \
+     fakecall.patched(fake_capture):
+    pages.generate_prose(con, None, 1, "m", progress=notes.append)
+assert not digest_calls, "a warm cache must not call the model"
+assert any("all already cached" in n for n in notes), notes
+
+# Stop drops out of the loop rather than running to the end of the scenes.
+con.execute("DELETE FROM scene_digests")
+con.commit()
+digest_calls.clear()
+stop = threading.Event()
+def fake_stopping(prompt, model, timeout=600, **kwargs):
+    out = fake_capture(prompt, model, timeout, **kwargs)
+    if prompt.startswith("You are compressing ONE scene"):
+        stop.set()          # the author presses STOP during the first digest
+    return out
+with patch("wikimatica.ai.context_limit", return_value=2400), \
+     fakecall.patched(fake_stopping):
+    try:
+        pages.generate_prose(con, None, 1, "m", stop=stop)
+        raise AssertionError("a stopped run must not finish the page")
+    except ai.ClaudeError as exc:
+        assert "run stopped" in str(exc), exc
+assert len(digest_calls) == 1, \
+    f"stop must be seen between calls, not after all of them: {len(digest_calls)}"
+con.execute("DELETE FROM scene_digests")
+con.commit()
+print("the digest loop narrates per scene and stops on request OK")
+
 # --- a tiny window still produces a page: the ask bends, the record does not -
 digest_calls.clear()
 page_prompts.clear()
 notes = []
 with patch("wikimatica.ai.context_limit", return_value=1750), \
-     patch("wikimatica.ai.call_json", side_effect=fake_capture):
+     fakecall.patched(fake_capture):
     pages.generate_prose(con, None, 1, "m", progress=notes.append)
 final = page_prompts[-1]
 assert "Kaeli" in con.execute(
@@ -241,14 +317,14 @@ db.set_setting(con, "length_ignores_window", "1")
 page_prompts.clear()
 notes = []
 with patch("wikimatica.ai.context_limit", return_value=LIMIT), \
-     patch("wikimatica.ai.call_json", side_effect=fake_capture):
+     fakecall.patched(fake_capture):
     pages.generate_prose(con, None, 1, "m", progress=notes.append)
 forced = page_prompts[-1]
 
 db.set_setting(con, "length_ignores_window", "0")
 page_prompts.clear()
 with patch("wikimatica.ai.context_limit", return_value=LIMIT), \
-     patch("wikimatica.ai.call_json", side_effect=fake_capture):
+     fakecall.patched(fake_capture):
     pages.generate_prose(con, None, 1, "m")
 normal = page_prompts[-1]
 
@@ -268,7 +344,7 @@ print("length_ignores_window keeps the ask, warns, prompt still bounded OK")
 # --- the flag describes the CURRENT page, so a clean regeneration clears it -
 digest_calls.clear()
 with patch("wikimatica.ai.context_limit", return_value=200_000), \
-     patch("wikimatica.ai.call_json", side_effect=fake):
+     fakecall.patched(fake):
     pages.generate_prose(con, None, 1, "m")
 assert not con.execute("SELECT 1 FROM flags WHERE kind='context'").fetchone(), \
     "regenerating with room must clear the standing context flag"

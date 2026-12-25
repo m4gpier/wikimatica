@@ -42,5 +42,5 @@ assert con.execute("SELECT COUNT(*) n FROM relationships").fetchone()["n"] == 0,
     "self-links must be rejected"
 
 page = c.get("/world/1/entity/1")
-assert "Add relationship" in page.text and "rel-types" in page.text
+assert "Add relationship" in page.text and 'data-name="type"' in page.text
 print("relationship editor OK: add, update, delete, self-link guard, render")

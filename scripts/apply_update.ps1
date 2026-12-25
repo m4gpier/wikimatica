@@ -69,12 +69,30 @@ if (Test-AppUp) {
 # without the matching database is not a rollback at all.
 $plan    = Get-Content $pending -Raw | ConvertFrom-Json
 $oldVer  = & $python -c "import wikimatica,sys; sys.stdout.write(wikimatica.__version__)"
-$dbFile  = Join-Path $Root 'wikimatica.db'
-$dbCopy  = Join-Path $Root "backups\pre-update-$oldVer.db"
-if (Test-Path $dbFile) {
-    New-Item -ItemType Directory -Force (Join-Path $Root 'backups') | Out-Null
-    Copy-Item $dbFile $dbCopy -Force
-    Say "Database copied to $dbCopy"
+# BOTH NAMES THE RECORD HAS HAD. From 1.0.0 it lives in wikimatica-next.db;
+# 0.3.0 and earlier kept it in wikimatica.db, which later versions read once
+# and never change. This copied only the earlier name, so an update from
+# 1.0.0 onwards would have had no database to put back.
+$dbCopies = @{}
+foreach ($name in @('wikimatica-next.db', 'wikimatica.db')) {
+    $dbFile = Join-Path $Root $name
+    if (Test-Path $dbFile) {
+        New-Item -ItemType Directory -Force (Join-Path $Root 'backups') | Out-Null
+        $dbCopy = Join-Path $Root "backups\pre-update-$oldVer-$name"
+        Copy-Item $dbFile $dbCopy -Force
+        # Its write-ahead log goes with it. After a clean shutdown there is
+        # none; after a crash it holds the newest writes, and a copy of the
+        # main file alone would be a copy of an older database.
+        foreach ($side in @('-wal', '-shm')) {
+            if (Test-Path ($dbFile + $side)) {
+                Copy-Item ($dbFile + $side) ($dbCopy + $side) -Force
+            } else {
+                Remove-Item ($dbCopy + $side) -Force -ErrorAction SilentlyContinue
+            }
+        }
+        $dbCopies[$dbCopy] = $dbFile
+        Say "Database copied to $dbCopy"
+    }
 }
 
 Say "Applying version $($plan.version)..."
@@ -118,9 +136,19 @@ with zipfile.ZipFile(r'$($codeZip.FullName)') as zf:
 "@
     Say "Restored the previous code from $($codeZip.Name)"
 }
-if (Test-Path $dbCopy) {
+foreach ($dbCopy in $dbCopies.Keys) {
+    $dbFile = $dbCopies[$dbCopy]
     Copy-Item $dbCopy $dbFile -Force
-    Say 'Restored the database from before the update.'
+    # A write-ahead log left by the version that did not start belongs to a
+    # database that has just been replaced, so it goes; the one that was
+    # copied with the database comes back.
+    foreach ($side in @('-wal', '-shm')) {
+        Remove-Item ($dbFile + $side) -Force -ErrorAction SilentlyContinue
+        if (Test-Path ($dbCopy + $side)) {
+            Copy-Item ($dbCopy + $side) ($dbFile + $side) -Force
+        }
+    }
+    Say "Restored $(Split-Path -Leaf $dbFile) from before the update."
 }
 Start-Process -FilePath (Join-Path $Root 'start.bat') -WorkingDirectory $Root
 Say 'The previous version has been put back and restarted.'

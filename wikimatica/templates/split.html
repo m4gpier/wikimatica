@@ -1,11 +1,10 @@
 {% extends "base.html" %}
-{% block title %}Split {{ entity.name }} · {{ world.name }}{% endblock %}
+{% block title %}Split {{ entity.name | named }} · {{ world.name }}{% endblock %}
 {% block content %}
-<p class="breadcrumb"><a href="/world/{{ world.id }}/entity/{{ entity.id }}">← {{ entity.name }}</a></p>
-<h1>Split {{ entity.name }}</h1>
-<p class="muted">Define one or more new entities, then deal out the facts. The classic
-case: one name turns out to be several characters (Julia → Pinklia, Bluelia, Greylia).
-Everything is one form — nothing changes until you press Apply at the bottom.</p>
+<p class="breadcrumb"><a href="/world/{{ world.id }}/entity/{{ entity.id }}">← {{ entity.name | named }}</a></p>
+<h1>Split {{ entity.name | named }}</h1>
+<p class="muted">Make the new entries, then deal out names, facts and relationships.
+Nothing changes until Apply. A new entry with nothing dealt to it is a related entry.</p>
 
 <form method="post" action="/world/{{ world.id }}/entity/{{ entity.id }}/split">
 <div class="card">
@@ -16,8 +15,14 @@ Everything is one form — nothing changes until you press Apply at the bottom.<
       <input type="text" name="new_name_{{ i }}" placeholder="Name" size="18"
              oninput="splitSync()">
       <select name="new_type_{{ i }}">
-        {% for t in etypes %}
-        <option value="{{ t }}" {{ 'selected' if t == entity.type }}>{{ t }}</option>
+        {% for t, label in etypes %}
+        <option value="{{ t }}" {{ 'selected' if t == entity.type }}>{{ label }}</option>
+        {% endfor %}
+      </select>
+      <select name="new_tie_{{ i }}" title="How the new entry stands to {{ entity.name | named }}. Nothing is shared across it: facts and mentions stay separate.">
+        <option value="">Unrelated</option>
+        {% for t in identity_ties %}
+        <option value="{{ t.id }}">{{ t.label }} {{ entity.name | named }}</option>
         {% endfor %}
       </select>
       <input type="text" name="new_aliases_{{ i }}" placeholder="Aliases, comma-separated"
@@ -30,32 +35,58 @@ Everything is one form — nothing changes until you press Apply at the bottom.<
   <button type="button" class="quiet" onclick="splitAddRow()">＋ another entity</button>
 </div>
 
+{% if own_aliases %}
+<div class="card">
+  <h2 style="margin-top:0">2 · Names</h2>
+  <div class="overflow"><table>
+    <tr><th>Name</th><th>Used</th><th style="min-width:11rem">Goes to</th></tr>
+    {% for a in own_aliases %}
+    <tr>
+      <td>{{ a.alias | named }}</td>
+      <td class="muted">{{ a.scope }}</td>
+      <td><select name="alias_assign_{{ a.id }}" class="split-assign">
+        <option value="">Keep with {{ entity.name | named }}</option>
+      </select></td>
+    </tr>
+    {% endfor %}
+  </table></div>
+</div>
+{% endif %}
+
 <div class="card">
   <div class="row">
-    <h2 style="margin:0">2 · Deal out the facts</h2>
+    <h2 style="margin:0">3 · Facts</h2>
     <button type="button" class="quiet" onclick="splitAuto()"
       title="Assign every fact whose text mentions a new entity's name or alias">
       Auto-assign by name</button>
     <span class="muted" id="split-count"></span>
   </div>
-  <p class="muted" style="margin:0.3rem 0">Facts currently on {{ entity.name }}
+  <div class="row" style="margin-top:0.5rem; gap:0.4rem">
+    <span class="muted">Chapters</span>
+    <input type="number" id="split-from" min="0" style="width:4.5rem" placeholder="from">
+    <input type="number" id="split-to" min="0" style="width:4.5rem" placeholder="to">
+    <select id="split-range-to" class="split-assign"><option value="">Keep</option></select>
+    <button type="button" class="quiet" onclick="splitRange()"
+      title="Assign every fact from these chapters">Assign range</button>
+  </div>
+  <p class="muted" style="margin:0.3rem 0">Facts currently on {{ entity.name | named }}
     ({{ own_facts | length }}){% if other_facts %} plus {{ other_facts | length }}
     text-matched fact(s) from other entities{% endif %}. "Keep" leaves a fact where it is.</p>
   <div class="overflow"><table>
     <tr><th>Ch</th><th>Fact</th><th>Owner</th><th style="min-width:11rem">Goes to</th></tr>
     {% for f in own_facts %}
-    <tr>
-      <td class="mono">{{ f.ordinal or '?' }}</td>
+    <tr data-ch="{{ f.ordinal or '' }}">
+      <td class="mono">{{ chapter_no(f) if f.ordinal else '?' }}</td>
       <td class="fact-text">{{ f.statement }}</td>
-      <td class="muted">{{ entity.name }}</td>
+      <td class="muted">{{ entity.name | named }}</td>
       <td><select name="fact_assign_{{ f.id }}" class="split-assign">
-        <option value="">Keep with {{ entity.name }}</option>
+        <option value="">Keep with {{ entity.name | named }}</option>
       </select></td>
     </tr>
     {% endfor %}
     {% for f in other_facts %}
-    <tr>
-      <td class="mono">{{ f.ordinal or '?' }}</td>
+    <tr data-ch="{{ f.ordinal or '' }}">
+      <td class="mono">{{ chapter_no(f) if f.ordinal else '?' }}</td>
       <td class="fact-text">{{ f.statement }}</td>
       <td class="muted">{{ f.owner }}</td>
       <td><select name="fact_assign_{{ f.id }}" class="split-assign">
@@ -68,16 +99,15 @@ Everything is one form — nothing changes until you press Apply at the bottom.<
 
 {% if rels %}
 <div class="card">
-  <h2 style="margin-top:0">3 · Relationships <span class="muted" style="font-size:0.85rem">
-    (optional — move a dynamic that really belongs to a new entity)</span></h2>
+  <h2 style="margin-top:0">4 · Relationships</h2>
   <div class="overflow"><table>
     <tr><th>With</th><th>Type</th><th style="min-width:11rem">Belongs to</th></tr>
     {% for r in rels %}
     <tr>
-      <td>{{ r.other_name }}</td>
+      <td>{{ r.other_name | named }}</td>
       <td>{{ r.type }}{% if r.note %} <span class="muted">({{ r.note }})</span>{% endif %}</td>
       <td><select name="rel_assign_{{ r.id }}" class="split-assign">
-        <option value="">Keep with {{ entity.name }}</option>
+        <option value="">Keep with {{ entity.name | named }}</option>
       </select></td>
     </tr>
     {% endfor %}
@@ -87,8 +117,7 @@ Everything is one form — nothing changes until you press Apply at the bottom.<
 
 <div class="row">
   <button>Apply split</button>
-  <span class="muted">Creates the entities, moves the chosen facts, rewires
-    relationships, and reindexes mentions.</span>
+  <span class="muted">Creates the entries, moves what was dealt, recounts mentions.</span>
 </div>
 </form>
 
@@ -149,8 +178,21 @@ function splitAuto() {
   });
   splitCount();
 }
+function splitRange() {
+  const from = parseInt(document.getElementById('split-from').value, 10);
+  const to = parseInt(document.getElementById('split-to').value, 10);
+  const goes = document.getElementById('split-range-to').value;
+  if (isNaN(from) && isNaN(to)) return;
+  document.querySelectorAll('tr[data-ch]').forEach(tr => {
+    const ch = parseInt(tr.dataset.ch, 10);
+    const sel = tr.querySelector('.split-assign');
+    if (isNaN(ch) || !sel) return;
+    if ((isNaN(from) || ch >= from) && (isNaN(to) || ch <= to)) sel.value = goes;
+  });
+  splitCount();
+}
 function splitCount() {
-  const n = [...document.querySelectorAll('.split-assign')].filter(s => s.value !== '').length;
+  const n = [...document.querySelectorAll('.split-assign[name]')].filter(s => s.value !== '').length;
   document.getElementById('split-count').textContent = n ? n + ' assigned' : '';
 }
 document.addEventListener('change', ev => {

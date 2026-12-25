@@ -5,7 +5,21 @@ import sqlite3
 import time
 from pathlib import Path
 
-DB_PATH = Path(__file__).resolve().parent.parent / "wikimatica.db"
+# THE APP RUNS ON ONE DATABASE, and it is the rebuilt one (2026-08-30).
+#
+# His call: *"we don't want ANYTHING in the current app to point to the old
+# app."* This module keeps its own schema and its own queries - the wiki, the
+# queue, the entity pages and the settings all still speak it - but they now
+# speak it to `wikimatica-next.db`. The two schemas overlap on 27 tables; the
+# rebuilt one carries three legacy columns for the rest (db_next.LEGACY_COLUMNS)
+# and `db.init()`'s own ALTER block supplies `authority` and `curated`.
+#
+# `wikimatica.db` IS DELIBERATELY LEFT ON DISK, untouched, so the OLD release
+# still opens it. Nothing in this app reads it any more.
+#
+# Rehearsed before it was done: 47 of 47 routes answered on the merged file.
+DB_PATH = Path(__file__).resolve().parent.parent / "wikimatica-next.db"
+LEGACY_DB_PATH = Path(__file__).resolve().parent.parent / "wikimatica.db"
 BACKUP_KEEP = 10
 
 
@@ -85,6 +99,89 @@ def backup(label: str = "") -> Path | None:
             f.unlink(missing_ok=True)
     return dest
 
+# THE NOTE KINDS, once. The list was written out in this schema's CHECK,
+# twice in `notes.html` and again in `entity.html` — four copies, and a kind
+# the schema accepts that a form does not offer is a note that cannot be
+# filed by hand. `inbox` leads because it is what an unfiled note is.
+# BUILT-IN KINDS A WORLD MAY SWITCH OFF. A new world starts with the five
+# that fit any book; species is offered where the book has them. A world made
+# before this existed has no stored choice and keeps all six.
+OPTIONAL_KINDS = ("species",)
+
+
+def kinds_off(con: sqlite3.Connection, world_id: int) -> set[str]:
+    """Optional built-in kinds this world has switched off. A kind the world
+    already holds an entity of is never off: no row is left without its kind."""
+    row = con.execute("SELECT value FROM settings WHERE key=?",
+                      (f"kinds_off:{world_id}",)).fetchone()
+    if not row:
+        return set()
+    try:
+        off = {k for k in json.loads(row["value"]) if k in OPTIONAL_KINDS}
+    except (TypeError, ValueError):
+        return set()
+    if off:
+        marks = ",".join("?" * len(off))
+        off -= {r["type"] for r in con.execute(
+            f"SELECT DISTINCT type FROM entities WHERE world_id=? "
+            f"AND type IN ({marks})", (world_id, *off))}
+    return off
+
+
+def set_kind(con: sqlite3.Connection, world_id: int, kind: str,
+             on: bool) -> None:
+    if kind not in OPTIONAL_KINDS:
+        return
+    row = con.execute("SELECT value FROM settings WHERE key=?",
+                      (f"kinds_off:{world_id}",)).fetchone()
+    try:
+        off = set(json.loads(row["value"])) if row else set()
+    except (TypeError, ValueError):
+        off = set()
+    off = (off - {kind}) if on else (off | {kind})
+    con.execute(
+        "INSERT INTO settings (key, value) VALUES (?, ?) "
+        "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+        (f"kinds_off:{world_id}", json.dumps(sorted(off))))
+
+
+def new_world_defaults(con: sqlite3.Connection, world_id: int) -> None:
+    """What a world made from now on starts with: the five default kinds."""
+    for kind in OPTIONAL_KINDS:
+        set_kind(con, world_id, kind, False)
+
+
+# HOW ONE MANUSCRIPT STANDS TO ANOTHER IN STORY TIME. Reading order is the
+# stories' and works' own `ord`; this is the other order, and both sort
+# mechanically. '' and `independent` leave a manuscript where it is read.
+WORK_RELATIONS = (
+    ("", "No relationship"),
+    ("continuation", "Continuation of"),
+    ("prequel", "Prequel to"),
+    ("parallel", "Parallel to"),
+    ("independent", "Independent story"),
+)
+
+
+# What a chapter is for. Generation reads the first two; the story's order,
+# first appearances and the timeline use only the first.
+CHAPTER_ROLES = (("manuscript", "Manuscript"),
+                 ("reference", "Reference material"),
+                 ("excluded", "Excluded"))
+
+
+def chapter_no(row) -> str:
+    """A chapter's number as the manuscript gives it, else its position."""
+    try:
+        label = row["label"]
+    except (KeyError, IndexError, TypeError):
+        label = ""
+    return str(label or row["ordinal"])
+
+
+NOTE_TYPES = ("inbox", "intent", "misdirection", "planned", "retcon",
+              "disambiguation")
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS worlds (
     id INTEGER PRIMARY KEY,
@@ -108,7 +205,10 @@ CREATE TABLE IF NOT EXISTS works (
     title TEXT NOT NULL,
     source_path TEXT,
     ord INTEGER NOT NULL DEFAULT 0,
-    content_hash TEXT
+    content_hash TEXT,
+    relation TEXT NOT NULL DEFAULT '',
+    relation_to INTEGER,
+    relation_at TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS chapters (
     id INTEGER PRIMARY KEY,
@@ -119,7 +219,9 @@ CREATE TABLE IF NOT EXISTS chapters (
     content_hash TEXT,
     last_extracted_hash TEXT,
     story_day REAL,
-    story_day_curated INTEGER NOT NULL DEFAULT 0
+    story_day_curated INTEGER NOT NULL DEFAULT 0,
+    role TEXT NOT NULL DEFAULT 'manuscript',
+    label TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS entities (
     id INTEGER PRIMARY KEY,
@@ -191,6 +293,8 @@ CREATE TABLE IF NOT EXISTS facts (
     entity_id INTEGER NOT NULL REFERENCES entities(id),
     chapter_id INTEGER REFERENCES chapters(id),
     statement TEXT NOT NULL,
+    property TEXT NOT NULL DEFAULT '',
+    value TEXT NOT NULL DEFAULT '',
     status TEXT NOT NULL DEFAULT 'canon' CHECK(status IN ('canon','obsolete','flagged')),
     model TEXT,
     created_at REAL,
@@ -397,6 +501,12 @@ CREATE INDEX IF NOT EXISTS idx_token_log_time ON token_log(created_at);
 """
 
 DEFAULT_SETTINGS = {
+    # '' = not yet decided; 'carried' | 'fresh' once the carry-over screen
+    # (the 0.3 -> 0.4 database handover) has been answered. See scan.carry_pending.
+    "carry_choice": "",
+    # {world_id: [source paths]} of manuscripts DELETED from the wiki whose
+    # files stay on disk - the folder sync skips them. ingest.work_ignores.
+    "work_ignores": "{}",
     "window_hours": "5",
     "window_capacity_tokens": "2000000",
     "cap_percent": "20",
@@ -446,6 +556,10 @@ DEFAULT_SETTINGS = {
     "prune_runs_min": "25",
     "prune_tokens_days": "180",
     "prune_call_logs_days": "30",
+    # Successful call logs kept on disk. Failed ones are never pruned by
+    # either rule — see providers.base.LOG_KEEP for why the old flat 300 lost
+    # the evidence of every real run.
+    "prune_call_logs_keep": "2000",
     "prune_backups_keep": "10",
 
     # Updates (item 8). The check is ON by default with no setup prompt: the
@@ -456,6 +570,27 @@ DEFAULT_SETTINGS = {
     "update_check_enabled": "1",
     "update_channel": "notable",
     "update_state": "",
+
+    # The story-clock prefilter (item 9). DEFAULT OFF ON PURPOSE: it is the
+    # only setting in the app that changes what the model is shown, and the
+    # plan says to verify the dates still land before trusting it. Measured
+    # saving when switched on: 40% of clock tokens at "full", 78% at "cheap".
+    # Verify with scripts/verify_clock_filter.py, then choose.
+    "clock_prefilter": "off",
+
+    # Cost preflight (item 10). A run asks first if ANY of these trips.
+    # Defaults chosen from his own token_log -- 711 real calls, mean 8,268 in
+    # / 1,659 out -- so 20 calls is 13c on flash-lite and $1.66 on opus, and
+    # 25c is 38 flash-lite calls but only 3 on opus. That spread is the whole
+    # reason both exist rather than one of them.
+    "preflight_calls": "20",
+    "preflight_dollars": "0.25",
+    # His ruling 2026-08-29: a quarter of what is left. On a $5 budget that is
+    # $1.25, roughly a quarter of what his entire 90-chapter world cost.
+    "preflight_budget_pct": "25",
+    # {"provider:model": {"calls": 5, "dollars": 0.10}} -- global values with
+    # a per-model override, keyed like model_speeds and pricing.
+    "preflight_overrides": "{}",
     # The Library's demo-world offer: "1" once the author dismissed it.
     "demo_dismissed": "0",
     # Measured generation speeds per model selector: {"pid:model": {"tps": N,
@@ -470,9 +605,18 @@ DEFAULT_SETTINGS = {
     # What the author's own edits become: authorial (locked) | semi (AI must
     # propose changes) | ai (freely updatable).
     "default_author_authority": "authorial",
-    "ai_provider": "claude_cli",
+    # THE LOCAL SERVER (his ruling 2026-12-26: "The default should be local
+    # backend"). It was `claude_cli`, so a fresh copy on a PC with Claude Code
+    # installed and signed in read a manuscript through it unasked. A local
+    # server with no model set runs nothing until Setup is done, and says so.
+    # `ai.DEFAULT_PROVIDER` is the same word for an unreadable setting.
+    "ai_provider": "openai_compat",
     "task_providers": json.dumps({"scan": "", "prose": "", "utility": ""}),
     "provider_claude_cli": json.dumps({
+        # Written true when somebody picks this backend (`ai.mark_chosen`).
+        # Until then its models are in no list: see `ai.is_configured`. A blob
+        # from before 1.0.0 has no such key and reads as chosen.
+        "enabled": False,
         # Per-model window overrides, {model id: tokens}.
         # Empty by default: the provider's own table answers. Here so
         # the escape hatch is VISIBLE in Settings rather than being a
@@ -578,14 +722,38 @@ DEFAULT_SETTINGS = {
                         "in": 0.75, "out": 3.75,
                         "then": {"from": "2027-01-01",
                                  "in": 1.50, "out": 7.50}}},
-        "dollar_cap": 0,
+        # $5, the same wall anthropic_api has always had. A metered backend
+        # with a 0 cap counts the spend and stops nothing, which is the worst
+        # of both: it looks protected and is not.
+        "dollar_cap": 5.0,
     }),
 }
+
+
+_WORDS: dict[tuple[int, int], int] = {}
+
+
+def word_count(text) -> int:
+    """Words in a text, counted. Registered on every connection as the SQL
+    function `WM_WORDS`, so a screen totals real words in the query it
+    already runs. Every screen but the scan divided characters by six,
+    which read 4.4% low on a real book. Remembered by length and hash, so a
+    library of unchanged chapters is counted once per process."""
+    if not text:
+        return 0
+    key = (len(text), hash(text))
+    n = _WORDS.get(key)
+    if n is None:
+        if len(_WORDS) > 20000:
+            _WORDS.clear()
+        n = _WORDS[key] = len(text.split())
+    return n
 
 
 def connect() -> sqlite3.Connection:
     con = sqlite3.connect(DB_PATH)
     con.row_factory = sqlite3.Row
+    con.create_function("WM_WORDS", 1, word_count, deterministic=True)
     con.execute("PRAGMA foreign_keys = ON")
     con.execute("PRAGMA busy_timeout = 10000")
     # WAL lets the UI read while a worker thread writes; sticky per database,
@@ -625,7 +793,35 @@ def dedupe_aliases(con) -> int:
     return removed
 
 
+def _purge_citation_orphans(con) -> None:
+    """A deleted fact must not leave its evidence for the next one to inherit.
+    See anchors.purge_orphans - id reuse makes this a correctness matter."""
+    try:
+        from . import anchors
+        n = anchors.purge_orphans(con)
+    except Exception:                                         # noqa: BLE001
+        return                # a young database may not have the tables yet
+    if n:
+        import logging
+        logging.getLogger("wikimatica").info(
+            "cleared %d citation(s) whose row no longer exists", n)
+
+
 def init() -> None:
+    # ONE DATABASE, ONE init, AND THE REBUILT SCHEMA GOES FIRST (2026-08-30).
+    #
+    # Both schemas live in this file now, and the order is not a preference.
+    # The rebuilt `facts` carries `pred`, `obj`, `status`, `protection`; the
+    # old one does not, and `CREATE TABLE IF NOT EXISTS` will not add them to
+    # a table that already exists. Run the old schema first and the rebuilt
+    # one's own indexes fail on columns that were never created.
+    #
+    # This way round, the rebuilt tables are made in full, the old schema
+    # skips the 27 they share and creates its own 17, and its ALTER block
+    # supplies the legacy columns the old surfaces still read.
+    from . import db_next as _dn
+    _dn.init(DB_PATH)
+
     con = connect()
     con.executescript(SCHEMA)
     # Migrations for databases created before these columns existed.
@@ -667,6 +863,11 @@ def init() -> None:
         con.execute("ALTER TABLE facts ADD COLUMN created_at REAL")
     if "curated" not in fcols:
         con.execute("ALTER TABLE facts ADD COLUMN curated INTEGER NOT NULL DEFAULT 0")
+    if "property" not in fcols:
+        # HYBRID FACTS (2026-12-19): an optional property and value typed on
+        # a fact. Blank means "read it from the wording"; see properties.py.
+        con.execute("ALTER TABLE facts ADD COLUMN property TEXT NOT NULL DEFAULT ''")
+        con.execute("ALTER TABLE facts ADD COLUMN value TEXT NOT NULL DEFAULT ''")
     rcols = {r["name"] for r in con.execute("PRAGMA table_info(relationships)").fetchall()}
     if "note" not in rcols:
         con.execute("ALTER TABLE relationships ADD COLUMN note TEXT NOT NULL DEFAULT ''")
@@ -708,6 +909,22 @@ def init() -> None:
         # a re-clock wipe leaves them standing.
         con.execute("ALTER TABLE chapters ADD COLUMN story_day_curated "
                     "INTEGER NOT NULL DEFAULT 0")
+    wkcols = {r["name"] for r in con.execute("PRAGMA table_info(works)")}
+    if "relation" not in wkcols:
+        con.execute("ALTER TABLE works ADD COLUMN relation TEXT NOT NULL DEFAULT ''")
+        con.execute("ALTER TABLE works ADD COLUMN relation_to INTEGER")
+        con.execute("ALTER TABLE works ADD COLUMN relation_at TEXT NOT NULL DEFAULT ''")
+    if "role" not in ccols:
+        # What a chapter is FOR (2026-12-19): `manuscript` is read and is
+        # part of the story's order; `reference` is read and is not;
+        # `excluded` is neither. See CHAPTER_ROLES.
+        con.execute("ALTER TABLE chapters ADD COLUMN role TEXT NOT NULL "
+                    "DEFAULT 'manuscript'")
+    if "label" not in ccols:
+        # The chapter's own designation as the manuscript writes it ("7.5"),
+        # kept apart from `ordinal`, which is only its position.
+        con.execute("ALTER TABLE chapters ADD COLUMN label TEXT NOT NULL "
+                    "DEFAULT ''")
     excols = {r["name"] for r in con.execute("PRAGMA table_info(events)").fetchall()}
     if "story_day" not in excols:
         # Set only for events NOT at their chapter's present (flashbacks);
@@ -836,15 +1053,27 @@ def init() -> None:
         import re as _re
         create = _re.search(r"CREATE TABLE IF NOT EXISTS entities \(.*?\n\);",
                             SCHEMA, _re.S).group(0)
-        collist = ", ".join(r["name"] for r in con.execute(
-            "PRAGMA table_info(entities)").fetchall())
         con.commit()
         con.execute("PRAGMA foreign_keys = OFF")
         con.execute(create.replace("IF NOT EXISTS entities", "entities_new"))
+        # THE INTERSECTION, not the live table's columns. This used to copy
+        # every column `entities` had into a table built from THIS schema -
+        # fine while that was the only schema. The rebuilt one now contributes
+        # a dozen more to the same table, and copying them into a table that
+        # does not declare them fails outright.
+        fresh = {r["name"] for r in con.execute(
+            "PRAGMA table_info(entities_new)").fetchall()}
+        keep = [r["name"] for r in con.execute(
+            "PRAGMA table_info(entities)").fetchall() if r["name"] in fresh]
+        collist = ", ".join(keep)
         con.execute(f"INSERT INTO entities_new ({collist}) "
                     f"SELECT {collist} FROM entities")
         con.execute("DROP TABLE entities")
         con.execute("ALTER TABLE entities_new RENAME TO entities")
+        # The rebuild dropped whatever the other schema had added, so put it
+        # back before anything reads the table again.
+        from . import db_next as _dn
+        _dn._reconcile_columns(con)
         con.commit()
         con.execute("PRAGMA foreign_keys = ON")
     # Repair databases the old rename-first rebuild damaged: renaming
@@ -924,18 +1153,27 @@ def init() -> None:
         blob.update(weights={str(k): v for k, v in weights.items()},
                     models=(canon + extra) or blob["models"],
                     scan_model=_val("default_scan_model"),
-                    prose_model=_val("default_prose_model"))
+                    prose_model=_val("default_prose_model"),
+                    # An install this old has only ever used the Claude CLI.
+                    # It stays chosen, and stays the active backend below:
+                    # the default planted further down is the local server.
+                    enabled=True)
         con.execute("INSERT INTO settings (key, value) VALUES (?, ?)",
                     ("provider_claude_cli", json.dumps(blob)))
+        con.execute("INSERT OR IGNORE INTO settings (key, value) "
+                    "VALUES ('ai_provider', 'claude_cli')")
     for k, v in DEFAULT_SETTINGS.items():
         con.execute("INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)", (k, v))
     _repair_relocated_paths(con)
     _merge_new_provider_keys(con)
+    adopt_chosen_backends(con)
     _repair_claude_cli_weights(con)
+    _repair_ungated_gemini_cap(con)
     # Re-assert the alias uniqueness index last: the table rebuilds above can
     # recreate tables, and an index must survive every path through init.
     con.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_aliases_nocase "
                 "ON aliases(entity_id, alias COLLATE NOCASE)")
+    _purge_citation_orphans(con)
     con.commit()
     con.close()
 
@@ -969,11 +1207,95 @@ def _merge_new_provider_keys(con) -> None:
             continue                       # unreadable: leave it alone
         if not isinstance(have, dict) or not isinstance(want, dict):
             continue
-        added = {k: v for k, v in want.items() if k not in have}
+        # `enabled` is not a setting with a default to hand out: it records
+        # whether somebody picked the backend, and `adopt_chosen_backends`
+        # reads that off what the install has done.
+        added = {k: v for k, v in want.items()
+                 if k not in have and k != "enabled"}
         if added:
             have.update(added)
             con.execute("UPDATE settings SET value=? WHERE key=?",
                         (json.dumps(have), key))
+
+
+def adopt_chosen_backends(con) -> None:
+    """Decide `enabled` for a Claude CLI blob saved before the flag existed.
+
+    From 1.0.0 that backend is in the model lists only once somebody has
+    picked it (`ai.is_configured`). An install from before has no record of
+    picking, so it is read off what the install has DONE: the backend is the
+    active one, a task is routed to it, or the ledger holds a call it served.
+    Any of those and it stays listed exactly as it was. None, and it leaves
+    the lists until it is picked.
+
+    Once per blob: a key that is there is never touched again. Called by
+    `init`, and by the 0.3.0 carry, which writes an earlier blob over this
+    one after `init` has run."""
+    row = con.execute(
+        "SELECT value FROM settings WHERE key='provider_claude_cli'").fetchone()
+    if not row:
+        return
+    try:
+        blob = json.loads(row["value"])
+    except (ValueError, TypeError):
+        return
+    if not isinstance(blob, dict) or "enabled" in blob:
+        return
+
+    def _setting(key):
+        r = con.execute("SELECT value FROM settings WHERE key=?",
+                        (key,)).fetchone()
+        return r["value"] if r else ""
+
+    used = _setting("ai_provider") == "claude_cli"
+    if not used:
+        try:
+            routing = json.loads(_setting("task_providers") or "{}")
+        except (ValueError, TypeError):
+            routing = {}
+        used = isinstance(routing, dict) and "claude_cli" in routing.values()
+    if not used:
+        try:
+            used = con.execute("SELECT 1 FROM token_log WHERE "
+                               "provider='claude_cli' LIMIT 1").fetchone() \
+                is not None
+        except sqlite3.OperationalError:
+            used = False       # no ledger to read is no call served
+    blob["enabled"] = bool(used)
+    con.execute("UPDATE settings SET value=? WHERE key='provider_claude_cli'",
+                (json.dumps(blob),))
+
+
+def _repair_ungated_gemini_cap(con) -> None:
+    """Give gemini_api the $5 cap it should always have shipped with.
+
+    It ships in `dollars` mode with `dollar_cap` 0, and 0 means METER ONLY,
+    NO GATE -- it counted the spend and stopped nothing. anthropic_api has
+    had $5 since it was added; this is the same wall for anyone on a Gemini
+    key (his ruling, 2026-08-29).
+
+    ONLY the exact shipped 0 is replaced, on the same principle as
+    _repair_claude_cli_weights: an author who deliberately set 0 to turn the
+    gate off keeps it off, because silently re-gating a choice someone made
+    is worse than the wrong default. A 0 that was never touched is the
+    mistake; a 0 that was chosen is a decision.
+    """
+    row = con.execute("SELECT value FROM settings WHERE key='provider_gemini_api'"
+                      ).fetchone()
+    if not row:
+        return
+    try:
+        cfg = json.loads(row["value"])
+    except (ValueError, TypeError):
+        return
+    if not isinstance(cfg, dict):
+        return
+    if (cfg.get("budget_mode") == "dollars"
+            and float(cfg.get("dollar_cap") or 0) == 0
+            and not cfg.get("dollar_cap_chosen")):
+        cfg["dollar_cap"] = 5.0
+        con.execute("UPDATE settings SET value=? WHERE key='provider_gemini_api'",
+                    (json.dumps(cfg),))
 
 
 def _repair_claude_cli_weights(con) -> None:

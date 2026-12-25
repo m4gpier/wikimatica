@@ -47,7 +47,7 @@ assert con.execute("SELECT dup_hint_entity_id FROM entities WHERE name='Grumbold
 
 # Queue shows the hint, and the merge button carries it so the shared dialog
 # preselects the target (the flat per-card <select> is gone).
-r = c.get("/world/1/queue")
+r = c.get("/world/1/queue/classic")
 assert "possibly Avoisan Church" in r.text
 assert 'data-hint="1"' in r.text, "merge preselect hint missing"
 

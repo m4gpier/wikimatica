@@ -142,6 +142,38 @@ try:
 except base.ClaudeError as e:
     assert "num_ctx" in str(e) and "Settings" in str(e), e
 
+# A MODEL WITHOUT THINKING MUST NOT BREAK A THINKING CALL (his ruling,
+# 2026-09-04, made when `think: judgements` joined the Everything profile).
+# Ollama REFUSES the `think` field for a model without the capability, so the
+# provider retries once without it and remembers the model - after which the
+# field is never sent to that model again this process.
+_think_calls = []
+
+
+def no_think_model(request: httpx.Request) -> httpx.Response:
+    body = json.loads(request.content)
+    _think_calls.append("think" in body)
+    if "think" in body:
+        return httpx.Response(400, json={
+            "error": '"nothink:1b" does not support thinking'})
+    return httpx.Response(200, json={
+        "message": {"role": "assistant", "content": "no thoughts, an answer"},
+        "done": True, "done_reason": "stop",
+        "prompt_eval_count": 4, "eval_count": 4})
+
+
+pnt = OpenAICompatProvider({
+    "base_url": "http://localhost:11434/v1", "num_ctx": 8192,
+    "_transport": httpx.MockTransport(no_think_model)})
+rt = pnt.complete("q", "nothink:1b", timeout=30, think=True)
+assert rt["text"] == "no thoughts, an answer", rt
+assert _think_calls == [True, False], _think_calls
+rt = pnt.complete("q", "nothink:1b", timeout=30, think=True)
+assert rt["text"] and _think_calls == [True, False, False], \
+    "a refusal is remembered per model: asked once, then never again"
+print("a model without thinking is retried without the field, once, and "
+      "remembered OK")
+
 # Empty content at the output limit -> reasoning-model hint.
 def empty_length(request):
     return httpx.Response(200, json={
@@ -204,6 +236,82 @@ try:
     raise AssertionError("refusal should raise")
 except base.ClaudeError as e:
     assert "refused" in str(e), e
+
+# STRUCTURED OUTPUTS — the reject ladder's step 0 on this backend at last
+# (the open half of finding 6). A schema rides as `output_config.format`,
+# every object node is forced to `additionalProperties: false`, and the
+# constraints this API's dialect rejects are stripped rather than sent.
+assert AnthropicApiProvider.supports_schema is True
+SCHEMA = {"type": "object",
+          "properties": {"facts": {"type": "array", "items": {
+              "type": "object",
+              "properties": {"claim": {"type": "string", "maxLength": 200},
+                             "sure": {"type": "number", "minimum": 0}},
+              "required": ["claim"]}}},
+          "required": ["facts"]}
+ra = ap.complete("hi", "claude-sonnet-5", timeout=30, schema=SCHEMA)
+fmt = seen["a_body"].get("output_config", {}).get("format", {})
+assert fmt.get("type") == "json_schema", seen["a_body"]
+sent = fmt["schema"]
+assert sent["additionalProperties"] is False
+inner = sent["properties"]["facts"]["items"]
+assert inner["additionalProperties"] is False
+assert "maxLength" not in inner["properties"]["claim"]
+assert "minimum" not in inner["properties"]["sure"]
+assert "maxLength" in SCHEMA["properties"]["facts"]["items"][
+    "properties"]["claim"], "the caller's schema must never be mutated"
+# "sure" stays optional: a constrained decoder must never be forced to
+# invent a certainty it does not have.
+assert inner["required"] == ["claim"]
+
+# A model without structured outputs answers 400 naming `output_config`:
+# retried once without it, remembered per model, and the memory persists.
+_schema_calls = []
+
+
+def no_schema_model(request: httpx.Request) -> httpx.Response:
+    body = json.loads(request.content)
+    _schema_calls.append("output_config" in body)
+    if "output_config" in body:
+        return httpx.Response(400, json={"error": {
+            "type": "invalid_request_error",
+            "message": "output_config is not supported on this model"}})
+    return httpx.Response(200, json={
+        "content": [{"type": "text", "text": '{"facts": []}'}],
+        "stop_reason": "end_turn",
+        "usage": {"input_tokens": 3, "output_tokens": 4}})
+
+
+pns = AnthropicApiProvider({"api_key": SECRET,
+                            "_transport": httpx.MockTransport(no_schema_model)})
+rs = pns.complete("q", "claude-old-1", timeout=30, schema=SCHEMA)
+assert rs["text"] == '{"facts": []}', rs
+assert _schema_calls == [True, False], _schema_calls
+rs = pns.complete("q", "claude-old-1", timeout=30, schema=SCHEMA)
+assert _schema_calls == [True, False, False], \
+    "a refusal is remembered per model: asked once, then never again"
+from wikimatica.providers import anthropic_api as _aa  # noqa: E402
+
+row = db.connect().execute("SELECT value FROM settings WHERE key=?",
+                           (_aa._NO_SCHEMA_KEY,)).fetchone()
+assert row and "claude-old-1" in row["value"], \
+    "the refusal must be persisted, not re-paid every restart"
+# And an unrelated 400 is NOT read as a schema refusal.
+def other_400(request):
+    return httpx.Response(400, json={"error": {
+        "message": "max_tokens is too large"}})
+try:
+    AnthropicApiProvider({"api_key": SECRET,
+                          "_transport": httpx.MockTransport(other_400)}
+                         ).complete("q", "claude-sonnet-5", timeout=30,
+                                    schema=SCHEMA)
+    raise AssertionError("an unrelated 400 should raise")
+except base.ClaudeError as e:
+    assert "max_tokens" in str(e), e
+assert "claude-sonnet-5" not in _aa._NO_SCHEMA, \
+    "an unrelated 400 must not teach the wrong lesson"
+print("anthropic_api constrains decoding, cleans the schema, and remembers "
+      "a model that refuses OK")
 
 # ---------- gemini_api ----------
 def gemini_handler(request: httpx.Request) -> httpx.Response:
@@ -278,9 +386,68 @@ con = db.connect()
 assert ai.parse_selector("claude_cli:sonnet") == ("claude_cli", "sonnet")
 assert ai.parse_selector("openai_compat:llama3.1:8b") == ("openai_compat", "llama3.1:8b")
 assert ai.parse_selector("sonnet") == (None, "sonnet")
+
+# A FRESH RECORD STARTS ON THE LOCAL SERVER AND OFFERS NOTHING ELSE (his ruling
+# 2026-12-26: "The default should be local backend"). It started on the Claude
+# CLI, which also counted as set up with no key to look for: a copy unzipped on
+# a PC with Claude Code installed read a manuscript through it unasked, and
+# its three models sat in every model list on every install.
+assert ai.DEFAULT_PROVIDER == "openai_compat"
+assert db.DEFAULT_SETTINGS["ai_provider"] == ai.DEFAULT_PROVIDER
+assert ai.active_provider_id(con) == "openai_compat"
+assert ai.scan_model(con) == "" and ai.prose_model(con) == "", \
+    "no model is named until one is set up"
+assert ai.model_groups(con) == [], \
+    f"a fresh install lists no model it was not given: {ai.model_groups(con)}"
+fresh_cli = ai.provider_config(con, "claude_cli")
+assert fresh_cli["enabled"] is False and fresh_cli["models"], fresh_cli
+assert ai.is_configured("claude_cli", fresh_cli) is False
+# An unreadable setting falls back to the same place.
+db.set_setting(con, "ai_provider", "no_such_backend")
+assert ai.active_provider_id(con) == "openai_compat"
+db.set_setting(con, "ai_provider", "openai_compat")
+# The local server comes first wherever backends are listed, and the Setup
+# cards keep that order and recommend nothing.
+assert list(ai.PROVIDERS) == ["openai_compat", "anthropic_api", "gemini_api",
+                              "claude_cli", "agent_cli"], list(ai.PROVIDERS)
+from wikimatica.routers import setup as setup_routes  # noqa: E402
+
+assert [c["id"] for c in setup_routes.BACKEND_CARDS] == list(ai.PROVIDERS)
+for card in setup_routes.BACKEND_CARDS:
+    words = " ".join((card["name"], card["tag"], card["blurb"])).lower()
+    for claim in ("best", "recommend", "quality per"):
+        assert claim not in words, f"{card['id']} is promoted: {words}"
+# A blob saved before the flag existed has no `enabled` and reads as it did.
+old_cli = {k: v for k, v in fresh_cli.items() if k != "enabled"}
+assert ai.is_configured("claude_cli", old_cli) is True
+# The other backends are set up by what they hold, as before.
+assert ai.is_configured("gemini_api", {"api_key": ""}) is False
+assert ai.is_configured("gemini_api", {"api_key": "k"}) is True
+
+# PICKING IT is what lists it: Setup, the LLM popup and Settings all go
+# through `activate`. Not a backend: refused, and nothing changes.
+assert ai.activate(con, "no_such_backend") is False
+assert ai.active_provider_id(con) == "openai_compat"
+assert ai.activate(con, "claude_cli") is True
+assert ai.provider_config(con, "claude_cli")["enabled"] is True
 assert ai.active_provider_id(con) == "claude_cli"
 assert ai.scan_model(con) == "claude_cli:haiku"
 assert ai.prose_model(con) == "claude_cli:sonnet"
+# ...and it stays listed once another backend is the active one.
+ai.activate(con, "openai_compat")
+assert [g["provider"] for g in ai.model_groups(con)] == ["claude_cli"]
+# A task routed to a backend lists it too, chosen or not.
+db.set_setting(con, "provider_claude_cli", json.dumps(fresh_cli))
+assert ai.model_groups(con) == []
+db.set_setting(con, "task_providers", json.dumps(
+    {"scan": "", "prose": "claude_cli", "utility": ""}))
+assert ai.routed_providers(con) == {"claude_cli"}
+assert [g["provider"] for g in ai.model_groups(con)] == ["claude_cli"]
+db.set_setting(con, "task_providers", json.dumps(
+    {"scan": "", "prose": "", "utility": ""}))
+ai.activate(con, "claude_cli")
+print("a fresh record is on the local server; the Claude CLI is listed only "
+      "once picked OK")
 
 # Configure a second provider; groups should include both, active first.
 cfg = ai.provider_config(con, "openai_compat")
@@ -322,7 +489,7 @@ class FlakyProvider(base.Provider):
     id = "claude_cli"
     calls = []
 
-    def complete(self, prompt, model, timeout=600, run_id=None):
+    def complete(self, prompt, model, timeout=600, run_id=None, think=None):
         FlakyProvider.calls.append(prompt)
         text = "not json at all" if len(FlakyProvider.calls) == 1 else '{"fine": 1}'
         return {"text": text, "input_tokens": 3, "output_tokens": 2,

@@ -57,11 +57,14 @@ con.execute("INSERT INTO facts (entity_id, chapter_id, statement, created_at) "
             "VALUES (?, ?, 'Old Rust repainted the gate crimson.', ?)",
             (old, chs[2], time.time()))
 stray = con.execute("SELECT last_insert_rowid() AS id").fetchone()["id"]
-# Relationship multiplication: two rows for one pair.
+# Relationship multiplication: two rows for one pair, one tie. REWORDINGS,
+# not two different ties - since 2026-08-31 consolidation groups by pair AND
+# canonical type, so `ally` and `rival` on one pair are now both kept on
+# purpose (the rebuilt schema's uniqueness is on the type as well).
 con.execute("INSERT INTO relationships (entity_a, entity_b, type) VALUES (?, ?, 'ally')",
             (min(old, new), max(old, new)))
-con.execute("INSERT INTO relationships (entity_a, entity_b, type) VALUES (?, ?, 'rival')",
-            (min(old, new), max(old, new)))
+con.execute("INSERT INTO relationships (entity_a, entity_b, type) "
+            "VALUES (?, ?, 'uneasy ally')", (min(old, new), max(old, new)))
 con.commit()
 
 r = c.post("/world/1/cleanup", follow_redirects=False)

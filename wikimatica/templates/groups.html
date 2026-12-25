@@ -9,12 +9,12 @@ clusters found automatically from relationships, plus any you create by hand.</p
 <div class="cat-grid" style="margin-bottom:1rem">
   {% for g in group_list %}
   <div class="cat-card">
-    <strong><a href="/world/{{ world.id }}/group/{{ g.id }}">{{ g.name }}</a></strong>
+    <strong><a href="/world/{{ world.id }}/group/{{ g.id }}">{{ g.name | named }}</a></strong>
     <span class="pill {{ 'warn' if g.kind == 'variant' else ('ok' if g.kind in ('family','manual') else '') }}">{{ g.kind }}</span>
     {% if g.page_kind == 'prose' %}<span class="pill ok">article</span>{% endif %}
     {% if g.summary %}<div class="muted" style="font-size:0.85rem; margin-top:0.2rem">{{ g.summary }}</div>{% endif %}
     <div style="font-size:0.88rem; margin-top:0.3rem">
-      {% for m in g.members[:10] %}<a href="/world/{{ world.id }}/entity/{{ m.id }}">{{ m.name }}</a>{{ ", " if not loop.last }}{% endfor %}
+      {% for m in g.members[:10] %}<a href="/world/{{ world.id }}/entity/{{ m.id }}">{{ m.name | named }}</a>{{ ", " if not loop.last }}{% endfor %}
       {%- if g.members | length > 10 %} +{{ g.members | length - 10 }} more{% endif %}
     </div>
   </div>
@@ -38,7 +38,7 @@ never re-created; restore one to bring it back.</p>
 <div class="card">
   {% for g in dismissed_groups %}
   <div class="row" style="margin:0.25rem 0">
-    <span>{{ g.name }} <span class="pill">{{ g.kind }}</span></span>
+    <span>{{ g.name | named }} <span class="pill">{{ g.kind }}</span></span>
     <form method="post" action="/world/{{ world.id }}/group/{{ g.id }}/restore" class="inline">
       <button class="quiet">Restore</button>
     </form>

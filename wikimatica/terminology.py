@@ -128,6 +128,7 @@ def flag_drift(con: sqlite3.Connection, world_id: int) -> int:
     for cluster in find_drift(con, world_id):
         detail = "Possible spelling drift: " + " vs ".join(
             f"'{t}' ({n}x)" for t, n in cluster)
+        hint_entities(con, world_id, cluster)
         if con.execute("SELECT 1 FROM flags WHERE kind='terminology' AND world_id=? "
                        "AND detail=?", (world_id, detail)).fetchone():
             continue
@@ -136,3 +137,55 @@ def flag_drift(con: sqlite3.Connection, world_id: int) -> int:
         new += 1
     con.commit()
     return new
+
+
+def hint_entities(con: sqlite3.Connection, world_id: int, cluster) -> int:
+    """Where a drift cluster names two ENTITIES, say so on the rarer row.
+
+    A FLAG NOBODY ACTS ON IS NOT A RULING. Drift detection has always found
+    these - on a real 48-chapter run it reported `'Dracons' (57x) vs 'Dragons'
+    (11x)` and `'Utarou' vs 'Utaoru' vs 'Utaraou'` - and wrote them to a wall
+    nothing reads. Meanwhile `Avoisan Church`, `Avoisian Church` and `Church`
+    sat in the record as three entities of three different TYPES: one
+    institution, split by a typo, and the merge check never saw it because
+    drift is not containment and containment is all `_absorbs` looks for.
+
+    `dup_hint_entity_id` is the existing answer and it was already wired:
+    `_needs_a_look` refuses to bulk-approve a row that carries one, and the
+    queue shows it. This only has to fill it in.
+
+    THE COMMONER SPELLING WINS, because a cluster is ordered by count and the
+    author's own usage is the vote. Never overwrites a hint already there, and
+    never points a row at itself.
+    """
+    names = {}
+    for r in con.execute(
+            "SELECT id, name FROM entities WHERE world_id=? AND "
+            "status != 'obsolete'", (world_id,)):
+        names.setdefault((r["name"] or "").strip().lower(), r["id"])
+    ranked = [names.get(t.strip().lower()) for t, _n in cluster]
+    ranked = [e for e in ranked if e]
+    if len(ranked) < 2:
+        return 0
+    keep, rest = ranked[0], ranked[1:]
+    n = 0
+    for eid in rest:
+        if eid == keep:
+            continue
+        cur = con.execute("SELECT dup_hint_entity_id FROM entities WHERE id=?",
+                          (eid,)).fetchone()
+        if cur and cur["dup_hint_entity_id"]:
+            continue
+        # NEVER POINT BACK. A cluster arrives ordered by count, so the
+        # commoner spelling is first and this does not arise in practice -
+        # but a caller passing one the other way round would leave two rows
+        # each naming the other as its duplicate, and a mutual hint is a
+        # question with no answer in it.
+        back = con.execute("SELECT dup_hint_entity_id FROM entities WHERE id=?",
+                           (keep,)).fetchone()
+        if back and back["dup_hint_entity_id"] == eid:
+            continue
+        con.execute("UPDATE entities SET dup_hint_entity_id=? WHERE id=?",
+                    (keep, eid))
+        n += 1
+    return n

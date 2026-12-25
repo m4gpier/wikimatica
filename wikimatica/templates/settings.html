@@ -1,19 +1,24 @@
 {% extends "base.html" %}
+{% from "_sections.html" import sections, sections_css %}
 {% from "_notice.html" import notice %}
-{% block title %}System settings · Wikimatica{% endblock %}
+{% block title %}Settings · Wikimatica{% endblock %}
 {% block content %}
-<h1 style="margin-bottom:0.15rem">System settings</h1>
-<p class="muted" style="margin:0.2rem 0 1rem">Applies to Wikimatica as a whole —
-  every world uses these backends, budgets and limits. Anything belonging to one
-  world (its manuscripts, stories, tone, entity types) lives under that world's
-  <strong>World settings</strong>.</p>
+<style>{{ sections_css() }}</style>
+<h1 style="margin-bottom:0.6rem">Settings</h1>
+{{ sections([('/settings', 'App')], '/settings') }}
 
 <form method="post" action="/settings">
+{#- ONLY WHERE A BACKEND IS ON THE WEIGHTED METER (2026-12-26). This card was
+    the first thing on the page for everybody, and it configures one kind of
+    backend: a subscription counted by a rolling window. The save route writes
+    only the fields a form carries, so a page without the card leaves the
+    three values as they are. -#}
+{% if window_meter %}
 <div class="card">
   <h2 style="margin-top:0">Budget window</h2>
-  <p class="muted" style="margin-top:0">Applies to the Claude CLI's weighted meter
-    (calibrate to your plan's 5-hour window). API backends meter in dollars; local
-    backends are unmetered.</p>
+  <p class="muted" style="margin-top:0">Applies to a backend on the weighted meter,
+    such as the Claude CLI (calibrate to your plan's 5-hour window). API backends
+    meter in dollars; local backends are unmetered.</p>
   <p><label>Window length (hours)
     <input type="number" name="window_hours" value="{{ settings.window_hours }}" step="0.5" style="width:5rem"></label></p>
   <p><label>Window capacity (tokens) — calibrate to your plan
@@ -21,6 +26,7 @@
   <p><label>Self-imposed cap (% of capacity)
     <input type="number" name="cap_percent" value="{{ settings.cap_percent }}" style="width:5rem"></label></p>
 </div>
+{% endif %}
 
 <div class="card">
   <h2 style="margin-top:0">Pages &amp; runs</h2>
@@ -28,8 +34,13 @@
     <input type="number" name="stub_mention_threshold" value="{{ settings.stub_mention_threshold }}" style="width:5rem"></label></p>
   <p><label>Parallel LLM calls during a run
     <input type="number" name="llm_concurrency" value="{{ settings.llm_concurrency }}" min="1" max="6" style="width:5rem"></label></p>
+  {% if claude_cli_listed %}
   <p><label>Max thinking tokens per call <span class="muted">(Claude CLI only; lower = cheaper, faster scans; 1024–4096 sensible)</span>
     <input type="number" name="max_thinking_tokens" value="{{ settings.max_thinking_tokens }}" style="width:6rem"></label></p>
+  {% endif %}
+  <p class="muted">Whether a call may think at all, and how many items share one
+    call, are dials of the active profile: <a href="/settings/calls">Calls &amp;
+    batching</a> · <a href="/profiles">Profiles</a>.</p>
   <p><label title="Off, a small window shortens the article so the page always comes out complete. On, the length you asked for is kept and the window gives way: the answer can be cut off mid-sentence and a model writing long from thin grounding invents detail. The prompt is never allowed to overflow either way.">
     <input type="checkbox" name="length_ignores_window" value="1"
       {% if settings.length_ignores_window == '1' %}checked{% endif %}>
@@ -37,8 +48,21 @@
     <span class="muted" style="font-size:0.85rem">&mdash; forces the requested
       length on a small window. Expect truncated articles and invented detail;
       every affected page says so in its run log and gets flagged.</span></p>
-  <p><label>Banned phrases (JSON list, enforced by the article linter)</label><br>
-    <textarea name="banned_phrases" rows="3" style="width:100%">{{ settings.banned_phrases }}</textarea></p>
+  <p style="margin-bottom:0.35rem"><label>Banned phrases
+    <span class="muted">(phrases the article linter removes from generated
+      articles)</span></label></p>
+  <input type="hidden" name="banned_phrase_rows" value="1">
+  <div id="ban-rows">
+    {% for ph in banned_list %}
+    <div class="ban-row">
+      <input name="banned_phrase" value="{{ ph }}">
+      <button type="button" class="quiet" onclick="mdlDel(this)"
+              title="Remove">&times;</button>
+    </div>
+    {% endfor %}
+  </div>
+  <p style="margin-top:0.1rem"><button type="button" class="quiet"
+      onclick="banAdd()">Add phrase</button></p>
   <p><label>Local server start command <span class="muted">(optional — when set, the
     Library's "Start it" button runs THIS instead of auto-starting Ollama/LM Studio;
     point it at your own .bat/.ps1 to fire a different stack)</span>
@@ -53,6 +77,103 @@
   <button>Save general settings</button>
 </div>
 </form>
+
+<div class="card" id="preflight">
+  <h2 style="margin-top:0">Before a big run</h2>
+  <p class="muted" style="margin:0.2rem 0 0.6rem">A run that is larger than
+    usual stops and shows what it will cost before spending anything. These
+    are the thresholds for "larger than usual" &mdash; a run asks if it
+    crosses <em>any</em> of them.</p>
+
+  <form method="post" action="/settings/preflight">
+    <p style="margin:0.4rem 0"><label>Ask at
+      <input type="number" name="preflight_calls" min="1" max="10000" step="1"
+             value="{{ pf.calls|int }}" style="width:5rem"> calls or more</label>
+      <span class="muted" style="font-size:0.85rem; display:block">&mdash;
+        catches a long run, however cheap each call is</span></p>
+
+    <p style="margin:0.4rem 0"><label>Ask at $
+      <input type="number" name="preflight_dollars" min="0" max="1000"
+             step="0.01" value="{{ '%.2f'|format(pf.dollars) }}"
+             style="width:5.5rem"> or more</label>
+      <span class="muted" style="font-size:0.85rem; display:block">&mdash;
+        catches a short run on an expensive model. Set 0 to never ask on
+        cost alone</span></p>
+
+    <p style="margin:0.4rem 0"><label>Ask if a run would use
+      <input type="number" name="preflight_budget_pct" min="0" max="100"
+             step="1" value="{{ pf.budget_pct|int }}" style="width:4.5rem">%
+      of what is left</label>
+      <span class="muted" style="font-size:0.85rem; display:block">&mdash;
+        of the spend cap, or of the subscription window. Set 0 to turn this
+        one off</span></p>
+    <button style="margin-top:0.4rem">Save</button>
+  </form>
+
+  <h3 style="margin:1rem 0 0.3rem; font-size:1rem">Per model</h3>
+  <p class="muted" style="margin:0 0 0.5rem; font-size:0.9rem">The numbers
+    above apply to every model. A model that costs twelve times as much per
+    call can have its own, and anything left blank uses the global value.</p>
+
+  <form method="post" action="/settings/preflight/model">
+    <table style="width:100%">
+      <tr><th style="text-align:left">Model</th>
+          <th style="text-align:left; width:7rem">Calls</th>
+          <th style="text-align:left; width:7rem">Dollars</th></tr>
+      {% for m in pf_models %}
+      <tr>
+        <td>{{ m.label }} <span class="muted"
+            style="font-size:0.85rem">{{ m.provider_label }}</span></td>
+        <td><input type="number" name="calls__{{ m.value }}" min="1"
+                   max="10000" step="1" value="{{ m.calls }}"
+                   placeholder="{{ pf.calls|int }}" style="width:5.5rem"></td>
+        <td><input type="number" name="dollars__{{ m.value }}" min="0"
+                   max="1000" step="0.01" value="{{ m.dollars }}"
+                   placeholder="{{ '%.2f'|format(pf.dollars) }}"
+                   style="width:5.5rem"></td>
+      </tr>
+      {% endfor %}
+    </table>
+    <button style="margin-top:0.5rem">Save per-model limits</button>
+  </form>
+</div>
+
+<div class="card" id="clock">
+  <h2 style="margin-top:0">Story clock</h2>
+  <p class="muted" style="margin:0.2rem 0 0.6rem">Working out when a chapter
+    happens normally means sending the whole chapter to the LLM. Most of it
+    cannot affect the answer &mdash; only the sentences that mention time can.
+    Sending just those is the single largest saving available, and the only
+    setting here that changes what the model is shown.</p>
+
+  <form method="post" action="/settings/clock">
+    {% for level in clock_levels %}
+    <p style="margin:0.35rem 0"><label>
+      <input type="radio" name="clock_prefilter" value="{{ level }}"
+             {% if clock_prefilter == level %}checked{% endif %}>
+      {{ clock_labels[level] }}
+      {%- if level == 'off' %} <span class="muted">&mdash; the safe default,
+        and what every version before this did</span>
+      {%- elif level == 'full' %} <span class="muted">&mdash; keeps the
+        opening, the ending, every time reference and what surrounds it. Sends
+        the whole chapter when markers are sparse. About 40% fewer tokens on
+        this library</span>
+      {%- else %} <span class="muted">&mdash; keeps the edges and the time
+        references only. About 78% fewer tokens, and more likely to differ
+        from what the whole chapter would have said</span>{% endif %}
+    </label></p>
+    {% endfor %}
+    <button style="margin-top:0.4rem">Save</button>
+  </form>
+
+  {{ notice('info', 'Check it against your own chapters before trusting it.',
+     remedy='This changes what the LLM reads, so it can move a date without '
+            'anything looking wrong. Run  python '
+            'scripts/verify_clock_filter.py --level cheap --yes  to ask the '
+            'same model the same question both ways and compare the days it '
+            'lands on. It writes nothing and costs a handful of calls.',
+     dismissible=false) }}
+</div>
 
 <div class="card" id="updates">
   <div class="row" style="align-items:baseline">
@@ -185,9 +306,16 @@ single-user and local-only.</p>
 
 <div class="card">
   <h3 style="margin-top:0">Health · {{ health.label }}
-    {% if health.ok %}<span class="pill ok">all checks pass</span>
-    {% else %}<span class="pill bad">needs attention</span>{% endif %}</h3>
+    <span id="health-verdict">
+      {% if health.pending %}<span class="pill">checking…</span>
+      {% elif health.ok %}<span class="pill ok">all checks pass</span>
+      {% else %}<span class="pill bad">needs attention</span>{% endif %}</span></h3>
   <div id="health-panel">
+    {% if health.pending %}
+    <p class="muted" style="margin:0.25rem 0">Asking the backend whether it is
+      answering…</p>
+    <span class="wm-bar" style="display:block; max-width:22rem"></span>
+    {% endif %}
     {% for c in health.checks %}
     <p style="margin:0.25rem 0">
       {{ '✓' if c.ok else '✗' }} <strong>{{ c.check.replace('_',' ') }}</strong>
@@ -198,9 +326,26 @@ single-user and local-only.</p>
     <button type="button" class="quiet" onclick="healthRefresh(0)">Re-check</button>
     <button type="button" class="quiet" onclick="healthRefresh(1)"
       title="Sends one tiny prompt to the backend (costs a few tokens)">Send test prompt</button>
-    <span id="health-busy" class="muted" style="display:none">checking…</span>
+    <span id="health-busy" style="display:none; flex:1; min-width:8rem;
+      align-items:center; gap:0.6rem">
+      <span class="muted">checking…</span>
+      <span class="wm-bar" style="flex:1"></span></span>
   </div>
 </div>
+
+{# The models and pricing ROW EDITORS (2026-09-09, his ask): a row per model
+   instead of a one-per-line syntax, and prices as fields instead of JSON. #}
+<style>
+  .mdl-row, .price-row, .wt-row, .ban-row { display:grid; gap:0.35rem;
+    align-items:center; margin-bottom:0.25rem; }
+  .mdl-row { grid-template-columns:minmax(13rem,26rem) 10rem 5.5rem 1.8rem; }
+  .price-row { grid-template-columns:minmax(13rem,26rem) 6.5rem 6.5rem 1.8rem; }
+  .wt-row { grid-template-columns:minmax(13rem,26rem) 6.5rem 1.8rem; }
+  .ban-row { grid-template-columns:minmax(14rem,34rem) 1.8rem; }
+  .mdl-row .hd, .price-row .hd, .wt-row .hd { font-size:0.8rem; }
+  .mdl-row input, .price-row input, .wt-row input, .ban-row input {
+    min-width:0; }
+</style>
 
 {% for p in providers %}
 <details class="card" {{ 'open' if p.active }}>
@@ -274,20 +419,39 @@ single-user and local-only.</p>
     {% endif %}
     {% endif %}
 
-    <p><label>Models (one per line — these appear in every model dropdown;
-      add <span class="mono">&nbsp;= Nickname</span> for a short display name;
-      start a line with <span class="mono">-&nbsp;</span> to keep the model
-      configured but hidden from dropdowns)</label>
+    <p style="margin-bottom:0.35rem"><label>Models</label>
       {% if p.id != 'claude_cli' and p.id != 'agent_cli' %}
       <button type="button" class="quiet" onclick="fetchModels('{{ p.id }}')"
-        title="Ask the server what it offers">Fetch from server</button>
+        title="Ask the server what it offers; already-listed models are not added again">Fetch from server</button>
       <span id="fetch-note-{{ p.id }}" class="muted"></span>
       {% endif %}
       <button type="button" class="quiet" onclick="testSpeed(this, '{{ p.id }}')"
         title="One short timed generation on the prose model; the measured tokens/sec makes run ETAs accurate">⏱ Test speed</button>
-      <span class="muted speed-note"></span><br>
-      <textarea name="models" id="models-{{ p.id }}" rows="4" class="mono"
-                style="width:22rem">{{ p.models_text }}</textarea></p>
+      <span class="muted speed-note"></span></p>
+    <input type="hidden" name="model_rows" value="1">
+    <div id="mdl-rows-{{ p.id }}">
+      <div class="mdl-row muted">
+        <span class="hd">Model</span><span class="hd">Nickname</span>
+        <span class="hd"></span><span class="hd"></span>
+      </div>
+      {% for m in p.cfg.models %}
+      <div class="mdl-row">
+        <input name="model_id" value="{{ m }}" class="mono">
+        <input name="model_nick" placeholder="Nickname"
+               value="{{ (p.cfg.nicknames or {}).get(m, '') }}"
+               title="A short display name for the dropdowns">
+        <select name="model_hidden"
+                title="A hidden model stays configured and callable but leaves the dropdowns">
+          <option value="">Shown</option>
+          <option value="1" {{ 'selected' if m in (p.cfg.hidden_models or []) }}>Hidden</option>
+        </select>
+        <button type="button" class="quiet" onclick="mdlDel(this)"
+                title="Remove from this backend">&times;</button>
+      </div>
+      {% endfor %}
+    </div>
+    <p style="margin-top:0.1rem"><button type="button" class="quiet"
+        onclick="mdlAdd('{{ p.id }}')">Add model</button></p>
 
     <div class="row" style="flex-wrap:wrap">
       {% for key, label in [('scan_model','Default scan model'), ('prose_model','Default prose model'), ('utility_model','Utility model (cheap checks)')] %}
@@ -301,10 +465,46 @@ single-user and local-only.</p>
       </datalist>
     </div>
 
+    <p style="margin-top:0.6rem"><label title="How many model calls a run may have in flight at once against this backend. 1 is serial. Detect measures what your machine can actually do and recommends a number with the timings it saw.">Parallel calls
+      <input type="number" name="parallel" value="{{ p.cfg.get('parallel', 1) }}"
+             min="1" max="4" style="width:4rem"></label>
+      <button type="button" class="quiet" onclick="detectParallel(this, '{{ p.id }}')"
+        title="A few tiny generations against a local server (free), or a reasoned answer for a hosted one">Detect</button>
+      <span class="muted parallel-note"></span></p>
+
     {% if p.id == 'claude_cli' %}
     <input type="hidden" name="budget_mode" value="weighted_window">
-    <p style="margin-top:0.6rem"><label>Model weights (JSON: how fast each model burns the window)</label><br>
-      <textarea name="weights" rows="2" class="mono" style="width:22rem">{{ p.weights_text }}</textarea></p>
+    <p style="margin-top:0.6rem; margin-bottom:0.35rem"><label>Model weights
+      <span class="muted">(how fast each model burns the subscription window;
+        blank = 1)</span></label></p>
+    <input type="hidden" name="weight_rows" value="1">
+    <div id="wt-rows-{{ p.id }}">
+      <div class="wt-row muted">
+        <span class="hd">Model</span><span class="hd">Weight</span>
+        <span class="hd"></span>
+      </div>
+      {% for m in p.cfg.models %}
+      <div class="wt-row">
+        <input name="weight_model" value="{{ m }}" class="mono" readonly>
+        <input name="weight_value" type="number" step="0.05" min="0"
+               value="{{ (p.cfg.weights or {}).get(m, '') }}">
+        <span></span>
+      </div>
+      {% endfor %}
+      {% for k, v in (p.cfg.weights or {}).items() if k not in p.cfg.models %}
+      <div class="wt-row">
+        <input name="weight_model" value="{{ k }}" class="mono"
+               title="A fragment weighs every model whose id contains it">
+        <input name="weight_value" type="number" step="0.05" min="0"
+               value="{{ v }}">
+        <button type="button" class="quiet" onclick="mdlDel(this)"
+                title="Remove this weight">&times;</button>
+      </div>
+      {% endfor %}
+    </div>
+    <p style="margin-top:0.1rem"><button type="button" class="quiet"
+        onclick="wtAdd('{{ p.id }}')"
+        title="Weigh a model fragment - it applies to every model whose id contains it">Add weight</button></p>
     {% elif p.id == 'agent_cli' %}
     <input type="hidden" name="budget_mode" value="none">
     {% else %}
@@ -315,8 +515,47 @@ single-user and local-only.</p>
       </select></label>
       <label>Dollar cap per window <span class="muted">(0 = meter only)</span>
         <input type="number" name="dollar_cap" value="{{ p.cfg.dollar_cap }}" step="0.5" style="width:6rem"></label></p>
-    <p><label>Pricing (JSON: model → {"in": $, "out": $} per 1M tokens)</label><br>
-      <textarea name="pricing" rows="3" class="mono" style="width:100%">{{ p.pricing_text }}</textarea>
+    <p style="margin-bottom:0.35rem"><label>Pricing
+      <span class="muted">($ per 1M tokens; a model with both boxes blank is
+        unpriced and the meter says so)</span></label></p>
+    <input type="hidden" name="price_rows" value="1">
+    <div id="price-rows-{{ p.id }}">
+      <div class="price-row muted">
+        <span class="hd">Model</span><span class="hd">$ in</span>
+        <span class="hd">$ out</span><span class="hd"></span>
+      </div>
+      {# One row per configured model, then any pricing entry of its own -
+         a key can also be a fragment ("gemini-2.5") that prices every model
+         naming it. #}
+      {% for m in p.cfg.models %}
+      {% set e = (p.cfg.pricing or {}).get(m) %}
+      {% set e = e if e is mapping else {} %}
+      <div class="price-row">
+        <input name="price_model" value="{{ m }}" class="mono" readonly>
+        <input name="price_in" type="number" step="0.01" min="0"
+               value="{{ e['in'] if 'in' in e else '' }}">
+        <input name="price_out" type="number" step="0.01" min="0"
+               value="{{ e['out'] if 'out' in e else '' }}">
+        <span></span>
+      </div>
+      {% endfor %}
+      {% for k, e in (p.cfg.pricing or {}).items() if k not in p.cfg.models %}
+      {% set e = e if e is mapping else {} %}
+      <div class="price-row">
+        <input name="price_model" value="{{ k }}" class="mono"
+               title="A fragment prices every model whose id contains it">
+        <input name="price_in" type="number" step="0.01" min="0"
+               value="{{ e['in'] if 'in' in e else '' }}">
+        <input name="price_out" type="number" step="0.01" min="0"
+               value="{{ e['out'] if 'out' in e else '' }}">
+        <button type="button" class="quiet" onclick="mdlDel(this)"
+                title="Remove this price">&times;</button>
+      </div>
+      {% endfor %}
+    </div>
+    <p style="margin-top:0.1rem"><button type="button" class="quiet"
+        onclick="priceAdd('{{ p.id }}')"
+        title="Price a model fragment - it applies to every model whose id contains it">Add price</button>
       {% for c in p.price_changes %}
       <span class="muted" style="font-size:0.85rem">{% if c.pending %}<strong>{{ c.model }}</strong>
         is on a promotional rate that ends {{ c.date }}, when it goes to
@@ -376,6 +615,93 @@ async function testSpeed(btn, pid) {
   btn.disabled = false;
 }
 
+// ---- the model rows: build via DOM (never innerHTML - ids are user text)
+function mdlRowEl(id, nick, hidden) {
+  const row = document.createElement('div');
+  row.className = 'mdl-row';
+  const mid = document.createElement('input');
+  mid.name = 'model_id'; mid.className = 'mono'; mid.value = id || '';
+  const nk = document.createElement('input');
+  nk.name = 'model_nick'; nk.placeholder = 'Nickname'; nk.value = nick || '';
+  nk.title = 'A short display name for the dropdowns';
+  const sel = document.createElement('select');
+  sel.name = 'model_hidden';
+  sel.title = 'A hidden model stays configured and callable but leaves the dropdowns';
+  sel.add(new Option('Shown', ''));
+  sel.add(new Option('Hidden', '1'));
+  sel.value = hidden ? '1' : '';
+  const del = document.createElement('button');
+  del.type = 'button'; del.className = 'quiet'; del.textContent = '×';
+  del.title = 'Remove from this backend';
+  del.onclick = () => mdlDel(del);
+  row.append(mid, nk, sel, del);
+  return row;
+}
+function mdlIds(wrap) {
+  return new Set([...wrap.querySelectorAll('input[name=model_id]')]
+    .map(i => i.value.trim()).filter(Boolean));
+}
+function mdlAdd(pid) {
+  const wrap = document.getElementById('mdl-rows-' + pid);
+  const row = mdlRowEl('', '', false);
+  wrap.append(row);
+  row.querySelector('input').focus();
+}
+function mdlDel(btn) {
+  btn.closest('.mdl-row, .price-row, .wt-row, .ban-row').remove();
+}
+function banAdd() {
+  const row = document.createElement('div');
+  row.className = 'ban-row';
+  const inp = document.createElement('input');
+  inp.name = 'banned_phrase';
+  const del = document.createElement('button');
+  del.type = 'button'; del.className = 'quiet'; del.textContent = '×';
+  del.title = 'Remove';
+  del.onclick = () => mdlDel(del);
+  row.append(inp, del);
+  document.getElementById('ban-rows').append(row);
+  inp.focus();
+}
+function wtAdd(pid) {
+  const row = document.createElement('div');
+  row.className = 'wt-row';
+  const mid = document.createElement('input');
+  mid.name = 'weight_model'; mid.className = 'mono';
+  mid.title = 'A fragment weighs every model whose id contains it';
+  const val = document.createElement('input');
+  val.name = 'weight_value'; val.type = 'number';
+  val.step = '0.05'; val.min = '0';
+  const del = document.createElement('button');
+  del.type = 'button'; del.className = 'quiet'; del.textContent = '×';
+  del.title = 'Remove this weight';
+  del.onclick = () => mdlDel(del);
+  row.append(mid, val, del);
+  document.getElementById('wt-rows-' + pid).append(row);
+  mid.focus();
+}
+function priceAdd(pid) {
+  const wrap = document.getElementById('price-rows-' + pid);
+  const row = document.createElement('div');
+  row.className = 'price-row';
+  const mid = document.createElement('input');
+  mid.name = 'price_model'; mid.className = 'mono';
+  mid.title = 'A fragment prices every model whose id contains it';
+  for (const name of ['price_in', 'price_out']) {
+    const inp = document.createElement('input');
+    inp.name = name; inp.type = 'number'; inp.step = '0.01'; inp.min = '0';
+    row.append(inp);
+    if (name === 'price_in') row.prepend(mid);
+  }
+  const del = document.createElement('button');
+  del.type = 'button'; del.className = 'quiet'; del.textContent = '×';
+  del.title = 'Remove this price';
+  del.onclick = () => mdlDel(del);
+  row.append(del);
+  wrap.append(row);
+  mid.focus();
+}
+
 async function fetchModels(pid) {
   const note = document.getElementById('fetch-note-' + pid);
   note.textContent = 'asking server…';
@@ -383,12 +709,36 @@ async function fetchModels(pid) {
     const r = await fetch('/settings/models.json?provider=' + encodeURIComponent(pid));
     const data = await r.json();
     if (!data.models || !data.models.length) { note.textContent = 'server offered nothing (check URL/key)'; return; }
-    const ta = document.getElementById('models-' + pid);
-    const have = new Set(ta.value.split(/\n/).map(s => s.trim()).filter(Boolean));
-    data.models.forEach(m => have.add(m));
-    ta.value = Array.from(have).join("\n");
-    note.textContent = data.models.length + ' model(s) found — save to apply';
+    const wrap = document.getElementById('mdl-rows-' + pid);
+    // Deduped on the BARE id, so a nicknamed or hidden model is never
+    // re-added - the textarea version compared whole lines and doubled them.
+    const have = mdlIds(wrap);
+    let added = 0;
+    data.models.forEach(m => {
+      if (!have.has(m)) { wrap.append(mdlRowEl(m, '', false)); have.add(m); added++; }
+    });
+    note.textContent = data.models.length + ' model(s) offered, '
+      + added + ' new — save to apply';
   } catch (e) { note.textContent = 'failed: ' + e; }
+}
+async function detectParallel(btn, pid) {
+  const note = btn.parentElement.querySelector('.parallel-note');
+  const input = btn.closest('form').querySelector('[name=parallel]');
+  btn.disabled = true;
+  note.textContent = 'measuring — a few tiny generations…';
+  try {
+    const r = await fetch('/settings/detect_parallel', {
+      method: 'POST', body: new URLSearchParams({ provider_id: pid }) });
+    const data = await r.json();
+    if (!data.ok) { note.textContent = data.detail || 'the probe failed'; return; }
+    if (input) input.value = data.recommend;
+    note.textContent = 'recommends ' + data.detail
+      + (data.warn ? ' — ' + data.warn : '') + ' · save to apply';
+  } catch (e) {
+    note.textContent = 'failed: ' + e;
+  } finally {
+    btn.disabled = false;
+  }
 }
 async function detectLocal(btn) {
   const form = btn.closest('form');
@@ -414,10 +764,11 @@ async function detectLocal(btn) {
     const s = data.servers[0];
     form.querySelector('input[name="base_url"]').value = s.base_url;
     if (s.models.length) {
-      const ta = form.querySelector('textarea[name="models"]');
-      const have = new Set(ta.value.split(/\n/).map(x => x.trim()).filter(Boolean));
-      s.models.forEach(m => have.add(m));
-      ta.value = Array.from(have).join("\n");
+      const wrap = form.querySelector('[id^="mdl-rows-"]');
+      const have = mdlIds(wrap);
+      s.models.forEach(m => {
+        if (!have.has(m)) { wrap.append(mdlRowEl(m, '', false)); have.add(m); }
+      });
       ['scan_model', 'prose_model', 'utility_model'].forEach(k => {
         const inp = form.querySelector('input[name="' + k + '"]');
         if (inp && !have.has(inp.value.trim())) inp.value = s.models[0];
@@ -452,12 +803,14 @@ async function startFromSettings(btn, kind) {
     wmNotify('error', 'The local LLM server did not start: ' + e);
   }
 }
+let lastOk = null;
 async function healthRefresh(live) {
   const busy = document.getElementById('health-busy');
-  busy.style.display = '';
+  busy.style.display = 'flex';
   try {
     const r = await fetch('/settings/health.json?live=' + live);
     const data = await r.json();
+    lastOk = data.ok === undefined ? null : !!data.ok;
     document.getElementById('health-panel').innerHTML = data.checks.map(c =>
       '<p style="margin:0.25rem 0">' + (c.ok ? '✓' : '✗') + ' <strong>' +
       c.check.replace(/_/g, ' ') + '</strong> — ' + esc(c.detail) +
@@ -466,7 +819,14 @@ async function healthRefresh(live) {
     document.getElementById('health-panel').innerHTML = '<p>✗ health check failed: ' + esc(String(e)) + '</p>';
   }
   busy.style.display = 'none';
+  const verdict = document.getElementById('health-verdict');
+  if (verdict && lastOk !== null) verdict.innerHTML = lastOk
+    ? '<span class="pill ok">all checks pass</span>'
+    : '<span class="pill bad">needs attention</span>';
 }
+// The page no longer waits on the backend to render, so it asks once it is up.
+// `live` stays 0: a page load must never spend tokens.
+document.addEventListener('DOMContentLoaded', () => healthRefresh(0));
 function esc(s) { const d = document.createElement('span'); d.textContent = s; return d.innerHTML; }
 </script>
 {% endblock %}

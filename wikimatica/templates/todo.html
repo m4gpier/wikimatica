@@ -69,8 +69,8 @@ stub. Busiest first — mentions are the best signal for what deserves prose.</p
   <label class="run-row" data-group="stub" data-n="{{ e.mentions }}">
     <input type="checkbox" name="entity_ids" value="{{ e.id }}" form="stub-form"
            onchange="pickCount('stub')">
-    <span class="who"><a href="/world/{{ world.id }}/entity/{{ e.id }}">{{ e.name }}</a></span>
-    <span class="pill">{{ e.type }}</span>
+    <span class="who"><a href="/world/{{ world.id }}/entity/{{ e.id }}">{{ e.name | named }}</a></span>
+    <span class="pill">{{ kind_word(e.type) }}</span>
     <span class="muted mono" style="font-size:0.78rem; min-width:4rem; text-align:right">{{ e.mentions }}×</span>
   </label>
   {% endfor %}
@@ -107,8 +107,8 @@ prose. Most-changed first; regenerating rewrites the article from every fact.</p
   <label class="run-row" data-group="old" data-n="{{ e.new_facts }}">
     <input type="checkbox" name="entity_ids" value="{{ e.id }}" form="old-form"
            onchange="pickCount('old')">
-    <span class="who"><a href="/world/{{ world.id }}/entity/{{ e.id }}">{{ e.name }}</a></span>
-    <span class="pill">{{ e.type }}</span>
+    <span class="who"><a href="/world/{{ world.id }}/entity/{{ e.id }}">{{ e.name | named }}</a></span>
+    <span class="pill">{{ kind_word(e.type) }}</span>
     <span class="pill warn" style="min-width:5rem; text-align:center">+{{ e.new_facts }} facts</span>
   </label>
   {% endfor %}

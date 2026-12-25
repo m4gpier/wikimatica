@@ -35,15 +35,16 @@ assert find_entity(con, 1, "Julia") == 1
 assert find_entity(con, 1, "Pinklia") == 2
 assert find_entity(con, 1, "Bluelia") == 1
 
-# Mentions: 'Julia' counts for both (ambiguous by design); 'Pinklia' only for Pinklia.
+# Mentions: one occurrence, one entity (2026-12-19). 'Julia' is Julia's NAME,
+# so both go to her; Pinklia holding it as an alias is credited with neither.
 mentions.reindex_world(con, 1)
 julia = con.execute("SELECT SUM(count) n FROM mentions WHERE entity_id=1").fetchone()["n"]
 pink = con.execute("SELECT SUM(count) n FROM mentions WHERE entity_id=2").fetchone()["n"]
 assert julia == 2, julia   # two 'Julia' occurrences
-assert pink == 3, pink     # 'Pinklia' once + shared alias 'Julia' twice
+assert pink == 1, pink     # 'Pinklia' once
 
 # Linkify on a third entity's page: 'Julia' links to Julia (id 1), not Pinklia.
 out = pages.linkify(con, 1, "<p>Julia and Pinklia argued.</p>", exclude_id=3)
 assert 'entity/1">Julia</a>' in out, out
 assert 'entity/2">Pinklia</a>' in out, out
-print("shared-alias handling OK: name-owner wins resolution, both tracked in mentions")
+print("shared-alias handling OK: name-owner wins resolution and the count")

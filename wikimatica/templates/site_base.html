@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% if page_title != site_title %}{{ page_title }} · {% endif %}{{ site_title }}</title>
+{% if description %}<meta name="description" content="{{ description }}">{% endif %}
+<meta property="og:type" content="{% block og_type %}website{% endblock %}">
+<meta property="og:site_name" content="{{ site_title }}">
+<meta property="og:title" content="{{ page_title }}">
+{% if description %}<meta property="og:description" content="{{ description }}">{% endif %}
+{% if base_url %}<link rel="canonical" href="{{ base_url }}{{ page_path }}">
+<meta property="og:url" content="{{ base_url }}{{ page_path }}">
+{% block og_image %}{% endblock %}{% endif %}
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64' fill='none'%3E%3Cstyle%3E.s%7Bstroke:%231a1a1a%7D.f%7Bfill:%231a1a1a%7D@media(prefers-color-scheme:dark)%7B.s%7Bstroke:%23fafaf9%7D.f%7Bfill:%23fafaf9%7D%7D%3C/style%3E%3Cpath class='s' d='M16 12 V52' stroke-width='10' stroke-linecap='round'/%3E%3Cpath class='s' d='M16 32 H34' stroke-width='10' stroke-linecap='round'/%3E%3Ccircle class='f' cx='46' cy='32' r='9'/%3E%3C/svg%3E">
+{% for fam in google_fonts %}
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family={{ fam | replace(' ', '+') }}:wght@400;500;600;700&amp;display=swap">
+{% endfor %}
+<style id="theme">{{ theme_css | safe }}</style>
+{% if preview %}
+<style>{% include "site.css" %}</style>
+<style>{{ preview_css | safe }}</style>
+<style>.top,.bar,.foot,.crumbs,.catline {display:none} a {pointer-events:none} .wrap {padding-inline:1rem}</style>
+{% else %}
+<link rel="stylesheet" href="{{ root }}assets/site.css">
+{% if custom_css %}<link rel="stylesheet" href="{{ root }}assets/custom.css">{% endif %}
+{% endif %}
+</head>
+<body data-page="{% block page_kind %}page{% endblock %}">
+{% if not preview %}
+<header class="top"><div class="wrap">
+  <a class="brand" href="{{ root }}index.html" title="Home">
+    <span class="ribbon">{{ mark | safe }}</span>
+    <span class="letters">{{ site_title }}</span>
+  </a>
+  <form class="search" action="{{ root }}all.html" method="get" role="search">
+    {{ sym('all') | safe }}
+    <input type="search" name="q" {% block search_id %}{% endblock %} placeholder="Search" aria-label="Search articles" autocomplete="off">
+  </form>
+  {% if has_chapters %}
+  <label class="progress">Read to
+    <select id="wm-progress" title="Articles about anything that first appears later open behind a warning.">
+      <option value="">Everything</option>
+    </select>
+  </label>
+  {% endif %}
+</div></header>
+<nav class="bar" aria-label="Categories"><div class="wrap">
+  <a href="{{ root }}all.html"{% block all_current %}{% endblock %}>{{ sym('all') | safe }}All articles</a>
+  {% for c in bar %}
+  <details><summary>{{ sym(c.symbol) | safe }}{{ c.label }}</summary><div class="menu">
+    {% for e in c.top[:menu_links] %}
+    <a href="{{ root }}a/{{ e.slug }}.html">{{ e.name | named }}</a>
+    {% endfor %}
+    <a class="every" href="{{ root }}all.html?c={{ c.key | urlencode }}">All {{ c.count }}</a>
+  </div></details>
+  {% endfor %}
+  {% if more %}
+  <details><summary>More</summary><div class="menu">
+    {% for c in more %}
+    <a href="{{ root }}all.html?c={{ c.key | urlencode }}">{{ sym(c.symbol) | safe }}{{ c.label }}</a>
+    {% endfor %}
+  </div></details>
+  {% endif %}
+  {% if menus %}<span class="own">{% endif %}
+  {% for m in menus %}
+  {% if m.label %}<details><summary>{{ m.label }}</summary><div class="menu">{% endif %}
+  {% for n in m.pages %}
+  {% if n.kind == 'embed' %}<a href="{{ root }}{{ n.href }}"{% if entry is defined and entry.slug == n.slug %} aria-current="page"{% endif %}>{{ n.label }}</a>
+  {% else %}<a href="{{ n.href }}" rel="noopener">{{ n.label }}</a>{% endif %}
+  {% endfor %}
+  {% if m.label %}</div></details>{% endif %}
+  {% endfor %}
+  {% if menus %}</span>{% endif %}
+</div></nav>
+{% endif %}
+<main><div class="wrap">
+{% block content %}{% endblock %}
+</div></main>
+<footer class="foot"><div class="wrap">
+  <span>{{ site_title }}{% if cutoff_label %} · to {{ cutoff_label }}{% endif %} · {{ generated }}</span>
+  <a class="credit" href="{{ credit_url }}" rel="noopener">{{ mark | safe }}Made with Wikimatica</a>
+</div></footer>
+{% block after %}{% endblock %}
+{% if preview %}
+<script>
+document.querySelectorAll('a').forEach(a => a.removeAttribute('href'));
+{% include "site.js" %}
+</script>
+{% else %}
+<script src="{{ root }}assets/site-data.js"></script>
+<script src="{{ root }}assets/site.js"></script>
+{% endif %}
+</body>
+</html>

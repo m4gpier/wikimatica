@@ -7,6 +7,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import wikimatica.db as db
 
@@ -16,6 +17,7 @@ db.init()
 from fastapi.testclient import TestClient
 
 from wikimatica import authority, runner
+import _fakecall as fakecall  # noqa: E402
 from wikimatica.app import app
 
 c = TestClient(app)
@@ -44,7 +46,7 @@ def fake_sweep(prompt, model, **kw):
             {"input_tokens": 400, "output_tokens": 60})
 
 
-with patch("wikimatica.ai.call_json", side_effect=fake_sweep):
+with fakecall.patched(fake_sweep):
     r = c.post("/world/1/types/%d/sweep" % tid, data={"model": "haiku"},
                headers={"Accept": "application/json"})
     assert r.status_code == 200 and "run_id" in r.json(), r.text
@@ -67,7 +69,7 @@ assert types[1] == "concept" and types[3] == "item", "a sweep must not retype"
 print("sweep proposes, never moves, OK")
 
 # The Queue shows them with checkboxes and the recategorize label.
-page = c.get("/world/1/queue").text
+page = c.get("/world/1/queue/classic").text
 assert "recategorize" in page and 'name="proposal_ids"' in page
 assert "Accept selected" in page and "Reject selected" in page
 assert "Firebolt" in page and "spell" in page
@@ -105,7 +107,7 @@ print("stale-type proposal refused OK")
 dash = c.get("/world/1/admin").text
 assert "/types/%d/sweep" % tid in dash and "data-run-modal=" in dash
 # ...and finishing it takes you where the proposals actually are.
-assert 'data-run-done="/world/1/queue"' in dash, "sweep must lead to the queue"
+assert 'data-run-done="/world/1/queue/classic"' in dash, "sweep must lead to the queue"
 
 # The suggested color for the NEXT type differs from every type already
 # added, so a run of new types doesn't come out identically colored.

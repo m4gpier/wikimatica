@@ -44,14 +44,14 @@
     <div class="life-row" data-type="{{ r.type }}" data-name="{{ r.name | lower }}"
          data-search="{{ r.name | lower }}" data-mentions="{{ r.total }}">
       <a class="life-name" href="/world/{{ world.id }}/entity/{{ r.id }}"
-         title="{{ r.name }} — {{ "{:,}".format(r.total) }} mentions in {{ r.chapters_n }} chapters">
-        {{ r.name }} <small>{{ r.total }}</small></a>
+         title="{{ r.name | named }} — {{ "{:,}".format(r.total) }} mentions in {{ r.chapters_n }} chapters">
+        {{ r.name | named }} <small>{{ r.total }}</small></a>
       <svg class="life-svg" viewBox="0 0 {{ data.n }} 1" preserveAspectRatio="none">
         {% for p, c in r.cells %}
         <rect x="{{ p }}" y="0" width="0.92" height="1" fill="var(--accent)"
               data-n="{{ c }}"
               opacity="{{ '%.2f' | format(0.18 + 0.82 * (c / data.gmax) ** 0.5) }}">
-          <title>{{ r.name }} · {{ data.ch_labels[p] }} — {{ c }} mention{{ 's' if c != 1 }}</title>
+          <title>{{ r.name | named }} · {{ data.ch_labels[p] }} — {{ c }} mention{{ 's' if c != 1 }}</title>
         </rect>
         {% endfor %}
       </svg>

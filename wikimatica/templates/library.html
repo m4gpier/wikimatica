@@ -1,6 +1,26 @@
 {% extends "base.html" %}
 {% block title %}Library · Wikimatica{% endblock %}
 {% block content %}
+{% if project_pending or project_open or project_missing %}
+<div class="card" id="lib-project" style="border-left:4px solid var(--accent)">
+  <div class="row" style="align-items:center; gap:0.6rem">
+    <div style="flex:1">
+      {% if project_pending == 'library' %}<strong>Restart to return to the Library.</strong>
+      {% elif project_pending %}<strong>Restart to open the project.</strong>
+        <span class="muted mono">{{ project_pending }}</span>
+      {% elif project_open %}<strong>Project</strong>
+        <span class="muted mono">{{ project_open }}</span>
+      {% else %}<strong>Project not found.</strong>
+        <span class="muted mono">{{ project_missing }}</span>{% endif %}
+    </div>
+    {% if project_open or (project_pending and project_pending != 'library') or project_missing %}
+    <form method="post" action="/projects/close" class="inline">
+      <button class="quiet">{{ 'Close project' if project_open and not project_pending else 'Cancel' }}</button>
+    </form>
+    {% endif %}
+  </div>
+</div>
+{% endif %}
 {% if show_update %}
 {# Only when the majorish rule says so -- a patch release sits quietly in
    Settings instead. Dismissible per version: hiding 0.3.0 does not hide
@@ -29,63 +49,26 @@
   </div>
 </div>
 {% endif %}
-<div class="row" style="align-items:baseline">
-  <h1 style="margin:0">Library</h1>
-  <span class="row" style="margin-left:auto; gap:0.4rem">
-    <form method="get" action="/" class="inline">
-      <input type="hidden" name="rescanned" value="1">
-      <button class="quiet" title="Re-read {{ manuscripts_dir }} and register anything new">Rescan folders</button>
-    </form>
-    <a href="/backup.zip" style="text-decoration:none"
-       title="One zip: database snapshot + portraits + custom themes"><button
-       type="button" class="quiet">⬇ Download backup</button></a>
-    <a href="/setup" style="text-decoration:none"
-       title="Backend picker, health check, demo world"><button
-       type="button" class="quiet">⚙ Setup wizard</button></a>
-  </span>
+<div class="wl-head">
+  <h1>Library</h1>
+  <div class="segmented" aria-label="Library layout">
+    <button class="quiet" type="button" aria-label="List" title="List" onclick="wlLayout('list')">{{ glyph('list') }}</button>
+    <button class="quiet" type="button" aria-label="Grid" title="Grid" onclick="wlLayout('grid')">{{ glyph('') }}</button>
+  </div>
+  <button type="button" onclick="document.getElementById('new-world').showModal()">＋ New world</button>
 </div>
-<p class="muted" style="margin:0.3rem 0 1rem">Worlds register automatically from
-  <span class="mono">{{ manuscripts_dir }}</span> — one folder per world; see
-  <span class="mono">_READ ME FIRST.txt</span> for the layout. Everything about a
-  world — its manuscripts, stories and tone — lives inside that world, under
-  <strong>World admin</strong>.</p>
-
-<style>
-  /* A world card answers one question: does this world need me today? Identity
-     and size first, then the state — how much is scanned, and what is waiting
-     on a ruling or a run. Every number is a link to the page that clears it. */
-  .wl-grid { display:grid; gap:0.9rem; margin:0 0 1.4rem;
-    grid-template-columns:repeat(auto-fill, minmax(19rem, 1fr)); }
-  .wl-card { position:relative; border:1px solid var(--line); border-radius:10px;
-    background:var(--surface); padding:0.9rem 1rem 0.8rem; display:flex;
-    flex-direction:column; gap:0.4rem; }
-  .wl-card:hover { border-color:var(--accent); }
-  .wl-name { font-family:var(--font-display); font-size:1.25rem; font-weight:700;
-    text-decoration:none; }
-  .wl-name:hover { text-decoration:underline; }
-  .wl-size { font-family:var(--font-mono); font-size:0.72rem; letter-spacing:0.04em;
-    color:var(--ink-soft); }
-  .wl-bar { height:6px; border-radius:3px; background:var(--code-bg);
-    overflow:hidden; }
-  .wl-bar span { display:block; height:100%; background:var(--accent); }
-  .wl-state { display:flex; flex-wrap:wrap; gap:0.3rem; }
-  .wl-state a { text-decoration:none; }
-  .wl-links { display:flex; flex-wrap:wrap; gap:0.7rem; font-size:0.88rem;
-    border-top:1px solid var(--line); padding-top:0.5rem; margin-top:0.15rem; }
-  .wl-links .grow { margin-left:auto; }
-  .wl-quiet { color:var(--ink-soft); font-size:0.85rem; }
-  .wl-new button { width:100%; height:100%; min-height:9rem; display:flex;
-    flex-direction:column; align-items:center; justify-content:center; gap:0.2rem;
-    cursor:pointer; background:transparent; color:var(--ink-soft);
-    border:2px dashed var(--line); border-radius:10px; padding:1rem; }
-  .wl-new button:hover { border-color:var(--accent); color:var(--accent-ink);
-    background:var(--side-bg); }
-  .wl-new .plus { font-size:2.6rem; line-height:1; font-weight:300; }
-  /* [hidden] wins over any display rule in _stylecore, so the open state is
-     what needs the display — not the closed one. */
-  .wl-fields:not([hidden]) { display:flex; }
-</style>
-
+<dialog id="new-world" aria-labelledby="new-heading">
+  <form method="post" action="/worlds">
+    <h2 id="new-heading">New world</h2>
+    <label>World name<input type="text" name="name" required autofocus></label>
+    <label>Source folder (optional)<input type="text" name="source_folder"></label>
+    <p class="muted">Link an existing folder or leave blank to start empty. Add files and Google Docs in Manuscripts.</p>
+    <div class="row" style="justify-content:flex-end">
+      <button type="button" class="quiet" onclick="this.closest('dialog').close()">Cancel</button>
+      <button>Create world</button>
+    </div>
+  </form>
+</dialog>
 {% if discovered %}
 <div class="card">
   <strong>Newly registered from folders:</strong>
@@ -93,6 +76,32 @@
 </div>
 {% elif rescanned %}
 <div class="card"><span class="muted">Rescan complete: folders and library already match, nothing new to register.</span></div>
+{% endif %}
+
+{% if backend_probing %}
+{# The page is already usable; this fills itself in. #}
+<div class="card" id="backend-probe">
+  <div class="row" style="gap:0.7rem">
+    <span class="muted">Checking whether your local server is answering…</span>
+    <span class="wm-bar" style="flex:1; min-width:6rem"></span>
+  </div>
+</div>
+<script>
+(async () => {
+  const box = document.getElementById('backend-probe');
+  try {
+    const s = await (await fetch('/backend.json')).json();
+    if (s.kind !== 'server_down' || !s.start) { box.remove(); return; }
+    box.style.borderColor = 'var(--accent)';
+    box.innerHTML = '<div class="row"><strong>\u26a1 ' + s.start.label +
+      ' is not running</strong> <span class="muted">\u2014 scans and ' +
+      'generation need it.</span> <button type="button" id="probe-start">' +
+      'Start it</button> <span class="muted" id="start-local-note"></span></div>';
+    document.getElementById('probe-start').addEventListener('click',
+      function () { startLocal(this, s.start.kind); });
+  } catch (e) { box.remove(); }
+})();
+</script>
 {% endif %}
 
 {% if local_start %}
@@ -104,6 +113,10 @@
     <span class="muted" id="start-local-note"></span>
   </div>
 </div>
+{% endif %}
+
+{# OUTSIDE the banner's own block: the probe injects the same banner when the
+   answer arrives late, and it needs this function to exist either way. #}
 <script>
 async function startLocal(btn, kind) {
   const note = document.getElementById('start-local-note');
@@ -132,35 +145,32 @@ async function startLocal(btn, kind) {
   }
 }
 </script>
-{% endif %}
 
 {% if not library %}
-<div class="card">
-  <h2 style="margin-top:0">Welcome — nothing here yet</h2>
-  <ol style="margin:0.4rem 0 0.8rem 1.2rem; line-height:1.7">
-    <li><strong>Create a world</strong> below (or drop a folder of manuscripts into
-        <span class="mono">manuscripts/</span>).</li>
-    <li><strong>Add your writing</strong> — upload files, paste text, or jot
-        worldbuilding notes.</li>
-    <li><strong>Scan</strong> — the LLM reads what changed and builds your wiki.
-        You approve everything it finds.</li>
-  </ol>
-  {% if not has_demo %}
-  <form method="post" action="/demo" class="inline">
-    <button>🐇 Try the demo world (Alice in Wonderland)</button>
-  </form>
-  <span class="muted" style="margin-left:0.6rem">A public-domain manuscript to scan,
-    so you can see the whole loop before using your own writing.</span>
-  {% endif %}
+<div class="card" id="lib-fresh">
+  <h2>No worlds yet</h2>
+  <p>Link a manuscript folder or start with an empty world. You can set up an LLM when you are ready to scan.</p>
+  <button type="button" onclick="document.getElementById('new-world').showModal()">Create a world</button>
+  <a href="/setup">Setup</a>
 </div>
 {% else %}
-<div class="wl-grid">
+<div class="wl-grid" id="shelf">
   {% for w in library %}
-  <div class="wl-card">
-    <a class="wl-name" href="/world/{{ w.id }}">{{ w.name }}</a>
+  <div class="wl-card" style="--world:{{ w.accent }}" data-world="{{ w.id }}">
+    <div class="wl-title">
+      <span class="wl-icon">{{ w.symbol | safe }}</span>
+      <div><a class="wl-name" href="/world/{{ w.id }}">{{ w.name }}</a>
+        <div class="wl-time muted">{{ ('Updated ' ~ fmt_time(w.touched)[:10]) if w.touched else 'No recent edits' }}</div>
+      </div>
+      <span class="wl-arrow" aria-hidden="true">›</span>
+    </div>
+    <div class="wl-size">
+      <span>{{ w.stats.chapters }} chapter{{ 's' if w.stats.chapters != 1 }}</span>
+      <span>{{ w.stats.articles }} article{{ "s" if w.stats.articles != 1 }}</span>
+      <span>{{ w.stats.entities }} {{ "entity" if w.stats.entities == 1 else "entities" }}</span>
+      <span>{{ knum(w.stats.words) }} word{{ "s" if w.stats.words != 1 }}</span>
+    </div>
     {% if w.stats.chapters %}
-    <span class="wl-size">{{ w.stats.chapters }} chapter{{ 's' if w.stats.chapters != 1 }}
-      · {{ w.stats.entities }} entities · ~{{ knum((w.stats.chars / 6) | int) }} words</span>
     <div class="wl-bar" title="{{ w.stats.scanned }} of {{ w.stats.chapters }} chapters scanned">
       <span style="width:{{ (100 * w.stats.scanned / w.stats.chapters) | round(1) }}%"></span>
     </div>
@@ -171,7 +181,7 @@ async function startLocal(btn, kind) {
       {% endif %}
       {% if w.stats.pending %}
       <a href="/world/{{ w.id }}/queue" class="pill warn"
-         title="Waiting on your ruling: new entities, proposed updates, and aliases">{{ w.stats.pending }} in queue</a>
+         title="Items awaiting review">{{ w.stats.pending }} in queue</a>
       {% endif %}
       {% if w.stats.outdated %}
       <a href="/world/{{ w.id }}/todo" class="pill"
@@ -179,7 +189,7 @@ async function startLocal(btn, kind) {
       {% endif %}
       {% if w.stats.stubs %}
       <a href="/world/{{ w.id }}/todo" class="pill"
-         title="Entities with no written article yet">{{ w.stats.stubs }} stubs</a>
+         title="Entities with no written article yet">{{ w.stats.stubs }} stub{{ "s" if w.stats.stubs != 1 }}</a>
       {% endif %}
       {% if w.stats.scanned == w.stats.chapters and not w.stats.pending
             and not w.stats.outdated and not w.stats.stubs %}
@@ -187,62 +197,78 @@ async function startLocal(btn, kind) {
       {% endif %}
     </div>
     {% else %}
-    <span class="wl-quiet">No writing in this world yet.</span>
-    <div>
-      <a href="/world/{{ w.id }}/admin#sources" class="pill ok">＋ Add the first manuscript →</a>
+    <div class="wl-state">
+      <a href="/world/{{ w.id }}/manuscripts" class="pill ok">＋ Add the first manuscript →</a>
     </div>
     {% endif %}
-    <div class="wl-links">
-      <a href="/world/{{ w.id }}/wiki">Wiki</a>
-      <a href="/world/{{ w.id }}/scan">Scan</a>
-      <a href="/world/{{ w.id }}">Dashboard</a>
-      <a class="grow muted" href="/world/{{ w.id }}/admin" title="Manuscripts, stories, tone, maintenance">World admin</a>
-    </div>
   </div>
   {% endfor %}
-  <form method="post" action="/worlds" class="wl-new" id="new-world">
-    <button type="button" class="wl-plus" onclick="wlNew()"
-            title="Create a world and choose where its manuscripts live">
-      <span class="plus">+</span>
-      <span style="font-weight:700; font-size:1rem">New world</span>
-      <span style="font-size:0.78rem; opacity:0.8">names its own folder under
-        manuscripts/</span>
-    </button>
-    <div class="wl-fields" hidden style="flex-direction:column; gap:0.4rem">
-      <input type="text" name="name" placeholder="World name" required>
-      <input type="text" name="source_folder" placeholder="Source folder (optional)">
-      <div class="row" style="gap:0.4rem">
-        <button>Create world</button>
-        <button type="button" class="quiet" onclick="wlNew()">Cancel</button>
-      </div>
-    </div>
-  </form>
-</div>
-{# The demo is an offer, not a fixture: gone once Wonderland is on the shelf,
-   and dismissable for good — the Setup wizard still carries it for later. #}
-{% if not has_demo and not demo_dismissed %}
-<div class="row muted" style="font-size:0.88rem; gap:0.5rem">
-  <span>Want a demo world?</span>
-  <form method="post" action="/demo" class="inline">
-    <button class="quiet">🐇 Alice in Wonderland</button>
-  </form>
-  <form method="post" action="/demo/dismiss" class="inline">
-    <button class="quiet" style="padding:0.3rem 0.6rem"
-      title="Hide this offer — the Setup wizard still has it">✕</button>
-  </form>
 </div>
 {% endif %}
+<div class="wl-foot">
+  <span>{{ library|length }} world{{ 's' if library|length != 1 }}</span>
+  <form method="get" action="/" class="inline"><input type="hidden" name="rescanned" value="1">
+    <button type="submit" class="quiet" title="{{ manuscripts_dir }}">Rescan folders</button>
+  </form>
+  <a href="/backup.zip">Download backup</a>
+  <a href="/setup">Setup</a>
+  {% if not has_demo and not demo_dismissed %}
+  <form method="post" action="/demo" class="inline"><button class="quiet">Alice in Wonderland demo</button></form>
+  <form method="post" action="/demo/dismiss" class="inline"><button class="quiet" title="Dismiss demo">×</button></form>
+  {% endif %}
+</div>
 <script>
-function wlNew() {
-  // The + card becomes the form in place, so making a world never leaves the
-  // shelf you were looking at.
-  const form = document.getElementById('new-world');
-  const fields = form.querySelector('.wl-fields');
-  const opening = fields.hidden;
-  fields.hidden = !opening;
-  form.querySelector('.wl-plus').hidden = opening;
-  if (opening) form.querySelector('input[name=name]').focus();
+function wlLayout(mode) {
+  const list = mode === 'list';
+  document.getElementById('shelf')?.classList.toggle('as-list', list);
+  document.querySelectorAll('.wl-head .segmented button').forEach((b,i) =>
+    b.setAttribute('aria-pressed', String(i === (list ? 0 : 1))));
+  try { localStorage.setItem('wm-library-layout',mode); } catch {}
 }
+let layout = 'grid';
+try { layout = localStorage.getItem('wm-library-layout') || layout; } catch {}
+wlLayout(layout);
 </script>
-{% endif %}
+<details class="wl-extra" {{ 'open' if projects or project_open or project_pending }}>
+<summary>Projects ({{ projects|length }})</summary>
+<div id="projects"></div>
+<div class="card">
+  {% for p in projects %}
+  <div class="row" style="align-items:center; gap:0.6rem; margin-bottom:0.4rem">
+    <div style="flex:1; min-width:14rem">
+      <strong>{{ p.world or 'Missing' }}</strong>{% if p.open %} <span class="pill">Open</span>{% endif %}
+      <div class="muted mono" style="font-size:0.82rem">{{ p.path }}</div>
+      {% if not p.missing %}<div class="muted" style="font-size:0.82rem">{{ p.counts.chapters }} chapters · {{ p.counts.entities }} entities · {{ p.counts.articles }} articles</div>{% endif %}
+    </div>
+    {% if not p.missing and not p.open %}
+    <form method="post" action="/projects/open" class="inline">
+      <input type="hidden" name="path" value="{{ p.path }}"><button>Open</button>
+    </form>
+    {% if not project_open %}
+    <form method="post" action="/projects/import" class="inline"
+          data-loading="Importing project into the Library">
+      <input type="hidden" name="path" value="{{ p.path }}">
+      <button class="quiet" title="Copy this project into the Library as its own world">Import</button>
+    </form>
+    {% endif %}
+    <form method="post" action="/projects/strip_keys" class="inline">
+      <input type="hidden" name="path" value="{{ p.path }}">
+      <button class="quiet" title="Remove backend settings and API keys from this folder">Strip keys</button>
+    </form>
+    {% endif %}
+    <form method="post" action="/projects/forget" class="inline">
+      <input type="hidden" name="path" value="{{ p.path }}"><button class="quiet">Forget</button>
+    </form>
+  </div>
+  {% endfor %}
+  <form method="post" action="/projects/open" class="row" style="gap:0.5rem; align-items:center">
+    <input type="text" name="path" placeholder="Full path to a project folder"
+           style="flex:1; min-width:16rem" required>
+    <button class="quiet">Open project</button>
+  </form>
+  <p class="muted" style="font-size:0.88rem; margin:0.5rem 0 0">A world saved as a
+    folder of its own. Opening one takes a restart and writes this computer's
+    backend settings, keys included, into the folder. Save one from a world's settings.</p>
+</div>
+</details>
 {% endblock %}

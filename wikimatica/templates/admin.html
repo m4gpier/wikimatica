@@ -1,109 +1,42 @@
 {% extends "base.html" %}
-{% block title %}World settings · {{ world.name }}{% endblock %}
+{% from "_picker.html" import picker %}
+{% from "_sections.html" import sections, sections_css %}
+{% block title %}Settings · {{ world.name }}{% endblock %}
 {% block content %}
-<h1 style="margin-bottom:0.15rem">World settings · {{ world.name }}</h1>
-<p class="muted" style="margin:0.2rem 0 0.6rem">Everything that belongs to
-{{ world.name }} alone, kept off the pages you work on. Backends, budgets and
-limits are shared by every world and live in
-<a href="/settings">System settings</a>.</p>
+<style>{{ sections_css() }}</style>
+<h1 style="margin-bottom:0.6rem">Settings · {{ world.name }}</h1>
+{{ sections([('/world/' ~ world.id ~ '/admin', 'World'), ('/world/' ~ world.id ~ '/settings/dials', 'Runs'), ('/settings', 'App')], '/world/' ~ world.id ~ '/admin') }}
 <p class="toc-inline">
-  <a href="#sources">Sources &amp; structure</a>
   <a href="#types">Entity types</a>
   <a href="#maintenance">Maintenance &amp; export</a>
   <a href="#restore">Restore</a>
   <a href="#danger" style="color:var(--danger)">Danger zone</a>
 </p>
 
-<h2 id="sources">Sources &amp; structure</h2>
-<p class="muted" style="margin-top:0">The manuscripts this world is built from,
-the stories they belong to, and the tone the LLM writes in. This used to live on
-the Library, where every world's sources were folded into the app's front door at
-once; it belongs to the world it describes.</p>
+<p><a href="/world/{{ world.id }}/articles/style">Article style</a> ·
+<a href="/world/{{ world.id }}/manuscripts">Manuscripts</a>
+  <span class="muted">· the files this world is built from, their order and what each is for.</span></p>
 
-  {% if world.source_folder %}<p class="mono muted" style="margin:0.5rem 0 0; font-size:0.82rem">{{ world.source_folder }}</p>{% endif %}
-  <form method="post" action="/worlds/{{ world.id }}/tone" class="row" style="margin:0.5rem 0">
-    <input type="text" name="tone" value="{{ world.tone }}" size="45"
-           placeholder="Tone/genre, e.g. comedic isekai LitRPG with occasional sincerity">
-    <button class="quiet">Save tone</button>
+<h2 id="project">Project folder</h2>
+<div class="card">
+  <form method="post" action="/world/{{ world.id }}/project/save" class="row"
+        style="gap:0.5rem; align-items:center" data-loading="Saving the project">
+    <input type="text" name="dest" placeholder="Full path to a new or project folder"
+           style="flex:1; min-width:16rem" required>
+    <button>Save as project</button>
   </form>
-  <p class="muted" style="margin-top:0; font-size:0.85rem">Tone is given to the LLM during scans
-  and article writing, so comedic beats are recorded as comedy.</p>
-
-  <details style="margin:0.6rem 0">
-    <summary style="cursor:pointer"><strong>＋ Add a manuscript</strong>
-      <span class="muted">— upload a file or paste text (.docx, .txt, .md)</span></summary>
-    <div class="row" style="align-items:flex-start; gap:2rem; margin-top:0.7rem; flex-wrap:wrap">
-      <form method="post" action="/world/{{ world.id }}/upload" enctype="multipart/form-data"
-            style="min-width:16rem">
-        <h4 style="margin:0 0 0.4rem">Upload a file</h4>
-        <input type="file" name="file" accept=".docx,.txt,.md" required>
-        <div class="row" style="margin-top:0.4rem">
-          <select name="story_id">
-            <option value="">— new or Main story —</option>
-            {% for s in stories %}<option value="{{ s.id }}">{{ s.name }}</option>{% endfor %}
-          </select>
-          <input type="text" name="new_story" placeholder="New story name (optional)" size="18">
-        </div>
-        <button style="margin-top:0.4rem">Upload</button>
-      </form>
-      <form method="post" action="/world/{{ world.id }}/paste" style="flex:1; min-width:20rem">
-        <h4 style="margin:0 0 0.4rem">Paste text</h4>
-        <input type="text" name="title" placeholder="Title (becomes the file name)" required
-               style="width:100%">
-        <textarea name="text" rows="4" required style="width:100%; margin-top:0.4rem"
-                  placeholder="Paste a chapter or a whole manuscript. Chapter headings like 'Chapter 2' split it automatically."></textarea>
-        <div class="row" style="margin-top:0.4rem">
-          <select name="story_id">
-            <option value="">— new or Main story —</option>
-            {% for s in stories %}<option value="{{ s.id }}">{{ s.name }}</option>{% endfor %}
-          </select>
-          <input type="text" name="new_story" placeholder="New story name (optional)" size="18">
-          <button>Add text</button>
-        </div>
-      </form>
-    </div>
-  </details>
-  {% for s in stories %}
-    <h3>{{ s.name }}
-      {% if s.timeline == 'side' %}<span class="pill warn">side · around {{ s.ord }}{{ s.sub }}</span>
-      {% elif s.timeline == 'supplemental' %}<span class="pill">supplemental · no timeline position</span>
-      {% else %}<span class="pill ok">mainline {{ s.ord }}</span>{% endif %}</h3>
-    {% if s.works %}
-    <div class="overflow"><table>
-      <tr><th>Order</th><th>Work</th><th>Chapters</th><th>Source</th></tr>
-      {% for wk in s.works %}
-      <tr><td>{{ wk.ord }}</td><td>{{ wk.title }}</td><td>{{ wk.n_chapters }}</td>
-          <td class="mono muted">{{ wk.source_path }}</td></tr>
-      {% endfor %}
-    </table></div>
-    {% endif %}
-    <details style="margin-top:0.4rem">
-      <summary class="muted" style="cursor:pointer; font-size:0.85rem">Register a file
-        living elsewhere on disk…</summary>
-      <form method="post" action="/stories/{{ s.id }}/works" class="row" style="margin-top:0.4rem">
-        <input type="text" name="title" placeholder="Work title" required>
-        <input type="text" name="source_path" placeholder="Path to .docx / .txt / .md" required size="40">
-        <input type="number" name="ord" value="{{ s.works | length }}" style="width:4rem">
-        <button class="quiet">Add work</button>
-      </form>
-    </details>
-  {% endfor %}
-  <form method="post" action="/worlds/{{ world.id }}/stories" class="row" style="margin-top:1rem">
-    <input type="text" name="name" placeholder="New story name" required>
-    <input type="number" name="ord" value="{{ stories | length }}" style="width:4rem">
-    <button class="quiet">Add story</button>
-  </form>
+  <p class="muted" style="font-size:0.88rem; margin:0.5rem 0 0">Writes this world's
+    record, portraits, website and manuscripts to one folder. Linked manuscripts stay
+    where they are. A freshly saved copy holds no backend settings or keys; once
+    opened here, it holds this computer's backend settings, keys included.</p>
+</div>
 
 <h2 id="maintenance">Maintenance & export</h2>
 <div class="card">
   <div class="row" style="align-items:flex-start; gap:0.75rem">
-    <form method="post" action="/world/{{ world.id }}/export" class="inline"
-          onsubmit="wmProgress('Exporting the static wiki', 'Every page is rendered to plain HTML in wiki_export\.')">
-      <button class="quiet">Export static wiki</button>
-    </form>
-    <span class="muted" style="font-size:0.88rem; flex:1; min-width:14rem">A folder of
-      plain HTML pages in <span class="mono">wiki_export\</span>, styled like the live
-      wiki. Spoiler-safe if an as-of cap is set.</span>
+    <a href="/world/{{ world.id }}/website" data-loading="Loading">Website</a>
+    <span class="muted" style="font-size:0.88rem; flex:1; min-width:14rem">Publish
+      the wiki as a folder of plain HTML for any static host.</span>
   </div>
   <div class="row" style="align-items:flex-start; gap:0.75rem; margin-top:0.6rem">
     <form method="post" action="/world/{{ world.id }}/export_obsidian" class="inline"
@@ -131,12 +64,28 @@ once; it belongs to the world it describes.</p>
 
 <h2 id="types">Entity types</h2>
 <div class="card">
-  <p class="muted" style="margin-top:0">Beyond the built-in five, this world can have
-    its own categories (species, spell, ship…). Scans offer them to the LLM, the wiki
-    groups by them, and the graph colors them.</p>
+  <p class="muted" style="margin-top:0">Five kinds are built in. Species is
+    optional, and a world can add its own. Scans offer every kind listed here
+    to the LLM, and the wiki groups by them.</p>
   <div class="row" style="flex-wrap:wrap">
-    {% for t in ['character','location','faction','concept','item'] %}
-    <span class="pill">{{ t }}</span>
+    {% set built_in = type_labels_all %}
+    {% for t in ['character','location','faction','item','concept'] %}
+    <span class="pill">{{ built_in[t] }}</span>
+    {% endfor %}
+    {# Species: the one built-in kind a world may switch off. #}
+    <form method="post" action="/world/{{ world.id }}/kinds/species" class="inline">
+      <input type="hidden" name="on" value="{{ '0' if species_on else '1' }}">
+      <button class="quiet" title="{{ 'Scans stop filing under Species. Stays on while any Species entity exists.' if species_on else 'Scans may file a kind of creature under Species.' }}"
+        >Species · {{ 'On' if species_on else 'Off' }}</button>
+    </form>
+    {# One press for the two kinds most books want beyond the five. #}
+    {% set have = custom_types | map(attribute='key') | list %}
+    {% for label in ['Skills', 'Vehicles'] if label | lower not in have %}
+    <form method="post" action="/world/{{ world.id }}/types" class="inline">
+      <input type="hidden" name="label" value="{{ label }}">
+      <input type="hidden" name="color" value="{{ next_type_color }}">
+      <button class="quiet">Add {{ label }}</button>
+    </form>
     {% endfor %}
     {% for t in custom_types %}
     {# Sibling forms inside the chip: edit, sweep and delete, none nested. #}
@@ -147,7 +96,7 @@ once; it belongs to the world it describes.</p>
               onclick="typeEdit('{{ t.id }}')">✎</button>
       <form method="post" action="/world/{{ world.id }}/types/{{ t.id }}/sweep"
             class="inline" data-run-modal="Sweeping the cast for {{ t.label }}"
-            data-run-done="/world/{{ world.id }}/queue"
+            data-run-done="/world/{{ world.id }}/queue/classic"
             data-run-done-label="See the proposals">
         <button style="all:unset; cursor:pointer; margin-left:0.35em"
           title="Ask a utility model which existing entities belong in {{ t.label }} — every hit lands in the Queue as a proposal; nothing is retyped without you">⌕</button>
@@ -195,6 +144,51 @@ once; it belongs to the world it describes.</p>
     <input type="color" name="color" value="{{ next_type_color }}"
            title="Graph & pill color — pre-picked to differ from the types you already have">
     <button class="quiet">Add type</button>
+  </form>
+</div>
+
+<h2 id="properties">World properties</h2>
+<div class="card">
+  <p class="muted" style="margin-top:0">Extra infobox properties read from this
+    world's facts with no LLM call, beyond the built-in vocabulary.</p>
+  {% if enabled_props %}
+  <div class="row" style="gap:0.4rem; flex-wrap:wrap; margin-bottom:0.6rem">
+    {% for p in enabled_props %}
+    <span class="pill" style="display:inline-flex; align-items:center; gap:0.35rem">
+      {{ p.label }}
+      <form method="post" action="/world/{{ world.id }}/properties/disable" class="inline">
+        <input type="hidden" name="key" value="{{ p.key }}">
+        <button class="quiet" style="padding:0 0.3rem; font-size:0.75rem" title="Remove {{ p.label }}">×</button>
+      </form>
+    </span>
+    {% endfor %}
+  </div>
+  {% endif %}
+  {% if discovered_props %}
+  <p class="muted" style="font-size:0.85rem; margin:0 0 0.4rem">Found in this world's facts:</p>
+  {% for d in discovered_props %}
+  <div class="row" style="align-items:center; gap:0.5rem; margin-bottom:0.35rem">
+    <div style="flex:1; min-width:14rem">
+      <strong>{{ d.label }}</strong>
+      <span class="muted" style="font-size:0.85rem">· {{ d.entities }} entities, {{ d.count }} facts</span>
+      <div class="muted" style="font-size:0.82rem">
+        {%- for who, val in d.samples %}{{ who | named }}: {{ val }}{% if not loop.last %} · {% endif %}{% endfor -%}
+      </div>
+    </div>
+    <form method="post" action="/world/{{ world.id }}/properties/enable" class="inline">
+      <input type="hidden" name="name" value="{{ d.key }}">
+      <button class="quiet">Enable</button>
+    </form>
+    <form method="post" action="/world/{{ world.id }}/properties/dismiss" class="inline">
+      <input type="hidden" name="key" value="{{ d.key }}">
+      <button class="quiet">Dismiss</button>
+    </form>
+  </div>
+  {% endfor %}
+  {% endif %}
+  <form method="post" action="/world/{{ world.id }}/properties/enable" class="row" style="margin-top:0.6rem">
+    <input type="text" name="name" placeholder="New property, e.g. Affinity" required size="22">
+    <button class="quiet">Add property</button>
   </form>
 </div>
 

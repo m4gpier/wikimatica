@@ -65,7 +65,7 @@ def group_view(request: Request, world_id: int, group_id: int):
             rels = [r for r in rels
                     if r["first_seen_chapter"] in asof_state["allowed"]]
         non_members = [dict(r) for r in con.execute(
-            f"SELECT id, name FROM entities WHERE world_id=? AND status='active' "
+            f"SELECT id, name FROM entities WHERE world_id=? AND entity_state='active' "
             f"AND id NOT IN ({q}) ORDER BY name COLLATE NOCASE", (world_id, *mids)).fetchall()]
         lmap = pages.link_map(con, world_id)
         body = pages.linkify_text(lmap, g["description_html"]) if g["description_html"] else ""
@@ -170,7 +170,8 @@ def group_create(world_id: int, name: str = Form(...), summary: str = Form("")):
 
 @router.post("/world/{world_id}/group/{group_id}/generate")
 def group_generate(request: Request, world_id: int, group_id: int,
-                   model: str = Form(""), override: bool = Form(False)):
+                   model: str = Form(""), override: bool = Form(False),
+                 confirm: bool = Form(False)):
     wants_json = "application/json" in request.headers.get("accept", "")
     with db_conn() as con:
         model = model or ai.prose_model(con)
@@ -183,7 +184,7 @@ def group_generate(request: Request, world_id: int, group_id: int,
         return web.over_cap(request, reason,
                             f"/world/{world_id}/group/{group_id}",
                             "Back to the group")
-    run_id = runner.start_group_prose(world_id, group_id, model, override)
+    run_id = runner.start_group_prose(world_id, group_id, model, override, confirmed=confirm)
     if wants_json:
         return JSONResponse({"run_id": run_id, "est_seconds": est})
     return RedirectResponse(f"/world/{world_id}/group/{group_id}", status_code=303)

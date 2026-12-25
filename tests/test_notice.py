@@ -19,11 +19,20 @@ import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+# Run on its own, this would reach a real backend: the speed test it presses is
+# a real call on a backend with no key.
+import _offline  # noqa: E402,F401
 
 import wikimatica.db as db
 
 db.DB_PATH = Path(tempfile.mkdtemp()) / "t.db"
 db.init()
+
+# The speed test at the end of this file is a real call, and its failure was
+# logged into the real call_logs/ on every run (found 2026-12-25).
+from wikimatica.providers import base as _pbase_iso  # noqa: E402
+
+_pbase_iso.LOG_DIR = Path(tempfile.mkdtemp()) / "call_logs"
 
 from fastapi.testclient import TestClient
 
@@ -223,5 +232,33 @@ got = c.post("/settings/test_speed", data={"provider_id": "gemini_api"}).json()
 assert "run is going" not in got.get("detail", ""), \
     "the guard must not fire when nothing is running"
 print("...and steps aside when nothing is running OK")
+
+# --- every severity a route names is one the vocabulary has ---------------
+# `notify.clean` turns a word it does not know into SUCCESS, so a route that
+# wrote "warn" for "warning" showed its refusal under a green tick. Found
+# 2026-12-25: twenty-four of them, across Google Docs linking, the Model Lab
+# and project folders, plus two notices whose headline had been passed where
+# the severity goes. Read from the source, so the next one fails here.
+import ast  # noqa: E402
+
+PKG = Path(misc_router.__file__).resolve().parent.parent
+strays = []
+for src_file in sorted(PKG.rglob("*.py")):
+    for node in ast.walk(ast.parse(src_file.read_text(encoding="utf-8"))):
+        if not isinstance(node, ast.Call):
+            continue
+        called = node.func.attr if isinstance(node.func, ast.Attribute) \
+            else getattr(node.func, "id", "")
+        at = {"flash": 2, "flash_url": 2, "notice": 1}.get(called)
+        if at is None or len(node.args) <= at:
+            continue
+        sev = node.args[at]
+        for word in ([sev.body, sev.orelse] if isinstance(sev, ast.IfExp)
+                     else [sev]):
+            if isinstance(word, ast.Constant) and isinstance(word.value, str) \
+                    and word.value not in notify.SEVERITIES:
+                strays.append(f"{src_file.name}:{node.lineno} {word.value!r}")
+assert not strays, f"severities outside the vocabulary: {strays}"
+print("every severity a route names is in the vocabulary OK")
 
 print("test_notice OK")

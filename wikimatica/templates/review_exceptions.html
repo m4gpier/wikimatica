@@ -1,0 +1,108 @@
+{% extends "base.html" %}
+{% from "_confidence.html" import band_score %}
+{% block title %}Exceptions · {{ world.name if world else "nothing yet" }}{% endblock %}
+{% block main_class %}main-wide{% endblock %}
+{% block content %}
+
+{# WHAT AN EXCEPTION IS, his ruling: below the confidence bar, a broken or
+   drifted anchor, or something intake refused or merged. The AUDIT SAMPLE is
+   deliberately absent - nothing is wrong with those rows, and listing them
+   among problems would teach him to distrust the one mechanism whose whole job
+   is to be trustworthy. #}
+<style>
+  .ex-head { display:flex; align-items:baseline; gap:0.9rem; flex-wrap:wrap; }
+  .ex-head h1 { margin:0; }
+  .ex-note { color:var(--ink-soft); font-size:0.85rem; margin:0.4rem 0 1rem; }
+  .ex-tabs { display:flex; gap:0.4rem; margin-left:auto; font-size:0.82rem; }
+  .ex-tabs a { padding:0.2rem 0.65rem; border:1px solid var(--line);
+               border-radius:999px; text-decoration:none;
+               color:var(--ink-soft); white-space:nowrap; }
+  .ex-tabs a.on { border-color:var(--accent); color:var(--ink);
+                  font-weight:600; }
+
+  .ex-t { width:100%; border-collapse:collapse; font-size:0.88rem; }
+  .ex-t th { text-align:left; font-size:0.72rem; letter-spacing:0.06em;
+             text-transform:uppercase; color:var(--ink-soft);
+             font-weight:600; padding:0.3rem 0.5rem;
+             border-bottom:1px solid var(--line); }
+  .ex-t td { padding:0.45rem 0.5rem; border-bottom:1px solid var(--line);
+             vertical-align:top; }
+  .ex-t tr:hover td { background:var(--surface); }
+  .ex-why { font-size:0.7rem; border:1px solid var(--line);
+            border-radius:999px; padding:0.05rem 0.45rem; white-space:nowrap; }
+  .ex-why.below-bar { border-color:var(--danger); color:var(--danger); }
+  .ex-why.anchor { border-color:var(--stale, var(--ink-soft)); }
+  .ex-claim { max-width:44rem; }
+  .ex-detail { color:var(--ink-soft); font-size:0.8rem; white-space:nowrap; }
+  .ex-conf { font-variant-numeric:tabular-nums; text-align:right;
+             white-space:nowrap; }
+  .ex-acts button { font-size:0.76rem; padding:0.15rem 0.55rem;
+                    border-radius:6px; border:1px solid var(--line);
+                    cursor:pointer; background:var(--surface);
+                    color:var(--ink); }
+  .ex-acts .yes:hover { border-color:var(--ok); }
+  .ex-acts .no:hover { border-color:var(--danger); }
+  .ex-none { color:var(--ink-soft); }
+</style>
+
+<div class="ex-head">
+  <h1>Exceptions</h1>
+  <span class="muted">{{ world.name if world else "no world yet" }}</span>
+  <span class="ex-tabs">
+    <a href="/world/{{ world.id if world else 0 }}/review/exceptions" class="{{ 'on' if not why }}">all</a>
+    {% for w in whys %}
+    <a href="?why={{ w }}" class="{{ 'on' if w == why }}">{{ w }}{% if counts.get(w) %}
+      · {{ counts[w] }}{% endif %}</a>
+    {% endfor %}
+  </span>
+</div>
+<p class="ex-note">
+  Everything that went wrong, worst first: rows below the bar, citations that
+  no longer hold, and what the door turned away. The audit sample is
+  <em>not</em> here &mdash; nothing is wrong with those, and they stay in the
+  ordinary queue. Oversight is <b>{{ dials.level }}</b>.
+  <a href="/world/{{ world.id if world else 0 }}/review">Queue</a> &middot;
+  <a href="/world/{{ world.id if world else 0 }}/review/blocks">chapters</a> &middot;
+  <a href="/settings/oversight">settings</a>
+</p>
+
+{% if rows %}
+<table class="ex-t">
+  <tr><th>why</th><th>kind</th><th>what</th><th>detail</th>
+      <th style="text-align:right">conf</th><th></th></tr>
+  {% for r in rows %}
+  <tr data-kind="{{ r.kind }}" data-id="{{ r.id or '' }}">
+    <td><span class="ex-why {{ r.why }}">{{ r.why }}</span></td>
+    <td class="ex-detail">{{ r.kind or "—" }}</td>
+    <td class="ex-claim">{{ r.claim or "—" }}</td>
+    <td class="ex-detail">{{ r.detail }}</td>
+    <td class="ex-conf">{{ band_score(r.confidence) }}</td>
+    <td class="ex-acts">
+      {% if r.actionable and r.id %}
+      <button class="no" data-a="reject">Remove</button>
+      <button class="yes" data-a="approve">Keep</button>
+      {% endif %}
+    </td>
+  </tr>
+  {% endfor %}
+</table>
+{% else %}
+<p class="ex-none">Nothing on the exception list. Either the run went well or
+  it has not happened yet.</p>
+{% endif %}
+
+<script>
+const WORLD = {{ world.id if world else 0 }};
+document.querySelectorAll('.ex-acts button').forEach(b =>
+  b.addEventListener('click', async () => {
+    const tr = b.closest('tr');
+    b.disabled = true;
+    await fetch(`/world/${WORLD}/review/act`, {
+      method: 'POST', headers: {'content-type': 'application/json'},
+      body: JSON.stringify({kind: tr.dataset.kind, id: Number(tr.dataset.id),
+                            action: b.dataset.a})});
+    tr.style.opacity = 0.35;
+    tr.querySelectorAll('button').forEach(x => x.remove());
+  }));
+</script>
+{% endblock %}

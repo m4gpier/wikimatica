@@ -30,7 +30,7 @@ con.execute("INSERT INTO entities (world_id, type, name, status, created_at) "
 
 def queued(name, etype="character", dup=None):
     con.execute("INSERT INTO entities (world_id, type, name, status, created_at, "
-                "dup_hint_entity_id) VALUES (1, ?, ?, 'pending_approval', ?, ?)",
+                "dup_hint_entity_id) VALUES (1, ?, ?, 'provisional', ?, ?)",
                 (etype, name, time.time(), dup))
     return con.execute("SELECT last_insert_rowid() AS id").fetchone()["id"]
 
@@ -43,7 +43,7 @@ con.execute("INSERT INTO spinoff_proposals (entity_id, source_entity_id, reason,
 con.commit()
 
 # --- bulk approve promotes the plain ones and REFUSES the risky ones ---
-r = c.post("/world/1/queue/bulk",
+r = c.post("/world/1/queue/classic/bulk",
            data={"action": "approve",
                  "entity_ids": [plain_a, plain_b, dupe, spin]},
            follow_redirects=False)
@@ -55,9 +55,10 @@ def status(eid):
     return row["status"] if row else None
 
 
-assert status(plain_a) == "active" and status(plain_b) == "active"
-assert status(dupe) == "pending_approval", "a duplicate hint must survive bulk approve"
-assert status(spin) == "pending_approval", "a spin-off must survive bulk approve"
+# Approval is canon (ruled on) plus onstage; `status` carries the verdict.
+assert status(plain_a) == "canon" and status(plain_b) == "canon"
+assert status(dupe) == "provisional", "a duplicate hint must survive bulk approve"
+assert status(spin) == "provisional", "a spin-off must survive bulk approve"
 # The flash says what was held back, so the skip is never silent.
 msg = r.headers["location"].split("msg=")[1]
 assert "2" in msg and "left%20for%20you" in msg, r.headers["location"]
@@ -67,7 +68,7 @@ assert con.execute("SELECT COUNT(*) n FROM pages WHERE entity_id=?",
 print("bulk approve + dup/spin-off carve-out OK")
 
 # --- the carve-out is only on approve; bulk reject clears anything ---
-r = c.post("/world/1/queue/bulk", data={"action": "reject", "entity_ids": [spin]},
+r = c.post("/world/1/queue/classic/bulk", data={"action": "reject", "entity_ids": [spin]},
            follow_redirects=False)
 assert status(spin) is None, "bulk reject removes the entity"
 assert con.execute("SELECT COUNT(*) n FROM tombstones WHERE world_id=1 "
@@ -79,17 +80,17 @@ print("bulk reject OK")
 # --- bulk never touches another world's rows, or already-active ones ---
 con.execute("INSERT INTO worlds (name) VALUES ('Other')")
 other = con.execute("INSERT INTO entities (world_id, type, name, status, created_at) "
-                    "VALUES (2, 'character', 'Elsewhere', 'pending_approval', ?)",
+                    "VALUES (2, 'character', 'Elsewhere', 'provisional', ?)",
                     (time.time(),))
 other_id = con.execute("SELECT last_insert_rowid() AS id").fetchone()["id"]
 con.commit()
-c.post("/world/1/queue/bulk", data={"action": "approve", "entity_ids": [other_id]},
+c.post("/world/1/queue/classic/bulk", data={"action": "approve", "entity_ids": [other_id]},
        follow_redirects=False)
-assert status(other_id) == "pending_approval", "cross-world bulk must be a no-op"
+assert status(other_id) == "provisional", "cross-world bulk must be a no-op"
 print("bulk is world-scoped OK")
 
 # --- the single-card path still works and shares the same helpers ---
-r = c.post("/world/1/queue/%d" % dupe,
+r = c.post("/world/1/queue/classic/%d" % dupe,
            data={"action": "merge", "merge_into": 1, "misspelling": "true"},
            follow_redirects=False)
 assert status(dupe) is None, "merged queue entry disappears"
@@ -102,9 +103,9 @@ print("per-card merge OK")
 last = queued("Kestrel")
 con.execute("INSERT INTO entities (world_id, type, name, status, created_at, "
             "dup_hint_entity_id) VALUES (1, 'location', 'Tolvarr', "
-            "'pending_approval', ?, 1)", (time.time(),))
+            "'provisional', ?, 1)", (time.time(),))
 con.commit()
-page = c.get("/world/1/queue").text
+page = c.get("/world/1/queue/classic").text
 assert 'id="pend-bulk"' in page and 'name="entity_ids"' in page
 assert 'value="approve"' in page and 'value="reject"' in page
 # Filters for working down a long queue — the shared bar (w1) plus the
@@ -116,7 +117,9 @@ assert 'id="merge-dlg"' in page and "epick-one" in page
 assert 'type="radio"' in page and 'name="merge_into"' in page
 assert 'type="checkbox"\n                   name="merge_into"' not in page
 assert page.count('name="merge_into"') == con.execute(
-    "SELECT COUNT(*) n FROM entities WHERE world_id=1 AND status='active'"
+    # The merge dialog offers the SETTLED cast; the other queue cards are
+    # unruled themselves and are not somewhere to file anything.
+    "SELECT COUNT(*) n FROM entities WHERE world_id=1 AND status='canon'"
 ).fetchone()["n"], "exactly one picker for the page, not one per card"
 # Forms must not nest: the bulk form is empty and controls join it by form=.
 assert 'id="pend-bulk"></form>' in page
@@ -126,9 +129,9 @@ print("queue page markup OK")
 # --- empty queue explains itself instead of just saying "empty" ---
 for eid in (plain_a, plain_b, last):
     con.execute("DELETE FROM pages WHERE entity_id=?", (eid,))
-con.execute("DELETE FROM entities WHERE world_id=1 AND status='pending_approval'")
+con.execute("DELETE FROM entities WHERE world_id=1 AND status='provisional'")
 con.commit()
-empty = c.get("/world/1/queue").text
+empty = c.get("/world/1/queue/classic").text
 assert "Queue is empty" in empty and "/world/1/scan" in empty
 print("empty state OK")
 

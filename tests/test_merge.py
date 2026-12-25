@@ -1,78 +1,154 @@
-"""Merge test on an isolated database: The Church folds into Aviosian Church."""
+"""Merging: an alias keeps its scope, a written page is never dropped, a
+merge can be undone, and a pair ruled separate is not offered again."""
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import wikimatica.db as db
+from wikimatica import db_next as dn
 
-db.DB_PATH = Path(tempfile.mkdtemp()) / "t.db"
+_ROOT = Path(tempfile.mkdtemp())
+db.DB_PATH = _ROOT / "t.db"
+dn.DB_PATH = db.DB_PATH
 db.init()
+dn.init()
 
-import time
+from wikimatica import web  # noqa: E402
+import wikimatica.routers.library as lib_routes  # noqa: E402
+from wikimatica import themes, profiles  # noqa: E402
 
-from wikimatica import mentions
+web.PORTRAITS_DIR = _ROOT / "portraits"
+web.EXPORT_DIR = _ROOT / "export"
+lib_routes.MANUSCRIPTS_DIR = _ROOT / "manuscripts"
+lib_routes.MANUSCRIPTS_DIR.mkdir()
+themes.USER_DIR = _ROOT / "themes"
+profiles.USER_DIR = _ROOT / "profiles"
 
+from fastapi.testclient import TestClient  # noqa: E402
+from wikimatica.app import app  # noqa: E402
+from wikimatica import mentions, review  # noqa: E402
+
+c = TestClient(app, follow_redirects=False)
 con = db.connect()
-con.execute("INSERT INTO worlds (name) VALUES ('W')")
-con.execute("INSERT INTO stories (world_id, name, ord) VALUES (1, 'S', 0)")
-con.execute("INSERT INTO works (story_id, title, ord) VALUES (1, 'B', 0)")
-con.execute("INSERT INTO chapters (work_id, ordinal, title, text) VALUES "
-            "(1, 1, 'C1', 'The Church rose. The Aviosian Church ruled. Mira prayed.')")
-con.execute("INSERT INTO entities (world_id, type, name, status, summary) "
-            "VALUES (1, 'faction', 'Aviosian Church', 'active', 'The faith.')")
-con.execute("INSERT INTO entities (world_id, type, name, status, summary) "
-            "VALUES (1, 'faction', 'The Church', 'active', 'Duplicate.')")
-con.execute("INSERT INTO entities (world_id, type, name, status) "
-            "VALUES (1, 'character', 'Mira', 'active')")
-con.execute("INSERT INTO aliases (entity_id, alias) VALUES (2, 'the holy order')")
-con.execute("INSERT INTO facts (entity_id, chapter_id, statement) VALUES (2, 1, 'It rules.')")
-con.execute("INSERT INTO relationships (entity_a, entity_b, type) VALUES (2, 3, 'member')")
-con.execute("INSERT INTO relationships (entity_a, entity_b, type) VALUES (1, 2, 'same')")
-con.execute("INSERT INTO notes (type, body, target_kind, target_id, created_at) "
-            "VALUES ('intent', 'secretly evil', 'entity', 2, ?)", (time.time(),))
+con.execute("INSERT INTO worlds (id, name) VALUES (1, 'W')")
+con.execute("INSERT INTO stories (id, world_id, name, ord) VALUES (1, 1, 'S', 0)")
+con.execute("INSERT INTO works (id, story_id, title, ord) VALUES (1, 1, 'B', 0)")
+con.execute("INSERT INTO chapters (id, work_id, ordinal, title, text, content_hash) "
+            "VALUES (1, 1, 1, 'C', 'Annabel sang. Ann sang. Mother sighed. "
+            "The Wyverns flew; a wyvern fell. Dryholm slept. Lady Annabel bowed.', 'h')")
+now = time.time()
+for eid, name, kind in ((1, "Annabel", "character"), (2, "Ann", "character"),
+                        (3, "Wyvern", "species"), (4, "Wyverns", "species"),
+                        (5, "Dryholm", "location"), (6, "Lady Annabel", "character"),
+                        (7, "Dryholme", "location")):
+    con.execute("INSERT INTO entities (id, world_id, name, type, status, created_at) "
+                "VALUES (?, 1, ?, ?, 'canon', ?)", (eid, name, kind, now))
+con.execute("INSERT INTO aliases (entity_id, alias, scope, approved) "
+            "VALUES (2, 'Mother', 'situational', 1)")
+con.execute("INSERT INTO aliases (entity_id, alias, misspelling, approved) "
+            "VALUES (2, 'Anne', 1, 1)")
+con.execute("INSERT INTO facts (id, entity_id, statement, status, created_at) "
+            "VALUES (10, 2, 'Ann sings.', 'canon', ?)", (now,))
+con.execute("INSERT INTO facts (id, entity_id, statement, status, created_at) "
+            "VALUES (11, 1, 'Annabel sings.', 'canon', ?)", (now,))
+con.execute("INSERT INTO relationships (id, entity_a, entity_b, type, note, created_at) "
+            "VALUES (20, 2, 5, 'is_from', '', ?)", (now,))
+con.execute("INSERT INTO pages (entity_id, html, kind) VALUES "
+            "(2, '<p>HANDWRITTEN about Ann.</p>', 'manual')")
+con.execute("INSERT INTO pages (entity_id, html, kind) VALUES "
+            "(1, '<p>stub</p>', 'stub')")
 con.commit()
+mentions.reindex_world(con, 1)
 
-# The modern referencers that used to break merge with FK errors:
-con.execute("INSERT INTO groups (world_id, name, kind, auto_key) VALUES "
-            "(1, 'The Faith', 'affiliation', 'affiliation:1')")
-gid = con.execute("SELECT id FROM groups").fetchone()["id"]
-con.execute("INSERT INTO group_members (group_id, entity_id) VALUES (?, 2)", (gid,))
-con.execute("INSERT INTO group_members (group_id, entity_id) VALUES (?, 1)", (gid,))
-con.execute("UPDATE relationships SET directed_from=2 WHERE entity_a=2 AND entity_b=3")
-con.execute("INSERT INTO entities (world_id, type, name, status, dup_hint_entity_id) "
-            "VALUES (1, 'concept', 'Pending Thing', 'pending_approval', 2)")
-pend = con.execute("SELECT id FROM entities WHERE name='Pending Thing'").fetchone()["id"]
-con.execute("INSERT INTO spinoff_proposals (entity_id, source_entity_id, reason, fact_ids) "
-            "VALUES (?, 2, 'test', '[]')", (pend,))
+# ---- duplicates are found mechanically
+pairs = {(p["b"]["name"], p["a"]["name"]): p["why"]
+         for p in mentions.find_duplicates(con, 1)}
+flat = {frozenset(k): v for k, v in pairs.items()}
+assert flat[frozenset(("Wyvern", "Wyverns"))] == "Singular and plural", pairs
+assert flat[frozenset(("Annabel", "Lady Annabel"))] == "Same name", pairs
+assert flat[frozenset(("Dryholm", "Dryholme"))] == "One letter apart", pairs
+assert frozenset(("Annabel", "Ann")) not in flat, "a short name is not a duplicate by itself"
+print("same name, plural and near spelling are offered; a short form is not OK")
+
+mentions.keep_separate(con, 1, 5, 7)
+assert not any({p["a"]["id"], p["b"]["id"]} == {5, 7}
+               for p in mentions.find_duplicates(con, 1))
+print("a pair kept separate is not offered again OK")
+
+# ---- the merge keeps scope and the written page
+mid = mentions.merge_entities(con, 1, 2, 1)
+assert mid
+got = {r["alias"]: (r["scope"], r["misspelling"]) for r in con.execute(
+    "SELECT alias, scope, misspelling FROM aliases WHERE entity_id=1")}
+assert got["Mother"] == ("situational", 0), got
+assert got["Anne"] == ("always", 1), got
+assert got["Ann"] == ("always", 0), got
+page = con.execute("SELECT html, kind FROM pages WHERE entity_id=1").fetchone()
+assert page["kind"] == "manual" and "HANDWRITTEN" in page["html"], dict(page)
+assert con.execute("SELECT entity_id FROM facts WHERE id=10").fetchone()[0] == 1
+assert con.execute("SELECT 1 FROM entities WHERE id=2").fetchone() is None
+n = con.execute("SELECT SUM(count) n FROM mentions WHERE entity_id=1").fetchone()["n"]
+assert n == 2, n       # 'Annabel' and 'Ann'; 'Mother' is situational
+print("a situational alias stays situational and a written page moves over OK")
+
+# ---- and it can be put back
+ok, said = mentions.unmerge(con, 1, mid)
+assert ok, said
+assert con.execute("SELECT name FROM entities WHERE id=2").fetchone()["name"] == "Ann"
+assert {r["alias"] for r in con.execute(
+    "SELECT alias FROM aliases WHERE entity_id=1")} == set()
+assert {r["alias"]: r["scope"] for r in con.execute(
+    "SELECT alias, scope FROM aliases WHERE entity_id=2")} == {
+        "Mother": "situational", "Anne": "always"}
+assert con.execute("SELECT entity_id FROM facts WHERE id=10").fetchone()[0] == 2
+assert con.execute("SELECT entity_id FROM facts WHERE id=11").fetchone()[0] == 1
+rel = con.execute("SELECT entity_a, entity_b FROM relationships WHERE id=20").fetchone()
+assert (rel["entity_a"], rel["entity_b"]) == (2, 5)
+assert con.execute("SELECT COUNT(*) FROM relationships").fetchone()[0] == 1
+assert con.execute("SELECT kind FROM pages WHERE entity_id=1").fetchone()["kind"] == "stub"
+assert "HANDWRITTEN" in con.execute(
+    "SELECT html FROM pages WHERE entity_id=2").fetchone()["html"]
+ok, said = mentions.unmerge(con, 1, mid)
+assert not ok
+print("unmerge restores the entity, aliases, facts, tie and both pages, once OK")
+
+# ---- two written pages: the hand-written one is appended, not dropped
+con.execute("UPDATE pages SET html='<p>MINE about Annabel.</p>', kind='manual' "
+            "WHERE entity_id=1")
 con.commit()
+mentions.merge_entities(con, 1, 2, 1)
+html = con.execute("SELECT html FROM pages WHERE entity_id=1").fetchone()["html"]
+assert "MINE" in html and "HANDWRITTEN" in html and "Merged from Ann" in html
+print("two hand-written pages both survive a merge OK")
 
-mentions.merge_entities(con, 1, source_id=2, target_id=1)
+# ---- the queue's undo puts a merge back
+out = review.merge(con, "entity", 4, world_id=1, into=3)
+assert out.get("merged") == 1, out
+assert con.execute("SELECT 1 FROM entities WHERE id=4").fetchone() is None
+un = review.undo(con, 1)
+assert un["undone"] == "merge", un
+assert con.execute("SELECT name FROM entities WHERE id=4").fetchone()["name"] == "Wyverns"
+print("the queue's undo restores a merge OK")
 
-# Group membership moved, direction remapped, proposals retargeted, hints updated.
-assert con.execute("SELECT COUNT(*) n FROM group_members WHERE entity_id=2").fetchone()["n"] == 0
-assert con.execute("SELECT COUNT(*) n FROM group_members WHERE group_id=? AND entity_id=1",
-                   (gid,)).fetchone()["n"] == 1
-d = con.execute("SELECT directed_from FROM relationships WHERE type='member'").fetchone()
-assert d["directed_from"] == 1, dict(d)
-assert con.execute("SELECT source_entity_id FROM spinoff_proposals WHERE entity_id=?",
-                   (pend,)).fetchone()["source_entity_id"] == 1
-assert con.execute("SELECT dup_hint_entity_id FROM entities WHERE id=?",
-                   (pend,)).fetchone()["dup_hint_entity_id"] == 1
+# ---- the screens
+page = c.get("/world/1/duplicates")
+assert page.status_code == 200, page.text[:300]
+assert "Wyverns" in page.text and "Recent merges" in page.text and "Undo" in page.text
+r = c.post("/world/1/duplicates/merge", data={"pair": ["4:3", "6:1"]})
+assert r.status_code == 303 and "2%20merged" in r.headers["location"], r.headers
+r = c.post("/world/1/duplicates/merge", data={})
+assert "sev=warning" in r.headers["location"]
+mid = mentions.merges(con, 1)[0]["id"]
+r = c.post(f"/world/1/merges/{mid}/undo")
+assert r.status_code == 303 and "separate%20again" in r.headers["location"], r.headers
+r = c.post("/world/1/entity/5/absorb", data={"merge_from": ["7"]})
+assert r.status_code == 303 and "Merged%20in" in r.headers["location"], r.headers
+assert con.execute("SELECT 1 FROM entities WHERE id=7").fetchone() is None
+assert c.get("/world/1/entity/5").status_code == 200
+print("Duplicates merges several pairs, undoes one, and an entity absorbs others OK")
 
-assert con.execute("SELECT COUNT(*) n FROM entities WHERE id=2").fetchone()["n"] == 0
-aliases = {r["alias"] for r in con.execute("SELECT alias FROM aliases WHERE entity_id=1")}
-assert aliases == {"The Church", "the holy order"}, aliases
-assert con.execute("SELECT entity_id FROM facts").fetchone()["entity_id"] == 1
-rels = [tuple(r) for r in con.execute(
-    "SELECT entity_a, entity_b, type FROM relationships").fetchall()]
-assert (1, 3, "member") in rels, rels
-assert all(2 not in (a, b) for a, b, _ in rels), rels
-assert len([r for r in rels if r[0] == r[1]]) == 0, rels  # self-link dropped
-note = con.execute("SELECT target_id FROM notes").fetchone()
-assert note["target_id"] == 1
-m = con.execute("SELECT count FROM mentions WHERE entity_id=1 AND chapter_id=1").fetchone()
-assert m and m["count"] >= 2, "target should now match both 'Aviosian Church' and 'The Church'"
-print("merge OK: aliases, facts, relationships, notes moved; mentions reindexed; "
-      f"target now has {m['count']} mentions in ch1")
+con.close()
+print("all merge tests passed")

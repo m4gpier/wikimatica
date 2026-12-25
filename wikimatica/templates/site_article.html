@@ -1,0 +1,121 @@
+{% extends "site_base.html" %}
+{% block page_kind %}article{% endblock %}
+{% block og_type %}article{% endblock %}
+{% block og_image %}{% if e.portrait %}<meta property="og:image" content="{{ base_url }}{{ e.portrait }}">{% endif %}{% endblock %}
+{% block content %}
+<p class="crumbs"><a href="../index.html">{{ site_title }}</a> ›
+  <a href="../all.html?c={{ e.type | urlencode }}">{{ type_label }}</a> › {{ e.name | named }}</p>
+<div class="article"{% if e.first_pos is not none %} data-first="{{ e.first_pos }}"{% endif %}>
+  <div class="prose">
+    <h1>{{ e.name | named }}</h1>
+    {% if e.kind == 'stub' %}
+    <div class="stubnote"><strong>Stub article</strong>
+      This article contains collected information and has yet to be written in full.</div>
+    {% endif %}
+    {{ body | safe }}
+    {{ gallery | safe }}
+
+    {% if facts %}
+    {% if e.kind == 'stub' %}
+    {% for g in facts %}
+    <h2>{{ g.category }}</h2>
+    <ul>{% for f in g.facts %}
+      <li>{{ f.html | safe }}{% if f.said %} <span class="ch">({{ f.said }})</span>{% endif %}{% if f.where %} <span class="ch">{{ f.where }}</span>{% endif %}</li>
+    {% endfor %}</ul>
+    {% endfor %}
+    {% else %}
+    <details>
+      <summary><h2 style="display:inline;border:0">Recorded facts</h2></summary>
+      {% for g in facts %}
+      <h3>{{ g.category }}</h3>
+      <ul>{% for f in g.facts %}
+        <li>{{ f.html | safe }}{% if f.said %} <span class="ch">({{ f.said }})</span>{% endif %}{% if f.where %} <span class="ch">{{ f.where }}</span>{% endif %}</li>
+      {% endfor %}</ul>
+      {% endfor %}
+    </details>
+    {% endif %}
+    {% endif %}
+
+    {% if rel_groups %}
+    {#- A written article has its own Relationships section. -#}
+    <h2>Connections</h2>
+    {% for g in rel_groups %}
+    <h3>{{ g.category }}</h3>
+    <ul>{% for r in g.rels %}
+      <li>{{ r.reads | capitalize }} <a href="{{ r.slug }}.html">{{ r.name | named }}</a>{% if r.note %} ({{ r.note }}){% endif %}{% if r.overview %} · {{ r.overview }}{% endif %}</li>
+    {% endfor %}</ul>
+    {% endfor %}
+    {% endif %}
+
+    {% if works %}
+    <h2>Appearances</h2>
+    <div class="works">
+    {% for w in works %}
+    {% if w.only %}
+    <p><strong>{{ w.title }}</strong></p>
+    {% else %}
+    <details>
+      <summary><strong>{{ w.title }}</strong> · {{ w.chapters | length }} chapter{{ 's' if w.chapters | length != 1 }}</summary>
+      <ul>{% for c in w.chapters %}<li>Chapter {{ c.no }}{% if c.title %} · {{ c.title }}{% endif %}</li>{% endfor %}</ul>
+    </details>
+    {% endif %}
+    {% endfor %}
+    </div>
+    {% endif %}
+
+    <div class="catline">Category: <a href="../all.html?c={{ e.type | urlencode }}">{{ type_label }}</a></div>
+  </div>
+
+  <aside class="box">
+    {#- INFOBOX VIEWS. Tabs only when there is more than one; each view has
+        its own portraits, properties and key relationships. -#}
+    <h2>{{ e.name | named }}</h2>
+    {% if box.multi %}
+    <div class="views" role="tablist">
+      {% for v in box.views %}
+      <button type="button" role="tab" data-view="{{ v.id }}" aria-selected="{{ 'true' if loop.first else 'false' }}">{{ v.name }}</button>
+      {% endfor %}
+    </div>
+    {% endif %}
+    {% for v in box.views %}
+    <div class="view" data-view-pane="{{ v.id }}" {{ 'hidden' if not loop.first }}>
+      <div class="plate"{{ ' data-random' if v.random and v.portraits | length > 1 }}>
+        {% for p in v.portraits %}
+        <figure {{ 'hidden' if p.id != v.portrait }}>
+          <a href="{{ '' if preview else '../' }}{{ p.src }}"><img src="{{ '' if preview else '../' }}{{ p.src }}" alt="{{ p.caption or (e.name | named) }}"{{ p.attributes | safe }}{{ ' loading="lazy"' | safe if not loop.first }}></a>
+          {% if p.caption or v.portraits | length > 1 %}
+          <figcaption>{% if v.portraits | length > 1 %}<button type="button" data-step="-1" aria-label="Previous portrait">‹</button>{% endif %}
+            <span>{{ p.caption }}{% if v.portraits | length > 1 %}{{ ' · ' if p.caption }}{{ loop.index }}/{{ v.portraits | length }}{% endif %}</span>
+            {% if v.portraits | length > 1 %}<button type="button" data-step="1" aria-label="Next portrait">›</button>{% endif %}</figcaption>
+          {% endif %}
+        </figure>
+        {% else %}{{ sym(e.symbol) | safe }}
+        {% endfor %}
+      </div>
+      <dl>
+        <div><dt>Category</dt><dd><a href="../all.html?c={{ e.type | urlencode }}">{{ type_label }}</a></dd></div>
+        {% if e.aliases %}<div><dt>Also known as</dt><dd>{{ e.aliases | map('named') | join(', ') }}</dd></div>{% endif %}
+        {% for p in v.rows %}<div><dt>{{ p.label }}</dt><dd>{{ p.value }}</dd></div>{% endfor %}
+        {% if first_label %}<div><dt>First appears</dt><dd>{{ first_label }}</dd></div>{% endif %}
+        {% for r in v.rels %}
+        <div><dt>{{ r.reads | capitalize }}</dt><dd><a href="{{ r.slug }}.html">{{ r.other_name | named }}</a></dd></div>
+        {% endfor %}
+      </dl>
+    </div>
+    {% endfor %}
+  </aside>
+</div>
+{% endblock %}
+{% block after %}
+<div class="shade" id="wm-warning" data-home="../index.html" hidden role="dialog" aria-modal="true" aria-labelledby="wm-warning-h">
+  <div class="warning">
+    <h2 id="wm-warning-h">Spoiler warning</h2>
+    <p>This {{ noun }} appears after <span data-chapter></span>.</p>
+    <div class="acts">
+      <button type="button" class="back">Go back</button>
+      <button type="button" class="go">Continue</button>
+    </div>
+    <label><input type="checkbox"> Stop warning me</label>
+  </div>
+</div>
+{% endblock %}

@@ -109,8 +109,8 @@ assert act(f"/world/1/fact/{fid}/move", target_entity=2)[0] == "success"
 print("fact add, status and cross-world move speak OK")
 
 # --- entity-level ---------------------------------------------------------
-assert act(f"{BASE}/status", status="dormant")[0] == "success"
-assert act(f"{BASE}/status", status="banana")[0] == "blocked"
+assert act(f"{BASE}/status", entity_state="dormant")[0] == "success"
+assert act(f"{BASE}/status", entity_state="banana")[0] == "blocked"
 assert act(f"{BASE}/narrative_status", narrative_status="missing")[0] == "success"
 assert act(f"{BASE}/portrait/delete")[0] == "info", "no portrait to remove"
 assert act(f"{BASE}/claim")[0] == "warning", "nothing ticked"

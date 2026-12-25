@@ -41,3 +41,34 @@ for probe in ["Test Chapter", "2 ent", "5,715", "all runs"]:
 r = c.get("/world/1/runs")
 assert f"/world/1/runs/{run_id}" in r.text
 print("run detail page OK")
+
+
+# --------------------------------- THE LOG READS NEWEST FIRST
+# His ruling, 2026-08-31: the line anyone opens this page for is the one
+# written LAST, and a 48-chapter run narrates hundreds of them - oldest-first
+# meant scrolling to the bottom every single time.
+#
+# DISPLAY ONLY. The stored log stays chronological, because the export, the
+# live modal and anything else reading `detail.log` must still read a run the
+# way it happened.
+import json  # noqa: E402
+
+con = db.connect()
+LINES = [{"t": 0.0, "msg": "Starting.", "lv": "headline"},
+         {"t": 9.0, "msg": "Ch 1 - done", "lv": "headline"},
+         {"t": 99.0, "msg": "FINISHED - 1 chapter read", "lv": "headline"}]
+con.execute("UPDATE runs SET detail=? WHERE id=?",
+            (json.dumps({"total": 1, "done": 1, "log": LINES}), run_id))
+con.commit()
+stored = json.loads(con.execute("SELECT detail FROM runs WHERE id=?",
+                                (run_id,)).fetchone()["detail"])["log"]
+con.close()
+assert [l["msg"] for l in stored] == [l["msg"] for l in LINES], \
+    "the STORED order is chronological and this must not have changed it"
+
+page = c.get(f"/world/1/runs/{run_id}").text
+at = [page.index(l["msg"]) for l in LINES]
+assert at == sorted(at, reverse=True), \
+    "the last line the run wrote must be the first line on the page"
+assert "newest first" in page, "and the heading must say so"
+print("the run log renders newest first, and the stored log still does not OK")

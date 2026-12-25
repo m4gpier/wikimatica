@@ -8,8 +8,13 @@ from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+# Run on its own, this would reach a real backend: the refine it books runs for
+# real on a background thread.
+import _offline  # noqa: E402,F401
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import wikimatica.db as db
+import _fakecall as fakecall  # noqa: E402
 
 db.DB_PATH = Path(tempfile.mkdtemp()) / "t.db"
 db.init()
@@ -77,7 +82,7 @@ MOVES = {"moves": [
     {"fact_id": f_out, "to": "Henrek", "why": "outside the cluster"},
     {"fact_id": 99999, "to": "Pinklia", "why": "no such fact"},
 ]}
-with patch("wikimatica.ai.call_json",
+with fakecall.patched(
            return_value=(MOVES, {"input_tokens": 10, "output_tokens": 5})):
     own = extraction.redistribute_facts(con, None, 1, ["Pinklia"], "m", False)
 
@@ -97,7 +102,7 @@ print("ownership stage authority gates OK")
 props = authority.pending(con, 1)
 mv = next(p for p in props if p["action"] == "move")
 assert mv["target_label"] == "Julia" and mv["proposed"] == "belongs to Bluelia", mv
-page = c.get("/world/1/queue").text
+page = c.get("/world/1/queue/classic").text
 assert "move fact" in page and "belongs to Bluelia" in page
 assert authority.resolve(con, mv["id"], ruling="accept") == "Proposal accepted."
 assert owner(f_semi) == bluelia
@@ -119,21 +124,43 @@ con.commit()
 captured = {}
 
 
-def fake_start(kind, model, world_id, items, overridden, target_entities=None):
+def fake_start(kind, model, world_id, items, overridden,
+               target_entities=None, **kw):
     captured.update(kind=kind, model=model, items=items,
                     targets=target_entities)
     return 77
 
 
-with patch("wikimatica.runner.start_run", side_effect=fake_start):
+r = c.post("/world/1/entity/%d/refine" % pinklia,
+           data={"model": "m"}, headers={"Accept": "application/json"})
+# REFINE IS BACK ONLINE (plan §18.10). `web.REFINE_OFFLINE` was never
+# about the feature -- it shut the LEGACY write door, which files facts
+# with no citation. The per-entity button now runs the rebuilt path,
+# where every fact goes through `intake` anchored and scored, so it
+# books a run instead of refusing.
+assert r.status_code == 200 and r.json().get("run_id"), r.text
+
+# The button books a REFINE now, not a legacy run, so patch what it calls.
+booked = {}
+
+
+def fake_refine(world_id, model, **kw):
+    booked.update(kw)
+    booked["world_id"] = world_id
+    return 77
+
+
+with patch("wikimatica.runner.start_refine", side_effect=fake_refine):
     r = c.post("/world/1/entity/%d/refine" % pinklia,
                data={"model": "m"}, headers={"Accept": "application/json"})
 assert r.status_code == 200 and r.json()["run_id"] == 77, r.text
-assert captured["kind"] == "refine" and captured["targets"] == ["Pinklia"]
-assert len(captured["items"]) == 1, "scoped to the chapters that mention her"
+assert booked["selection"]["entities"] == [pinklia], booked["selection"]
+assert booked["mode"] == ("reread",)
+
 # No mentions yet → a real error in the modal, not a silent empty run.
-r = c.post("/world/1/entity/%d/refine" % henrek,
-           data={"model": "m"}, headers={"Accept": "application/json"})
+with patch("wikimatica.web.REFINE_OFFLINE", False):
+    r = c.post("/world/1/entity/%d/refine" % henrek,
+               data={"model": "m"}, headers={"Accept": "application/json"})
 assert r.status_code == 409 and "scan first" in r.json()["error"], r.text
 print("entity-page refine launcher OK")
 

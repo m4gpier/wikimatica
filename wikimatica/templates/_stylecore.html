@@ -24,15 +24,69 @@
   .pill.warn { border-color:var(--stale); color:var(--stale); }
   .pill.ok { border-color:var(--accent); color:var(--accent-ink); }
   .pill.bad { border-color:var(--danger); color:var(--danger); }
+
+  /* CONFIDENCE AS COLOUR.  The band-to-meaning mapping lives HERE and nowhere
+     else.  It had been copy-pasted into three templates as raw hex, so it
+     ignored the theme completely -- the same five greens and reds on every
+     palette, dark mode included.  These are ALIASES onto the status tokens
+     rather than a palette of their own, which is why they may sit in a file
+     whose rule is that no palette lives in it. */
+  :root {
+    --band-real:        var(--ok);
+    --band-probably:    var(--info);
+    --band-coin-toss:   var(--warn);
+    --band-maybe-trash: var(--stale);
+    --band-trash:       var(--danger);
+    --band-unscored:    var(--ink-soft);
+  }
+  /* A DOT, NOT A WORD.  His ruling, 2026-08-31: a claim he has already
+     approved carries no confidence mark at all, and an unruled one says its
+     band in colour alone.  The words cost a line of text beside every claim
+     and told him nothing he had not already decided. */
+  .band-dot { display:inline-block; width:0.5rem; height:0.5rem; flex:none;
+    border-radius:50%; background:var(--band-unscored);
+    /* nudged off the baseline so it centres against lower-case text */
+    vertical-align:0.05em; margin-right:0.15rem; }
+  .band-dot.t-real        { background:var(--band-real); }
+  .band-dot.t-probably    { background:var(--band-probably); }
+  .band-dot.t-coin-toss   { background:var(--band-coin-toss); }
+  .band-dot.t-maybe-trash { background:var(--band-maybe-trash); }
+  .band-dot.t-trash       { background:var(--band-trash); }
+  .band-dot.t-unscored    { background:var(--band-unscored); }
   /* Dormant is a CONDITION, not a category — dashed and soft so it reads as a
      state of the thing rather than as another kind of it. */
   .pill.dormant { border-style:dashed; border-color:var(--ink-soft);
     color:var(--ink-soft); }
+  /* THE ONE THAT IS SELECTED. Both the cast list and the dials settings wrote
+     `pill on` for the filter currently in force and no rule ever defined it,
+     so which of eight filters you were looking at was not on the screen at
+     all. Filled rather than merely tinted: a pill is small, and a border
+     colour alone does not carry across a row of them. */
+  .pill.on { background:var(--accent); color:var(--on-accent);
+    border-color:var(--accent); }
+  .pill.on .muted { color:var(--on-accent); opacity:0.75; }
+  /* A PILL ON A BUTTON IS STILL A PILL.  `.pill` beats the button rule below
+     on border, radius, padding and font -- all of them class against element
+     -- and loses on BACKGROUND, which only the button rule sets, so a pill
+     that happens to be pressable came out filled with the theme accent.
+     `.fbar-cat` and `.auth-badge` each carried their own `background:
+     transparent` to undo it; this is that line, once, where the two rules it
+     settles both live. */
+  button.pill { background:transparent; }
   button, input[type=submit] { background:var(--accent); color:var(--on-accent); border:none;
     border-radius:4px; padding:0.4rem 0.9rem; font:inherit; cursor:pointer; }
   button.quiet { background:transparent; color:var(--accent-ink);
     border:1px solid var(--line); }
   button.danger { background:var(--danger); color:var(--on-accent); }
+  /* A CONTROL THAT CANNOT BE PRESSED MUST NOT LOOK LIKE THE ONE THAT CAN.
+     There was no rule for this at all, so `Rule undecided · 0` sat on the
+     cast list in full accent colour looking like the thing to press, and the
+     six places base.html disables a button mid-request looked no different
+     from a button that had not been pressed yet. */
+  button:disabled, input[type=submit]:disabled {
+    background:var(--code-bg); color:var(--ink-soft); cursor:default;
+    border:1px solid var(--line); }
+  button.quiet:disabled { background:transparent; color:var(--ink-soft); }
   input[type=text], input[type=number], input[type=search], input[type=password],
   input:not([type]), select, textarea {
     background:var(--surface); color:var(--ink); border:1px solid var(--line);
@@ -85,6 +139,27 @@
   /* The table must obey the box: an auto-layout table sizes to its content
      (a nowrap pill was enough), pushing every value cell past the border. */
   .infobox table { font-size:0.85rem; width:100%; table-layout:fixed; }
+  /* Infobox views: tabs, and a portrait plate that cycles. */
+  .stubnote{margin:0 0 1rem;padding:.55rem .8rem;border:1px solid var(--line);border-left:3px solid var(--stale);border-radius:6px;background:var(--surface);font-size:.9rem;color:var(--ink-soft)}
+.stubnote strong{color:var(--ink);margin-right:.4rem}
+.ib-tabs { display:flex; flex-wrap:wrap; border-bottom:1px solid var(--line); }
+  .ib-tab { flex:1 1 auto; background:none; border:none; border-bottom:2px solid transparent;
+    border-radius:0; padding:0.35rem 0.5rem; font:inherit; font-size:0.82rem;
+    color:var(--ink-soft); cursor:pointer; }
+  .ib-tab.on { color:var(--ink); border-bottom-color:var(--accent); font-weight:600; }
+  .ib-plate { border-bottom:1px solid var(--line); }
+  .ib-plate figure { margin:0; }
+  .ib-plate img { width:100%; display:block; }
+  .ib-plate figcaption { display:flex; align-items:center; justify-content:space-between;
+    gap:0.4rem; padding:0.2rem 0.5rem; font-size:0.78rem; color:var(--ink-soft); }
+  .ib-plate figcaption span { flex:1; text-align:center; }
+  /* Portraits placed in the article (pictures.py). */
+  .pic { float:right; clear:right; width:18rem; max-width:48%; margin:0.3rem 0 1rem 1.4rem; }
+  .pic.tall { width:14rem; }
+  .pic.wide, .gallery .pic { float:none; width:auto; max-width:none; margin:0.3rem 0 1rem; }
+  .pic img { width:100%; height:auto; display:block; border-radius:6px; }
+  .pic figcaption { padding-top:0.3rem; font-size:0.82rem; color:var(--ink-soft); }
+  .gallery { display:grid; grid-template-columns:repeat(auto-fill, minmax(10rem, 1fr)); gap:0.9rem; }
   .infobox .pill { white-space:normal; }
   .infobox th, .infobox td { padding:0.3rem 0.6rem; border-bottom:1px solid var(--line); }
   /* Local model ids ("hf.co/bartowski/TheDrummer_Cydonia-24B…") are giant
@@ -111,3 +186,103 @@
   details.wiki-cat > summary { cursor:pointer; margin:1.5rem 0 0.25rem; }
   details.wiki-cat > summary h2 { display:inline; margin:0; }
   @media (max-width: 640px) { .infobox { float:none; width:100%; max-width:100%; margin:0 0 1rem; } }
+
+  /* ---- citation marks (wikimatica/cite.py). One shape, a glyph per kind. */
+  .cite { display:inline-block; white-space:nowrap; font-family:var(--mono, monospace);
+    font-size:0.82em; line-height:1.3; padding:0 0.3em; border-radius:4px;
+    border:1px solid var(--line); background:var(--side-bg);
+    text-decoration:none; vertical-align:baseline; }
+  .cite:hover, .cite:focus-visible { border-color:var(--accent); }
+  .cite-g { opacity:0.65; margin-right:0.25em; }
+  /* A doubted mark. Dotted rather than red: it is a CUE that the cited
+     sentence shares little wording with the claim, not a verdict that it is
+     wrong -- only a reading settles a paraphrase. */
+  .cite-weak { border-style:dotted; border-color:var(--warn, var(--line)); opacity:0.8; }
+  .cite-none { font-family:var(--mono, monospace); font-size:0.82em;
+    color:var(--warn, var(--muted)); }
+  /* WHO SAID IT. Not a citation and deliberately not shaped like one: a mark
+     points at evidence, this says whose mouth the claim came out of. Narration
+     is unmarked, so anything wearing this is the exception. */
+  .voice { display:inline-block; white-space:nowrap;
+    font-family:var(--mono, monospace); font-size:0.72em;
+    text-transform:uppercase; letter-spacing:0.04em;
+    padding:0 0.35em; border-radius:4px;
+    border:1px dashed var(--ink-soft); color:var(--ink-soft); }
+  .voice a { color:inherit; }
+  .voice a:hover { color:var(--accent-ink); }
+  /* WHERE A CLAIM CAME FROM: the sentence, on its own line under the claim.
+     Who said it is NOT here — his ruling of 2026-09-03 moved it entirely into
+     the mark's own popup, so a reading surface carries one thing and the
+     reader asks for the rest. */
+  .prov-wrap { display:block; margin:0.2rem 0 0 1rem; }
+  .prov-cite { display:inline-block; vertical-align:middle; }
+  /* A conclusion the model REASONED to, not one the record states. It gets a
+     word rather than a colour, because "inferred" is the whole point and a
+     reader must not have to learn a legend to see it. */
+  /* A claim a PAID verification pass read the evidence for and could not
+     confirm. Stronger than the lexical cue, so it says a stronger word --
+     and it is still a mark, not a deletion: that reading can be wrong too. */
+  .unconfirmed { font-family:var(--mono, monospace); font-size:0.72em;
+    text-transform:uppercase; letter-spacing:0.04em; padding:0.05em 0.35em;
+    border:1px solid var(--warn, var(--line)); border-radius:3px;
+    color:var(--warn, var(--muted)); vertical-align:0.08em; }
+  .inferred { font-family:var(--mono, monospace); font-size:0.72em;
+    text-transform:uppercase; letter-spacing:0.04em; padding:0.05em 0.35em;
+    border:1px solid var(--warn, var(--line)); border-radius:3px;
+    color:var(--warn, var(--muted)); vertical-align:0.08em; }
+  /* A reference number. Six full marks after one sentence wrapped onto two
+     lines and buried the prose; a number does the same job in three
+     characters, and the chapter is named in the evidence list it points at. */
+  sup .cite-ref, .cite-ref { font-family:var(--mono, monospace);
+    font-size:0.95em; padding:0 0.15em; text-decoration:none;
+    color:var(--accent); border-radius:2px; }
+  .cite-ref:hover, .cite-ref:focus-visible { background:var(--side-bg); }
+  sup:has(.cite-ref) + sup:has(.cite-ref) { margin-left:0.15em; }
+  /* `border-style` alone gives a border its DEFAULT medium width, so the
+     shared .cite-weak rule drew a dotted box round a reference number. A
+     reference is doubted with an underline, not a frame. */
+  .cite-ref.cite-weak { border:0; border-bottom:1px dotted var(--warn, currentColor);
+    border-radius:0; opacity:0.85; }
+
+  .citepop { position:absolute; z-index:70; width:min(30rem, calc(100vw - 2rem));
+    background:var(--surface); border:1px solid var(--line); border-radius:8px;
+    box-shadow:0 6px 26px rgba(0,0,0,0.34); padding:0.7rem 0.85rem;
+    font-size:0.9rem; line-height:1.45; }
+  .citepop[hidden] { display:none !important; }
+  .citepop .cp-head { display:flex; gap:0.5rem; align-items:baseline;
+    flex-wrap:wrap; margin-bottom:0.35rem; }
+  .citepop .cp-kind { font-family:var(--mono, monospace); font-size:0.78rem;
+    color:var(--muted); text-transform:uppercase; letter-spacing:0.04em; }
+  .citepop .cp-title { font-weight:600; }
+  .citepop blockquote { margin:0.35rem 0; padding-left:0.6rem;
+    border-left:2px solid var(--line); }
+  /* The neighbours are CONTEXT and the cited sentence is the point. Rendering
+     all three alike made the popup a wall of prose you had to re-find the
+     sentence in, which defeats the mark. */
+  .citepop .cp-ctx { color:var(--muted); opacity:0.72; }
+  .citepop .cp-cited { font-weight:600; background:var(--side-bg);
+    box-shadow:0 0 0 2px var(--side-bg); border-radius:2px; }
+  .citepop .cp-backs { margin:0.5rem 0 0; padding-top:0.45rem;
+    border-top:1px solid var(--line); }
+  .citepop .cp-backs-h { font-size:0.78rem; color:var(--muted); margin-bottom:0.2rem; }
+  .citepop .cp-back { display:flex; gap:0.4rem; padding:0.15rem 0; }
+  .citepop .cp-back .cite-g { flex-shrink:0; }
+  /* DERIVED, NOT CITED (his note, 2026-09-03). The blockquote above is the
+     manuscript's own words; this is what the pipeline worked out about them.
+     Dashed and set apart, deliberately unlike the quotation: the whole point
+     is that a reader can tell the two apart at a glance. */
+  .citepop .cp-derived { margin:0.5rem 0 0; padding-top:0.45rem;
+    border-top:1px dashed var(--line); display:flex; gap:0.5rem;
+    align-items:center; }
+  .citepop .cp-derived-h { font-size:0.78rem; color:var(--muted); }
+  /* STANDARD CASE (his note, 2026-09-03). It had borrowed the voice mark's
+     style, which shouts in capitals to be picked out of a list; inside a
+     popup it already has the reader's whole attention and reads as a value. */
+  .citepop .cp-derived-val { display:inline-block; white-space:nowrap;
+    font-family:var(--mono, monospace); font-size:0.82rem;
+    padding:0 0.35em; border-radius:4px;
+    border:1px dashed var(--ink-soft); color:var(--ink); }
+  .citepop .cp-meta { color:var(--muted); font-size:0.82rem; margin-top:0.35rem; }
+  .citepop .cp-foot { margin-top:0.5rem; display:flex; gap:0.75rem;
+    align-items:center; font-size:0.85rem; }
+  .citepop .cp-pin { margin-left:auto; color:var(--muted); font-size:0.78rem; }

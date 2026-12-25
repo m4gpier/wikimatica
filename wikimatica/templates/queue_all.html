@@ -1,0 +1,618 @@
+{% extends "base.html" %}
+{% from "_sections.html" import sections, sections_css %}
+{% from "_confidence.html" import band_dot, band_swatch %}
+{% block title %}Queue{% endblock %}
+
+{# THE LIST HALF OF THE QUEUE, his ruling 2026-08-30. Two UIs over ONE queue:
+   this and the Tinder at /review serve the same rows, take the same rulings
+   and write the same records. Grouped by chapter, then by kind within the
+   chapter, because that is how a manuscript is held in the head - everything
+   chapter 3 produced sits together, so the context you built reading its
+   facts is still loaded when you reach its entities. #}
+
+{% block content %}
+<style>
+  .q-head { display:flex; flex-wrap:wrap; gap:0.75rem; align-items:baseline;
+            justify-content:space-between; margin-bottom:1rem; }
+  .q-filters { display:flex; flex-wrap:wrap; gap:0.35rem; align-items:center; }
+  /* A filter is a toggle, not a dropdown: the whole point is seeing two bands
+     at once without losing the third. */
+  .q-chip { font-size:0.78rem; padding:0.2rem 0.55rem; border-radius:999px;
+            border:1px solid var(--line); background:transparent;
+            color:var(--ink-soft); cursor:pointer; }
+  .q-chip .band-dot { margin-right:0.35em; vertical-align:baseline; }
+  .q-chip[aria-pressed="true"] { background:var(--accent); color:var(--on-accent);
+                                 border-color:var(--accent); }
+  .q-block { border:1px solid var(--line); border-radius:8px; margin:0 0 1.1rem;
+             overflow:hidden; }
+  .q-block > summary { padding:0.7rem 0.9rem; cursor:pointer; font-weight:600;
+                       background:var(--code-bg); display:flex; gap:0.6rem;
+                       align-items:baseline; }
+  .q-block > summary::-webkit-details-marker { display:none; }
+  .q-kind { font-size:0.78rem; text-transform:uppercase; letter-spacing:0.06em;
+            color:var(--ink-soft); padding:0.6rem 0.9rem 0.1rem; }
+  /* EACH ROW IS ITS OWN BOX (his ask, 2026-09-06: classic-queue scale, big
+     chunky buttons, clear separation). A box is --surface on --line, like
+     every bounded panel in the app; the hairline-and-hover it replaced read
+     as one dense list. */
+  /* FIVE columns: pick · dot · claim · voice mark · verbs. The voice mark
+     was a fifth item in a four-column grid, so a SAID row wrapped its verbs
+     onto their own line and shoved the claim adrift (his screenshot,
+     2026-09-07). Rows without a mark leave the column empty at zero width. */
+  .q-row { display:grid; grid-template-columns:auto auto 1fr auto auto;
+           gap:0.75rem; align-items:start;
+           margin:0.55rem 0.6rem; padding:0.75rem 0.85rem;
+           background:var(--surface); border:1px solid var(--line);
+           border-radius:6px; }
+  .q-row:hover { border-color:var(--accent); }
+  .q-claim { min-width:0; overflow-wrap:anywhere; cursor:pointer;
+             font-size:0.95rem; line-height:1.45; }
+  /* The band is COLOUR now, not a word -- his ruling, 2026-08-31. Every row
+     here is waiting on a ruling by definition, so every one carries a dot;
+     the wording moved to the hover, where it costs no width. */
+  .q-acts { display:flex; gap:0.45rem; }
+  /* The app's own button scale (_stylecore), not a miniature of it. */
+  .q-acts button { font-size:0.88rem; padding:0.42rem 0.95rem; }
+  .q-detail { grid-column:1 / -1; margin:0.4rem 0 0.2rem; padding:0.6rem 0.75rem;
+              background:var(--code-bg); border-radius:6px; font-size:0.85rem; }
+  .q-detail .muted { font-size:0.8rem; }
+  .q-src { margin:0.4rem 0 0; padding-left:0.7rem;
+           border-left:2px solid var(--line); }
+  /* The verbs live in `.page-head` (base.html), which is already sticky and
+     already sits below the mobile top bar. Only the row inside it is ours. */
+  .q-bar { display:flex; gap:0.6rem; align-items:center; flex-wrap:wrap; }
+  .q-bar button { font-size:0.9rem; padding:0.4rem 0.9rem; }
+  .q-bar .q-sel, .q-bar .q-all { font-size:0.8rem; color:var(--ink-soft); }
+  .q-bar .q-all { display:flex; align-items:center; gap:0.3rem; }
+  /* The selection verbs are meaningless with nothing ticked, so they dim
+     rather than vanish - a control that disappears cannot be learned. */
+  .q-bar-acts { display:flex; gap:0.4rem; align-items:center; }
+  .q-bar[data-empty="1"] .q-bar-acts { opacity:0.4; pointer-events:none; }
+  .q-classic { margin:0.35rem 0 0; font-size:0.84rem;
+               border-left:2px solid var(--line); padding-left:0.7rem; }
+  /* A group's tick sits at the far end of its heading, so the eye runs
+     chapter -> kind -> row down one edge. */
+  .q-grouppick { margin-left:auto; display:flex; align-items:center;
+                 gap:0.3rem; font-size:0.74rem; font-weight:400;
+                 color:var(--ink-soft); cursor:pointer; }
+  .q-kind { display:flex; align-items:center; gap:0.5rem; }
+  .q-done { opacity:0.4; }
+</style>
+
+{% if not world %}
+  <p class="muted">No world yet — scan something first.</p>
+{% else %}
+<style>{{ sections_css() }}</style>
+{{ sections([('/world/' ~ world.id ~ '/queue', 'List'), ('/world/' ~ world.id ~ '/review', 'Cards')], '/world/' ~ world.id ~ '/queue') }}
+<div class="q-head">
+  <div>
+    <h1 style="margin:0">Queue</h1>
+    <p class="muted" style="margin:0.2rem 0 0">
+      <b id="q-total">{{ total }}</b> waiting in {{ world.name }}
+    </p>
+    {# The tabs above say List and Cards, so the page no longer has to. What
+       is left is the one thing they cannot say: the old screen still exists
+       for one release. #}
+    <p class="muted q-classic">
+      <a href="/world/{{ world.id if world else 0 }}/queue/classic">Classic
+      queue</a> — kept for one release.
+    </p>
+  </div>
+  <div class="q-filters">
+    <span class="muted" style="font-size:0.78rem">band</span>
+    {% for key, label in [("trash","trash"), ("maybe-trash","maybe"),
+                          ("coin-toss","coin toss"), ("probably","probably"),
+                          ("real","real")] %}
+      <button class="q-chip" data-band="{{ key }}"
+              aria-pressed="{{ 'true' if key in bands else 'false' }}"
+      >{{ band_swatch('', key) }}{{ label }}</button>
+    {% endfor %}
+    <span class="muted" style="font-size:0.78rem; margin-left:0.5rem">kind</span>
+    {% for k, n in counts.items() %}
+      {% if n %}
+      <button class="q-chip" data-kind="{{ k }}"
+              aria-pressed="{{ 'true' if k in kinds else 'false' }}"
+      >{{ k }} ({{ n }})</button>
+      {% endif %}
+    {% endfor %}
+    {#- WHICH DECISION. His report, 2026-09-04: the payoff had found seven
+        threads the book answered and he could not find one of them - they
+        were seven groups of ONE, scattered by chapter among two hundred
+        events, under the label "proposed rewordings". Kind cannot reach them
+        (they are threads either way); the question is what is being DECIDED.
+
+        Built from what is actually waiting, so a chip never empties the
+        screen it is on. -#}
+    {% if action_chips | length > 1 %}
+    <span class="muted" style="font-size:0.78rem; margin-left:0.5rem">decision</span>
+    {% for a in action_chips %}
+      <button class="q-chip" data-act-filter="{{ a.action }}"
+              aria-pressed="{{ 'true' if a.action in actions else 'false' }}"
+      >{{ a.label }} ({{ a.n }})</button>
+    {% endfor %}
+    {% endif %}
+  </div>
+</div>
+
+{# THE ACTION BAR. His ask, 2026-09-01: a proper header for the bulk verbs and
+   undo to live in, rather than a strip that materialises at the bottom of the
+   page once something is ticked. It is always present, so the queue says what
+   it can do before you ask it to. #}
+{# THE ONE PLACE THE VERBS LIVE. `.page-head` is the shell's own pinned
+   control header - already used by the entity and group pages - so it stays
+   at the top of the screen while the queue scrolls under it, sits below the
+   mobile top bar rather than behind it, and looks like every other page's
+   header instead of like a strip this screen invented. #}
+<div class="page-head q-bar" id="q-bulk" data-empty="1">
+  <label class="q-all"><input type="checkbox" id="q-all"> all shown</label>
+  <span class="q-sel"><b id="q-picked">0</b> selected</span>
+  <span class="q-bar-acts">
+    <button data-bulk="approve">Keep</button>
+    <button data-bulk="reject" class="danger">Remove</button>
+    <button data-bulk="skip" class="quiet">Skip</button>
+    <button class="quiet" id="q-clear">Clear</button>
+  </span>
+  <span class="ph-sep"></span>
+  {# UNDO WAS CARD-ONLY, and a bulk ruling is the one that most needs it: a
+     mis-pressed selection is forty rows, not one. `rule_group` logs one step
+     per KIND so a whole chapter comes back in a few presses. #}
+  <button class="quiet" id="q-undo">Undo</button>
+</div>
+
+{% if not blocks %}
+  <p class="muted">Nothing is waiting. <a href="/">Back to the shelf.</a></p>
+{% endif %}
+
+{% for b in blocks %}
+<details class="q-block" open>
+  <summary>
+    <span>{% if b.ordinal %}Ch {{ chapter_no(b) }} — {% endif %}{{ b.title }}</span>
+    <span class="muted" style="font-weight:400; font-size:0.82rem">
+      {{ b.count }} waiting</span>
+    {# SELECT THE GROUP, do not rule it. His correction, 2026-09-01: one set
+       of verbs, in the header, and a checkbox at every level that fills the
+       selection those verbs act on. Buttons on each heading meant four copies
+       of the same three verbs down the page and no single place to look. #}
+    <label class="q-grouppick" title="Select everything in this chapter">
+      <input type="checkbox" data-pickall="block"> all
+    </label>
+  </summary>
+  {% for g in b.groups %}
+  <div class="q-kind">{{ g.rows | length }} {{ g.label or plural(g.kind, g.rows | length) }}
+    <label class="q-grouppick" title="Select all of these">
+      <input type="checkbox" data-pickall="kind"> all
+    </label>
+  </div>
+  {% for it in g.rows %}
+  <div class="q-row" data-kind="{{ g.kind }}" data-id="{{ it.id }}"
+       data-action="{{ it.action or 'create' }}"
+       {% if it.proposal_id %}data-proposal="{{ it.proposal_id }}"{% endif %}>
+    <input type="checkbox" class="q-pick" aria-label="select">
+    {{ band_dot('provisional', it.band, it.band_key, it.confidence) }}
+    <span class="q-claim" title="Click for the sources and the working"
+    >{{ it.claim }}</span>
+    {# WHOSE CLAIM IT IS, by the one mark every surface uses. Narration is
+       unmarked, so a row wearing this is a character speaking. #}
+    {{ voice_mark(it.voice, it.speaker_name or '',
+                  ('/world/' ~ world.id ~ '/entity/' ~ it.speaker_id)
+                  if it.speaker_id else '') | safe }}
+    <span class="q-acts">
+      <button data-act="approve" title="Keep (y)">keep</button>
+      <button data-act="reject" class="danger" title="Remove (n)">remove</button>
+      {% if not it.proposal_id %}
+      <button data-act="edit" class="quiet" title="Fix the wording (e)">edit</button>
+      {% endif %}
+      {# THE FIFTH VERB, on the row where the other four are (his report,
+         2026-09-07: "the merge button doesn't exist for entities"). It needs
+         a target, so the press opens the drawer at the picker; the drawer's
+         own merge button lands it. Kinds come from review.VERBS via the
+         route - never restated here. #}
+      {% if not it.proposal_id and g.kind in (merge_kinds | default(())) %}
+      <button data-act="merge" class="quiet"
+              title="Same thing as another entity — pick which (m)">merge</button>
+      {% endif %}
+      {# SKIP WAS BULK-ONLY HERE, which broke his parity rule on the plainest
+         verb there is: "decide later" was something you could say to a run of
+         rows and not to one. Caught by test_queue_parity walking
+         `review.VERBS` against both views. #}
+      <button data-act="skip" class="quiet"
+              title="Skip (s)">skip</button>
+    </span>
+  </div>
+  {% endfor %}
+  {% endfor %}
+</details>
+{% endfor %}
+
+{% include "_queue_options.html" %}
+<script>
+const WORLD = {{ world.id if world else 0 }};
+(function () {
+  const bulk = document.getElementById('q-bulk');
+  const picked = document.getElementById('q-picked');
+  const total = document.getElementById('q-total');
+
+  function selected() {
+    return Array.from(document.querySelectorAll('.q-pick:checked'))
+      .map(c => c.closest('.q-row'))
+      .filter(r => r && !r.classList.contains('q-done'));
+  }
+  function refresh() {
+    const n = selected().length;
+    picked.textContent = n;
+    // THE BAR STAYS. It used to hide itself when nothing was ticked, which is
+    // why undo had nowhere to live and the verbs could not be learned. The
+    // selection verbs dim instead.
+    bulk.dataset.empty = n ? '0' : '1';
+    const all = document.getElementById('q-all');
+    const rows = document.querySelectorAll('.q-row:not(.q-done)');
+    if (all) {
+      all.checked = n > 0 && n === rows.length;
+      all.indeterminate = n > 0 && n < rows.length;
+    }
+    syncGroups();
+  }
+
+  /* THE ROWS ONE GROUP TICK OWNS. A chapter's tick owns its whole block; a
+     kind's owns the rows between its heading and the next one.
+
+     WHAT THE SCREEN SHOWS is what gets selected, and that matters as much
+     here as it did when these were buttons: the list is FILTERED, so under
+     `?bands=coin-toss` a block holds a subset, and a selection built from a
+     chapter NUMBER would reach rows that are not on the page. Selecting from
+     the DOM cannot. */
+  function groupRows(box) {
+    if (box.dataset.pickall === 'block') {
+      return Array.from(box.closest('details')
+                           .querySelectorAll('.q-row:not(.q-done)'));
+    }
+    const out = [];
+    let el = box.closest('.q-kind').nextElementSibling;
+    while (el && !el.classList.contains('q-kind')) {
+      if (el.classList.contains('q-row') && !el.classList.contains('q-done'))
+        out.push(el);
+      el = el.nextElementSibling;
+    }
+    return out;
+  }
+
+  /* Every group tick reflects what is under it: on, off, or partly. The
+     indeterminate state is the whole reason a tick beats a button here - it
+     says at a glance that a chapter is half-chosen, which three buttons
+     never could. */
+  function syncGroups() {
+    document.querySelectorAll('[data-pickall]').forEach(box => {
+      const rows = groupRows(box);
+      const on = rows.filter(
+        r => r.querySelector('.q-pick') && r.querySelector('.q-pick').checked);
+      box.checked = rows.length > 0 && on.length === rows.length;
+      box.indeterminate = on.length > 0 && on.length < rows.length;
+    });
+  }
+
+  /* Rule everything ticked, wherever the ticks came from - a row, a kind, a
+     chapter, or `all shown`. ONE endpoint and one undo step per KIND, so a
+     mis-pressed chapter comes back in a few presses rather than forty. */
+  async function ruleSelection(action) {
+    const rows = selected();
+    if (!rows.length) return;
+    // A REJECTION DELETES. Asking once is cheap; forty rows are not.
+    if (action === 'reject' &&
+        !confirm('Remove ' + rows.length + ' row(s)? This deletes them.'))
+      return;
+    const items = rows.map(r => ({kind: r.dataset.kind, id: +r.dataset.id}));
+    const res = await fetch(`/world/${WORLD}/queue/group`, {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({action: action, items: items})});
+    if (!res.ok) return;
+    const out = await res.json();
+    const held = new Set((out.skipped || []).map(s => s.kind + ':' + s.id));
+    rows.forEach(r => {
+      if (held.has(r.dataset.kind + ':' + r.dataset.id)) return;
+      takeOut(r);
+    });
+    spend(out.done || 0);
+    refresh();
+    if (held.size) {
+      // SAID OUT LOUD. A selection that quietly left rows behind reads as
+      // done, and these are exactly the rows that must not be swept past.
+      alert(held.size + ' row(s) were left for you: each looks like a '
+            + 'duplicate or a spin-off and wants judging on its own.');
+    }
+  }
+
+  function spend(n) {
+    total.textContent = Math.max(0, (parseInt(total.textContent, 10) || 0) - n);
+  }
+
+  // ONE PATH FOR EVERY RULING. Both this screen and the Tinder post to
+  // /review/act, so a ruling made here is indistinguishable from one made
+  // there - same record, same propagation, same undo.
+  async function act(row, action, text, keepApart) {
+    const body = {kind: row.dataset.kind, id: +row.dataset.id, action: action};
+    if (row.dataset.proposal) body.proposal_id = +row.dataset.proposal;
+    if (text !== undefined) body.text = text;
+    // The drawer for THIS row, if it happens to be open. A row ruled without
+    // expanding it takes the defaults each option already carries, which is
+    // what makes ruling fast lose nothing.
+    const open = row.nextElementSibling;
+    body.options = wmQueueChosen(
+      open && open.classList.contains('q-detail')
+        ? open.querySelector('[data-qopt]') : null);
+    if (keepApart) body.keep_apart = 1;
+    const res = await fetch(`/world/${WORLD}/review/act`, {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify(body)});
+    // THE DUPLICATE GUARD ANSWERED, and it asks rather than failing - the
+    // same conversation the card view has, because the guard is the same one.
+    if (res.status === 409) {
+      const out = await res.json();
+      if (confirm(out.why + ' OK = they are separate, keep both.')) {
+        return act(row, action, text, true);
+      }
+      return false;
+    }
+    if (!res.ok) {
+      // SAID OUT LOUD (finding 21's rule, which the list had only half of):
+      // a failed ruling keeps its row AND says why, or it reads as ruled.
+      let why = '';
+      try { why = (await res.json()).error || ''; } catch (err) {}
+      alert(why || 'The ruling failed; the row stays.');
+      return false;
+    }
+    return true;
+  }
+
+  // GONE THE MOMENT IT IS RULED (his ask, 2026-09-06): the row leaves the
+  // page as it left the queue, no refresh, and every count above it re-says
+  // itself. A FAILED ruling still keeps its row - that contract (finding 21)
+  // is act()'s and unchanged. A kind heading or a chapter block goes only
+  // when its count hits zero AND nothing of it remains on screen, because a
+  // band filter can hide rows the count still owes.
+  function takeOut(row) {
+    const open = row.nextElementSibling;
+    if (open && open.classList.contains('q-detail')) open.remove();
+    const block = row.closest('.q-block');
+    let head = row.previousElementSibling;
+    while (head && !head.classList.contains('q-kind'))
+      head = head.previousElementSibling;
+    row.remove();
+    const drop = el => {
+      const t = el.firstChild;
+      const n = Math.max(0, (parseInt(t.textContent, 10) || 1) - 1);
+      t.textContent = t.textContent.replace(/\d+/, n);
+      return n;
+    };
+    if (head) {
+      const left = drop(head);
+      let sib = head.nextElementSibling, shown = 0;
+      while (sib && !sib.classList.contains('q-kind')) {
+        if (sib.classList.contains('q-row')) shown++;
+        sib = sib.nextElementSibling;
+      }
+      if (!left && !shown) head.remove();
+    }
+    if (block) {
+      const w = block.querySelector('summary .muted');
+      const left = w ? drop(w) : 1;
+      if (!left && !block.querySelector('.q-row')) block.remove();
+    }
+    refresh();
+  }
+
+  document.addEventListener('change', e => {
+    if (e.target.classList.contains('q-pick')) refresh();
+    if (e.target.id === 'q-all') {
+      const on = e.target.checked;
+      document.querySelectorAll('.q-row:not(.q-done) .q-pick')
+        .forEach(c => { c.checked = on; });
+      refresh();
+    }
+    // A CHAPTER'S TICK OR A KIND'S: fill the selection the header rules on.
+    if (e.target.matches('[data-pickall]')) {
+      const on = e.target.checked;
+      groupRows(e.target).forEach(r => {
+        const pick = r.querySelector('.q-pick');
+        if (pick) pick.checked = on;
+      });
+      refresh();
+    }
+  });
+
+  refresh();
+
+  document.addEventListener('click', async e => {
+    // A GROUP TICK LIVES INSIDE A <summary>, which toggles the block on any
+    // click inside it - so choosing a chapter would also collapse it, hiding
+    // the rows just chosen. The tick still toggles; only the disclosure is
+    // stopped.
+    if (e.target.matches('[data-pickall]') || e.target.closest('.q-grouppick')) {
+      e.stopPropagation();
+      if (!e.target.matches('input')) return;
+      return;
+    }
+    if (e.target.id === 'q-undo') {
+      const out = await (await fetch(`/world/${WORLD}/review/undo`,
+                                     {method: 'POST'})).json();
+      // A restore puts rows back that this page is no longer showing
+      // correctly, so the honest response is to reload rather than to guess
+      // at what came back.
+      if (out.undone) location.reload();
+      return;
+    }
+    if (e.target.id === 'q-all') return;   // handled on change
+    const chip = e.target.closest('.q-chip');
+    if (chip) {
+      // Filters live in the URL so a filtered queue is a link you can keep.
+      const on = chip.getAttribute('aria-pressed') === 'true';
+      chip.setAttribute('aria-pressed', on ? 'false' : 'true');
+      const p = new URLSearchParams();
+      const bands = Array.from(document.querySelectorAll('[data-band][aria-pressed="true"]'))
+        .map(b => b.dataset.band);
+      const kinds = Array.from(document.querySelectorAll('[data-kind][aria-pressed="true"]'))
+        .map(b => b.dataset.kind);
+      // WHICH DECISION, carried in the URL like the other two, so a queue
+      // narrowed to the closes is a link he can keep.
+      const acts = Array.from(document.querySelectorAll('[data-act-filter][aria-pressed="true"]'))
+        .map(b => b.dataset.actFilter);
+      if (bands.length) p.set('bands', bands.join(','));
+      if (kinds.length) p.set('kinds', kinds.join(','));
+      if (acts.length) p.set('actions', acts.join(','));
+      window.location.search = p.toString();
+      return;
+    }
+
+    // THE DRAWER'S OWN VERBS - merge, refile - which rendered and did
+    // nothing: the handler below catches only the row's spine.
+    const dbtn = e.target.closest('.q-detail button[data-act]');
+    if (dbtn) {
+      const box = dbtn.closest('.q-detail');
+      const row = box.previousElementSibling;
+      if (!row || !row.classList.contains('q-row')) return;
+      if (dbtn.dataset.act === 'merge') {
+        const pick = mergePick(box);
+        if (pick && !pick.value) { pick.focus(); return; }
+      }
+      if (await act(row, dbtn.dataset.act)) { takeOut(row); spend(1); }
+      return;
+    }
+
+    const btn = e.target.closest('.q-acts button');
+    if (btn) {
+      const row = btn.closest('.q-row');
+      if (btn.dataset.act === 'merge') {
+        // Merge needs a TARGET, so the row's press opens the drawer and
+        // points at the picker; the drawer's merge button lands it.
+        let open = row.nextElementSibling;
+        if (!open || !open.classList.contains('q-detail'))
+          open = await openDrawer(row);
+        const pick = mergePick(open);
+        if (pick) { pick.scrollIntoView({block: 'nearest'}); pick.focus(); }
+        return;
+      }
+      if (btn.dataset.act === 'edit') {
+        const now = row.querySelector('.q-claim').textContent.trim();
+        const next = prompt('Fix the wording:', now);
+        if (next === null || next.trim() === '' || next === now) return;
+        // An edit is a ruling - what he typed is canon - so the row leaves
+        // like any other ruled row.
+        if (await act(row, 'edit', next.trim())) { takeOut(row); spend(1); }
+        return;
+      }
+      if (await act(row, btn.dataset.act)) { takeOut(row); spend(1); }
+      return;
+    }
+
+    const claim = e.target.closest('.q-claim');
+    if (claim) {
+      const row = claim.closest('.q-row');
+      const open = row.nextElementSibling;
+      if (open && open.classList.contains('q-detail')) { open.remove(); return; }
+      await openDrawer(row);
+    }
+  });
+
+  /* The drawer's merge-target control, READ not restated: the control
+     itself renders only from the shared partial, which is what the parity
+     test's "no hand-rolled option control here" grep protects. */
+  function mergePick(box) {
+    return [...box.querySelectorAll('select')].find(
+      s => s.dataset.opt === 'merge_into' || s.dataset.opt === 'cast_owner');
+  }
+
+  /* One drawer builder, whoever asks — the claim's toggle and the row's
+     merge button both open the same thing. */
+  async function openDrawer(row) {
+      const box = document.createElement('div');
+      box.className = 'q-detail';
+      box.textContent = 'Loading…';
+      row.after(box);
+      const c = await (await fetch(`/world/${WORLD}/queue/card.json?kind=`
+        + encodeURIComponent(row.dataset.kind) + '&id=' + row.dataset.id
+        + '&action=' + encodeURIComponent(row.dataset.action || 'create')
+        + '&proposal_id=' + (row.dataset.proposal || 0))).json();
+      box.innerHTML = '';
+      const bits = [];
+      if (c.entity) bits.push('<b>' + esc(c.entity.name) + '</b> · ' + esc(c.entity.type));
+      if (c.confidence != null) bits.push('confidence ' + c.confidence.toFixed(2)
+        + ' (' + esc(c.band || '') + ')');
+      if (c.derived_from) bits.push('scored on ' + esc(c.derived_from));
+      if (c.mentions != null) bits.push(c.mentions + ' mention' + (c.mentions === 1 ? '' : 's'));
+      const head = document.createElement('p');
+      head.className = 'muted';
+      head.style.margin = '0';
+      head.innerHTML = bits.join(' · ');
+      box.appendChild(head);
+      (c.sources || []).forEach(s => {
+        const p = document.createElement('p');
+        p.className = 'q-src';
+        // THE SAME LABEL BOTH VIEWS SHOW. A thread's payoff line reads
+        // exactly like the line that planted it without this, and judging a
+        // close means reading the two against each other.
+        const lead = s.role_label ? s.role_label + ': ' : '';
+        p.textContent = lead + ((s.context && s.context.cited) || '');
+        box.appendChild(p);
+      });
+      (c.earned || []).forEach(f => {
+        const p = document.createElement('p');
+        p.className = 'q-src';
+        p.textContent = f.statement;
+        box.appendChild(p);
+      });
+      if (!(c.sources || []).length && !(c.earned || []).length) {
+        const p = document.createElement('p');
+        p.className = 'muted q-src';
+        p.textContent = 'Nothing else on record for this yet.';
+        box.appendChild(p);
+      }
+      // THE SAME DRAWER THE CARD VIEW RENDERS, from the same function - his
+      // ruling that both views do everything. The list opens it by expanding
+      // a row rather than with a key, which is the one difference the shapes
+      // genuinely force.
+      const drawer = wmQueueOptions(c);
+      if (drawer) {
+        const wrap = document.createElement('div');
+        wrap.innerHTML = drawer + verbRow(c);
+        box.appendChild(wrap);
+      }
+      return box;
+  }
+
+  /* The verbs this card offers beyond the three on the row itself. `merge`
+     needs a target, so it can only live where the drawer is. */
+  function verbRow(c) {
+    const verbs = wmQueueVerbs(c);
+    let out = '';
+    if (verbs.includes('merge'))
+      out += '<p style="margin:0.5rem 0 0"><button data-act="merge" '
+           + 'class="quiet">merge into the one picked above</button></p>';
+    return out;
+  }
+
+  function esc(t) {
+    const d = document.createElement('div');
+    d.textContent = t == null ? '' : t;
+    return d.innerHTML;
+  }
+
+  document.getElementById('q-clear').onclick = () => {
+    document.querySelectorAll('.q-pick:checked').forEach(c => c.checked = false);
+    refresh();
+  };
+
+  bulk.addEventListener('click', async e => {
+    const b = e.target.closest('[data-bulk]');
+    if (!b) return;
+    // ONE PATH. The header's verbs went to `/queue/bulk`, which rules row by
+    // row and writes an undo step for each - forty presses to put a chapter
+    // back. `/queue/group` snapshots per KIND, and it is the same endpoint
+    // whether the ticks came from one row or from a chapter's own box, so
+    // there is one answer to "what does Keep do here".
+    await ruleSelection(b.dataset.bulk);
+  });
+
+  refresh();
+})();
+</script>
+{% endif %}
+{% endblock %}

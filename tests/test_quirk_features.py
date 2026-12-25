@@ -65,7 +65,12 @@ con.commit()
 out = pages.outdated_counts(con, 1)
 assert out == {2: 3}, out
 r = c.get("/world/1/entity/2")
-assert ">outdated</span>" in r.text and "3 new facts" in r.text
+# BOTH DIRECTIONS, EACH ITS OWN NUMBER (plan 12.2, 2026-09-03). This article
+# has no recorded provenance, so the timestamp fallback answers and the page
+# says so — an article that predates provenance can only be measured the old
+# way, and pretending otherwise turns "I cannot tell" into "nothing changed".
+assert ">outdated</span>" in r.text and "3 new" in r.text
+assert "additions only" in r.text,     "an article with no provenance must say which answer it gave"
 r = c.get("/world/1/wiki")
 assert "+3 facts" in r.text  # the index shows the short pill form
 print("outdated detection OK")

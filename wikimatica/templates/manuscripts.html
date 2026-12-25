@@ -1,0 +1,205 @@
+{% extends "base.html" %}
+{% from "_picker.html" import picker %}
+{% block title %}Manuscripts · {{ world.name }}{% endblock %}
+
+{# MANUSCRIPTS: one of the world's six destinations (2026-12-19). This was
+   the "Sources & structure" section of World settings. #}
+
+{% block content %}
+<div class="page-head">
+  <h1>Manuscripts</h1>
+  <a class="quiet" href="/world/{{ world.id }}/chapters">Chapters</a>
+</div>
+
+  {% if world.source_folder %}<p class="mono muted" style="margin:0.5rem 0 0; font-size:0.82rem">{{ world.source_folder }}</p>{% endif %}
+  <form method="post" action="/worlds/{{ world.id }}/tone" class="row" style="margin:0.5rem 0">
+    <input type="text" name="tone" value="{{ world.tone }}" style="flex:1; max-width:34rem"
+           placeholder="Tone/genre, e.g. comedic isekai LitRPG with occasional sincerity">
+    <button class="quiet">Save tone</button>
+  </form>
+  <p class="muted" style="margin-top:0; font-size:0.85rem">Tone is given to the LLM during scans
+  and article writing, so comedic beats are recorded as comedy.</p>
+
+  <details style="margin:0.6rem 0">
+    <summary style="cursor:pointer"><strong>＋ Add a manuscript</strong>
+      <span class="muted">— upload a file or paste text (.docx, .txt, .md)</span></summary>
+    <div class="row" style="align-items:flex-start; gap:2rem; margin-top:0.7rem; flex-wrap:wrap">
+      <form method="post" action="/world/{{ world.id }}/upload" enctype="multipart/form-data"
+            style="min-width:16rem">
+        <h4 style="margin:0 0 0.4rem">Upload a file</h4>
+        <input type="file" name="file" accept=".docx,.txt,.md" required>
+        <div class="row" style="margin-top:0.4rem">
+          {{ picker('story_id', 'story', world_id=world.id,
+                      label='Main story', placeholder='Which story?') }}
+          <input type="text" name="new_story" placeholder="New story name (optional)" size="18">
+        </div>
+        <button style="margin-top:0.4rem">Upload</button>
+      </form>
+      <form method="post" action="/world/{{ world.id }}/paste" style="flex:1; min-width:20rem">
+        <h4 style="margin:0 0 0.4rem">Paste text</h4>
+        <input type="text" name="title" placeholder="Title (becomes the file name)" required
+               style="width:100%">
+        <textarea name="text" rows="4" required style="width:100%; margin-top:0.4rem"
+                  placeholder="Paste a chapter or a whole manuscript. Chapter headings like 'Chapter 2' split it automatically."></textarea>
+        <div class="row" style="margin-top:0.4rem">
+          {{ picker('story_id', 'story', world_id=world.id,
+                      label='Main story', placeholder='Which story?') }}
+          <input type="text" name="new_story" placeholder="New story name (optional)" size="18">
+          <button>Add text</button>
+        </div>
+      </form>
+    </div>
+  </details>
+  {% for s in stories %}
+    <h3>{{ s.name }}
+      {% if s.timeline == 'side' %}<span class="pill warn">side · around {{ s.ord }}{{ s.sub }}</span>
+      {% elif s.timeline == 'supplemental' %}<span class="pill">supplemental · no timeline position</span>
+      {% else %}<span class="pill ok">mainline {{ s.ord }}</span>{% endif %}</h3>
+    {# EACH MANUSCRIPT IS A TWO-LINE BOX (his note 2026-09-09): no table, no
+       overflow scrollbar — the box wraps instead of scrolling. Line one is
+       the manuscript itself (title · chapters · file name, full path on
+       hover); line two is the controls. Metadata only — the text stays the
+       file's, or the paste's. Inputs join their form by form="wk-N", the
+       app's own pattern, so the Delete form can sit beside it. #}
+    {% for wk in s.works %}
+    <div style="border:1px solid var(--line); background:var(--surface);
+                border-radius:10px; padding:0.55rem 0.7rem; margin:0.4rem 0">
+      <div class="row" style="gap:0.6rem; flex-wrap:wrap; align-items:center">
+        <input form="wk-{{ wk.id }}" type="text" name="title"
+               value="{{ wk.title }}" required
+               style="flex:1; min-width:12rem; font-weight:600">
+        <span class="muted" style="white-space:nowrap">{{ wk.n_chapters }}
+          chapter{{ '' if wk.n_chapters == 1 else 's' }}</span>
+        <span class="mono muted" style="white-space:nowrap"
+              title="{{ wk.source_path or 'pasted into the app; no file behind it' }}"
+          >{{ wk.source_name or 'pasted' }}</span>
+      </div>
+      <div class="row" style="gap:0.6rem; flex-wrap:wrap; align-items:center;
+                              margin-top:0.4rem">
+        <label class="muted" style="font-size:0.85rem">Order
+          <input form="wk-{{ wk.id }}" type="number" name="order"
+                 value="{{ wk.ord }}" style="width:4rem"></label>
+        {{ picker('story_id', 'story', world_id=world.id, value=s.id,
+                  label=s.name, form='wk-' ~ wk.id) }}
+        {{ picker('role', 'enum', world_id=world.id, value=wk.role,
+                  label=chapter_role_label.get(wk.role, 'Mixed'),
+                  options=chapter_roles, form='wk-' ~ wk.id) }}
+        <form id="wk-{{ wk.id }}" method="post"
+              action="/works/{{ wk.id }}/edit" class="inline">
+          <button class="quiet">Save</button>
+        </form>
+        {#- Story-time order. Reading order is the Order box; this is where
+            the manuscript falls on the Timeline. -#}
+        {% set others = work_options | rejectattr('id', 'equalto', wk.id) | list %}
+        {% if others %}
+        <span class="row" style="gap:0.4rem; flex-wrap:wrap; align-items:center"
+              title="Places this manuscript on the Timeline. Reading order stays the Order box.">
+          {{ picker('relation', 'enum', world_id=world.id, value=wk.relation,
+                    label=(work_relations | selectattr('id', 'equalto', wk.relation) | map(attribute='label') | first) or 'No relationship',
+                    options=work_relations, form='wk-' ~ wk.id) }}
+          {{ picker('relation_to', 'enum', world_id=world.id,
+                    value=wk.relation_to or '',
+                    label=(others | selectattr('id', 'equalto', wk.relation_to) | map(attribute='label') | first) or 'Manuscript',
+                    options=others, form='wk-' ~ wk.id) }}
+          <input form="wk-{{ wk.id }}" type="text" name="relation_at"
+                 value="{{ wk.relation_at }}" placeholder="Ch" size="3"
+                 title="Parallel only: the chapter of the other manuscript this one starts alongside. Blank is its first.">
+        </span>
+        {% endif %}
+        <form method="post" action="/works/{{ wk.id }}/delete" class="inline"
+              data-loading="Removing the manuscript"
+              onsubmit="return confirm('Remove this manuscript and its chapters from the wiki? The file on disk stays.')">
+          <button class="quiet">Delete</button>
+        </form>
+      </div>
+    </div>
+    {% endfor %}
+    <details style="margin-top:0.4rem">
+      <summary class="muted" style="cursor:pointer; font-size:0.85rem">Register a file
+        living elsewhere on disk…</summary>
+      <form method="post" action="/stories/{{ s.id }}/works" class="row" style="margin-top:0.4rem">
+        <input type="text" name="title" placeholder="Work title" required>
+        <input type="text" name="source_path" placeholder="Path to .docx / .txt / .md" required size="40">
+        <input type="number" name="ord" value="{{ s.works | length }}" style="width:4rem">
+        <button class="quiet">Add work</button>
+      </form>
+    </details>
+  {% endfor %}
+  <form method="post" action="/worlds/{{ world.id }}/stories" class="row" style="margin-top:1rem">
+    <input type="text" name="name" placeholder="New story name" required>
+    <input type="number" name="ord" value="{{ stories | length }}" style="width:4rem">
+    <button class="quiet">Add story</button>
+  </form>
+
+  {% if ignored %}
+  <h3>Removed manuscripts</h3>
+  <p class="muted" style="margin:0.2rem 0 0.5rem">Files still on disk that
+    stay out of the wiki. Restore registers one again.</p>
+  {% for path in ignored %}
+  <form method="post" action="/world/{{ world.id }}/works/restore" class="row"
+        style="margin:0.2rem 0">
+    <span class="mono muted" style="flex:1; overflow-wrap:anywhere">{{ path }}</span>
+    <input type="hidden" name="source_path" value="{{ path }}">
+    <button class="quiet">Restore</button>
+  </form>
+  {% endfor %}
+  {% endif %}
+
+<h2 id="google">Google Docs <span class="muted" style="font-weight:400;font-size:0.85rem">{{ google_docs.docs|length }} linked</span></h2>
+<div class="card">
+  {% if not google.client %}
+  <form method="post" action="/google/client" class="row" style="gap:0.5rem; align-items:center">
+    <input type="hidden" name="world_id" value="{{ world.id }}">
+    <input type="text" name="client_id" placeholder="Client ID" style="flex:2; min-width:14rem" required>
+    <input type="password" name="client_secret" placeholder="Client secret" style="flex:1; min-width:10rem" autocomplete="off">
+    <button>Save client</button>
+  </form>
+  <p class="muted" style="font-size:0.88rem; margin:0.5rem 0 0">Needs an OAuth client
+    from your own Google Cloud project, with the Picker API and Drive API enabled and
+    this redirect address allowed: <span class="mono">{{ google_redirect }}</span>.
+    It is kept beside the Library's record, not in any world.</p>
+  {% else %}
+  {% for d in google_docs.docs %}
+  <div class="row" style="align-items:center; gap:0.6rem; margin-bottom:0.3rem">
+    <div style="flex:1; min-width:12rem"><strong>{{ d.name }}</strong>
+      <span class="muted" style="font-size:0.82rem">· changed {{ d.modified[:10] or 'unknown' }}</span></div>
+    <form method="post" action="/world/{{ world.id }}/gdocs/unlink" class="inline">
+      <input type="hidden" name="file_id" value="{{ d.id }}"><button class="quiet">Unlink</button>
+    </form>
+  </div>
+  <form method="post" action="/world/{{ world.id }}/gdocs/reading" class="row"
+        style="gap:0.6rem; align-items:center; margin:0 0 0.6rem 0.8rem; font-size:0.9rem"
+        data-loading="Reading the document">
+    <input type="hidden" name="file_id" value="{{ d.id }}">
+    <label title="Chapters are split on the document's headings."><input type="radio" name="mode" value="document" {% if d.mode != 'tabs' %}checked{% endif %}> Whole document</label>
+    <label title="Each tab is one chapter, named by the tab. Nested tabs follow their parent."><input type="radio" name="mode" value="tabs" {% if d.mode == 'tabs' %}checked{% endif %}> Tabs as chapters</label>
+    {% for t in d.tabs or [] %}
+    <label title="Untick to leave this tab out." style="margin-left:{{ 0.6 * t.level }}rem">
+      <input type="hidden" name="known" value="{{ t.id }}">
+      <input type="checkbox" name="tab" value="{{ t.id }}" {% if t.id not in (d.skip or []) %}checked{% endif %}> {{ t.title }}</label>
+    {% endfor %}
+    <button class="quiet">Save</button>
+  </form>
+  {% endfor %}
+  <div class="row" style="gap:0.5rem; align-items:center; margin-top:0.4rem">
+    <a href="/world/{{ world.id }}/gdocs/pick">{{ 'Link Google Docs' if google.connected else 'Connect and link' }}</a>
+    {% if google_docs.docs and google.connected %}
+    <form method="post" action="/world/{{ world.id }}/gdocs/refresh" class="inline"
+          data-loading="Checking Google Docs">
+      <button class="quiet">Refresh manuscripts</button></form>
+    {% endif %}
+    <form method="post" action="/google/disconnect" class="inline">
+      <input type="hidden" name="world_id" value="{{ world.id }}">
+      <button class="quiet">Disconnect</button></form>
+    <form method="post" action="/google/disconnect" class="inline"
+          onsubmit="return confirm('Remove the Google client and sign-in from this computer?')">
+      <input type="hidden" name="world_id" value="{{ world.id }}">
+      <input type="hidden" name="forget" value="1">
+      <button class="quiet">Remove client</button></form>
+  </div>
+  <p class="muted" style="font-size:0.88rem; margin:0.5rem 0 0">Read-only. Google asks
+    you to pick documents; only those are readable. Each is copied here as .docx and
+    checked for changes when the world is opened, once an hour at most.</p>
+  {% endif %}
+</div>
+{% endblock %}

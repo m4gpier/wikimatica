@@ -23,14 +23,27 @@ if errorlevel 1 (
 )
 echo.
 echo   Starting Wikimatica...
-call start.bat
+rem By full path: a machine with NoDefaultCurrentDirectoryInExePath set does
+rem not look in the current folder for a bare name, and this call then fails.
+call "%~dp0start.bat"
 goto :eof
 
 :check
 title Wikimatica update check
-powershell -NoProfile -ExecutionPolicy Bypass -File "scripts\bootstrap.ps1"
+rem --check ONLY READS, so it must never build or repair the environment.
+rem It used to run the whole bootstrap just to print a version number, which
+rem means an impatient Ctrl-C leaves a half-installed venv and the app stops
+rem starting. That happened on 2026-08-29. It now uses whatever is already
+rem here and says so if there is nothing.
 echo.
-".venv\Scripts\python.exe" -m wikimatica.updater --check
+if exist ".venv\Scripts\python.exe" (
+    ".venv\Scripts\python.exe" -m wikimatica.updater --check
+) else (
+    echo   No environment set up yet - checking with the system Python.
+    echo   Run install.bat with no arguments to set Wikimatica up properly.
+    echo.
+    python -m wikimatica.updater --check
+)
 echo.
 pause
 goto :eof

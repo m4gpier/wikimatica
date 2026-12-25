@@ -65,13 +65,13 @@ assert r.status_code == 200 and r.json()["servers"][0]["label"] == "LM Studio"
 r = c.post("/setup/use_local", data={
     "base_url": "http://localhost:1234/v1", "model": "mistral-7b",
     "models_json": json.dumps(["mistral-7b"])}, follow_redirects=False)
-assert r.status_code == 303 and "step=3" in r.headers["location"]
+assert r.status_code == 303 and "step=4" in r.headers["location"]
 saved = ai.provider_config(con, "openai_compat")
 assert saved["base_url"] == "http://localhost:1234/v1"
 assert "mistral-7b" in saved["models"] and saved["prose_model"] == "mistral-7b"
 
 # The wizard's local card carries the detection zone.
-r = c.get("/setup?step=2")
+r = c.get("/setup?step=3")
 assert "local-detect" in r.text and "local_servers.json" in r.text
 
 # --- detect_installed: found when a binary exists and nothing runs.
@@ -210,7 +210,7 @@ assert r.status_code == 303 and "warming=mistral-7b" in r.headers["location"]
 assert warm_called.wait(5), "warm thread must fire"
 
 # The wizard card carries the Automatic/Manual toggle.
-r = c.get("/setup?step=2")
+r = c.get("/setup?step=3")
 assert "btn-auto" in r.text and "Manual" in r.text and "launchLocal" in r.text
 
 # --- backend_state: what makes the sidebar LLM chip flash.

@@ -1,7 +1,8 @@
 __pycache__/
 *.pyc
 wikimatica.db*
-wikimatica.log
+# The log and its rotations (wikimatica.log.1 …, rotating since 2026-09-05)
+wikimatica.log*
 # PIDs of local servers Wikimatica itself started (killed again on shutdown)
 local_servers.pids.json
 # Pre-rename data files (adopted automatically on first launch)
@@ -12,11 +13,18 @@ call_logs/
 wiki_export/
 # Custom themes are user data; bundled themes live in wikimatica/themes/.
 /themes/
+# Custom profiles, the same way: bundled ones live in wikimatica/profiles/.
+# The updater's manifest must never wipe this (item 8c).
+/profiles/
 # User worlds stay local; the folder guide and template ship with the repo.
 manuscripts/*
 !manuscripts/_READ ME FIRST.txt
 !manuscripts/_TEMPLATE - copy me and rename/
 portraits/
+# Project folders the Library knows, and which one the next start opens.
+projects.json
+google_credentials.json
+active_project.txt
 .venv/
 # uv.exe lands here when bootstrap.ps1 has to download it
 tools/
@@ -33,3 +41,13 @@ CLAUDE.md
 
 # Built release assets (zip + signature), rebuilt from a tag on demand.
 dist/
+
+# Working briefs for design sessions: private plans and local absolute paths.
+docs/BRIEF-*.md
+
+# The rebuild database, developed alongside the live one until cutover.
+wikimatica-next.db
+wikimatica-next.db-*
+
+# Crash dumps carry paths and can carry manuscript text.
+last-run-crash.txt

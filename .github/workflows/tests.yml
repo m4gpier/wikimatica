@@ -17,5 +17,9 @@ jobs:
           python-version: ${{ matrix.python }}
           cache: pip
       - run: pip install -r requirements.txt
+      # The English model is not a requirements line: its version follows the
+      # installed spaCy. Without it most of the suite cannot split a sentence.
+      - name: Fetch the language model
+        run: python scripts/language_model.py
       - name: Run the offline suite
         run: python tests/run_all.py

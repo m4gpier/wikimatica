@@ -7,8 +7,10 @@ from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import wikimatica.db as db
+import _fakecall as fakecall  # noqa: E402
 
 tmp = Path(tempfile.mkdtemp())
 db.DB_PATH = tmp / "t.db"
@@ -54,7 +56,7 @@ pairs = continuity.candidate_pairs(con, 1, since=t0)
 assert len(pairs) == 1 and pairs[0]["entity"] == "Mira", pairs
 
 verdict = [{"pair": 1, "contradicts": True, "why": "eye color differs"}]
-with patch("wikimatica.ai.call_json",
+with fakecall.patched(
            return_value=(verdict, {"input_tokens": 100, "output_tokens": 40})):
     stats = continuity.check_run(con, None, 1, since=t0)
 assert stats["flagged"] == 1 and stats["suppressed"] == 0, stats
@@ -66,7 +68,7 @@ con.execute("DELETE FROM flags")
 con.execute("INSERT INTO notes (type, body, target_kind, target_id, created_at) VALUES "
             "('misdirection', 'the eye change is deliberate', 'entity', 1, ?)", (t0,))
 con.commit()
-with patch("wikimatica.ai.call_json",
+with fakecall.patched(
            return_value=(verdict, {"input_tokens": 100, "output_tokens": 40})):
     stats = continuity.check_run(con, None, 1, since=t0)
 assert stats["suppressed"] == 1 and stats["flagged"] == 0, stats
@@ -88,7 +90,7 @@ con.commit()
 fake_model = {"knows": ["Mira arrived in town."],
               "believes": ["The letter is from her father."],
               "wonders": ["Who actually sent the letter?"]}
-with patch("wikimatica.ai.call_json",
+with fakecall.patched(
            return_value=(fake_model, {"input_tokens": 500, "output_tokens": 200})):
     reader.generate(con, 1, "sonnet")
 got = reader.get(con, 1)
@@ -98,7 +100,7 @@ assert "Who actually sent the letter?" in r.text
 print("reader model OK")
 
 # --- batch summaries ---
-with patch("wikimatica.ai.call_json",
+with fakecall.patched(
            return_value=({"1": "Mira, scarred wanderer.", "2": "Rook, boat owner."},
                          {"input_tokens": 300, "output_tokens": 80})):
     run_id = runner.start_summaries(1, "haiku", False)

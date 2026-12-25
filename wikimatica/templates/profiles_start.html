@@ -1,0 +1,23 @@
+{% extends "base.html" %}
+{% block title %}Two questions{% endblock %}
+{% block content %}
+
+{# §9.5 — TWO QUESTIONS, AND THEY DESCRIBE THE PERSON. His framing, and the
+   reason these read as sentences rather than as a list of profile names:
+   someone who has never seen this app can still say which of the three they
+   are, and does not have to learn a vocabulary to answer. Asked once, and
+   changeable here any time afterwards. #}
+<h1>{{ "Two questions" if not answered else "Your two answers" }}</h1>
+<p class="q-note">
+  {% if answered %}
+  You have answered these before &mdash; changing them picks a profile again
+  and sets how much every profile is allowed to spend.
+  {% else %}
+  Answer these once and Wikimatica picks sensible settings for everything else.
+  Nothing here is permanent: you can change profile whenever you like, and any
+  single run can overrule both answers.
+  {% endif %}
+</p>
+
+{% include "_profile_questions.html" %}
+{% endblock %}

@@ -15,6 +15,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import wikimatica.db as db
 
@@ -22,6 +23,7 @@ db.DB_PATH = Path(tempfile.mkdtemp()) / "t.db"
 db.init()
 
 from wikimatica import ai, pages
+import _fakecall as fakecall  # noqa: E402
 
 # A protagonist shaped like the real one: many facts over a long arc, with a
 # dense chapter in the middle where the turning point happens.
@@ -120,14 +122,14 @@ for o in (47, 45, 44, 43, 41, 40):      # one per chapter: six distinct scenes
     late_first += [f["id"] for f in facts if f["ordinal"] == o][:1]
 def rank_reply(prompt, model, timeout=600, **kwargs):
     return (late_first, {"input_tokens": 1, "output_tokens": 1, "log_name": None})
-with patch("wikimatica.ai.call_json", side_effect=rank_reply):
+with fakecall.patched(rank_reply):
     got = pages.rank_facts(con, None, e, facts, k=8)
 assert len({f["id"] for f in got} & set(late_first)) >= 4, \
     "the ranker's own top picks must survive, wherever they sit in the arc"
 print("the ranker's order survives instead of being re-sorted by chapter OK")
 
 # --- a failed ranker falls back to the spread, not to 'the last k' ---------
-with patch("wikimatica.ai.call_json", side_effect=ai.ClaudeError("boom")):
+with fakecall.patched(side_effect=ai.ClaudeError("boom")):
     fell = pages.rank_facts(con, None, e, facts, k=10)
 assert len(fell) == 10
 fell_ch = {f["ordinal"] for f in fell}
@@ -170,6 +172,13 @@ for o, day in DAYS.items():
                        (o, TITLES[o], day))
     con2.execute("INSERT INTO mentions (entity_id, chapter_id, count) VALUES (?,?,1)",
                  (EID, cur.lastrowid))
+    # SOMETHING EXTRACTED, or the chapter has not been READ and no longer
+    # reaches the outline. This fixture used to rely on the fault his report
+    # of 2026-09-03 named: an article outlined over chapters nothing had
+    # scanned, naming their titles. See `test_unread_chapters`.
+    con2.execute("INSERT INTO facts (entity_id, statement, status, "
+                 "chapter_id) VALUES (?,?, 'canon', ?)",
+                 (EID, f"Something happened in chapter {o}.", cur.lastrowid))
 con2.commit()
 E2 = con2.execute("SELECT * FROM entities WHERE id=?", (EID,)).fetchone()
 
@@ -185,7 +194,7 @@ def outline_reply(sections):
     return _f
 
 # A good answer survives intact.
-with _patch("wikimatica.ai.call_json", side_effect=outline_reply([
+with fakecall.patched(side_effect=outline_reply([
         {"from": 1, "to": 2, "title": "A Fantasy World"},
         {"from": 3, "to": 6, "title": "A Woman Called Hope"},
         {"from": 7, "to": 9, "title": "Duke of Dracons"}])):
@@ -196,7 +205,7 @@ assert plan[1]["title"] == "A Woman Called Hope"
 # A bad one is repaired, not rejected: overlaps pushed apart, out-of-range
 # clamped, gaps closed, and a title that names nothing replaced by the
 # author's own chapter title.
-with _patch("wikimatica.ai.call_json", side_effect=outline_reply([
+with fakecall.patched(side_effect=outline_reply([
         {"from": 3, "to": 6, "title": "Middle"},          # starts late, junk title
         {"from": 5, "to": 99, "title": "Duke of Dracons"},  # overlaps, overruns
         {"from": 1, "to": 2, "title": "Out of order"}])):
@@ -209,7 +218,7 @@ assert starts[0] == 1 and ends[-1] == 9, f"must cover every chapter: {plan}"
 assert all(s["title"] and not s["title"].lower().startswith("middle") for s in plan), plan
 
 # A failed call still yields a valid structure, split on the day jumps.
-with _patch("wikimatica.ai.call_json", side_effect=ai.ClaudeError("down")):
+with fakecall.patched(side_effect=ai.ClaudeError("down")):
     plan = pages.plan_sections(con2, None, E2, [], "m")
 assert plan and plan[0]["from"] == 1 and plan[-1]["to"] == 9, plan
 assert all(plan[i]["from"] > plan[i - 1]["to"] for i in range(1, len(plan))), plan

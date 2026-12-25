@@ -24,7 +24,7 @@ import json
 import re
 import sqlite3
 
-from . import ai, budget, db, extraction
+from . import ai, budget, call as call_mod, db, extraction, profiles
 from . import authority as authority_mod
 
 JUDGE_PROMPT = """Two or more statements from an author's story wiki have been
@@ -57,11 +57,15 @@ def _judge(con, run_id, group, model, overridden):
     routes the group to the author rather than resolving it."""
     lines = "\n".join(f"[{i}] {group['statements'][i]}" for i in group["members"])
     try:
-        data, usage = ai.call_json(JUDGE_PROMPT.format(statements=lines), model,
-                                   timeout=180, run_id=run_id, task="dedup-judge")
-        budget.record(con, run_id, "dedup-judge", model, group["world_id"],
-                      usage["input_tokens"], usage["output_tokens"], overridden)
-    except (ai.ClaudeError, ValueError, TypeError):
+        # THROUGH THE MATRIX, since 2026-09-05. `dedup-judge` floors at
+        # STRICT in `matrix.CALLS` because it merges facts and loses work -
+        # and that floor had never once been applied, because this call
+        # resolved nothing. `call.ask` writes the ledger itself.
+        data, _res, _usage = call_mod.ask(
+            con, "dedup-judge", JUDGE_PROMPT.format(statements=lines),
+            timeout=180, model=model, run_id=run_id,
+            profile=profiles.active(con, group["world_id"]))
+    except (ai.ClaudeError, call_mod.CallRefused, ValueError, TypeError):
         return False, False, group["keeper"], "the judge call failed"
     if not isinstance(data, dict):
         return False, False, group["keeper"], "the judge did not answer in the contract"
@@ -134,20 +138,31 @@ RECORDED FACTS:
 
 
 def _fact_lines(con, entity_id):
+    """Every fact this entity holds, for a call that must reason over all of
+    them.
+
+    UNRULED ROWS INCLUDED, and marked. A refine writes its findings
+    `provisional` -- that is `intake`'s promise -- so a canon-only list hides
+    exactly the material a fresh run just produced, which is the material most
+    likely to show that a split-off deserves its own article. The mark matters
+    as much as the inclusion: a claim nobody has checked is weaker evidence
+    than one he has approved, and the model is told which is which.
+    """
     return "\n".join(
-        f"- [id {r['id']}] (Ch {r['ordinal'] or '?'}) {r['statement']}"
+        f"- [id {r['id']}] (Ch {r['ordinal'] or '?'})"
+        f"{' [unruled]' if r['status'] == 'provisional' else ''} {r['statement']}"
         for r in con.execute(
-            "SELECT f.id, f.statement, c.ordinal FROM facts f "
+            "SELECT f.id, f.statement, f.status, c.ordinal FROM facts f "
             "LEFT JOIN chapters c ON f.chapter_id=c.id "
-            "WHERE f.entity_id=? AND f.status='canon' ORDER BY c.ordinal",
-            (entity_id,)).fetchall()) or "- none recorded"
+            "WHERE f.entity_id=? AND f.status IN ('canon','provisional') "
+            "ORDER BY c.ordinal", (entity_id,)).fetchall()) or "- none recorded"
 
 
 def _other_names(con, world_id, entity_id, same_type_only=False):
     """Names the model may use. For relationships this is same-type only, so
     the eligible list cannot contradict the rule the prompt states."""
     sql = ("SELECT name FROM entities WHERE world_id=? AND id!=? AND "
-           "status IN ('active','dormant')")
+           "status != 'obsolete'")
     args = [world_id, entity_id]
     if same_type_only:
         sql += " AND type = (SELECT type FROM entities WHERE id=?)"
@@ -214,10 +229,10 @@ def rebuild_relationships(con, run_id, e, model, overridden) -> int:
         "give it an entry, or leave it out only because the contact really is "
         "incidental.\n" + cues + "\n")
     try:
-        data, usage = ai.call_json(prompt, model, run_id=run_id, task="consolidate-rels")
-        budget.record(con, run_id, "consolidate-rels", model, world_id,
-                      usage["input_tokens"], usage["output_tokens"], overridden)
-    except (ai.ClaudeError, ValueError, TypeError):
+        data, _res, _usage = call_mod.ask(
+            con, "consolidate-rels", prompt, model=model, run_id=run_id,
+            profile=profiles.active(con, world_id))
+    except (ai.ClaudeError, call_mod.CallRefused, ValueError, TypeError):
         return 0
     rels = data.get("relationships") if isinstance(data, dict) else None
     if not isinstance(rels, list):
@@ -281,17 +296,19 @@ def propose_spinoffs(con, run_id, e, model, overridden) -> int:
     """One focused call: distinct things that deserve their own article. Every
     one lands in the Queue as a pending entity for the author to approve."""
     entity_id, world_id = e["id"], e["world_id"]
+    # The ids it may cite must match the ids it was SHOWN, or every fact it
+    # names from the new material is silently discarded.
     valid = {r["id"] for r in con.execute(
-        "SELECT id FROM facts WHERE entity_id=? AND status='canon'", (entity_id,))}
+        "SELECT id FROM facts WHERE entity_id=? AND "
+        "status IN ('canon','provisional')", (entity_id,))}
     prompt = SPINOFF_PROMPT.format(name=e["name"],
                                    others=_other_names(con, world_id, entity_id),
                                    facts=_fact_lines(con, entity_id))
     try:
-        data, usage = ai.call_json(prompt, model, run_id=run_id,
-                                   task="consolidate-spinoff")
-        budget.record(con, run_id, "consolidate-spinoff", model, world_id,
-                      usage["input_tokens"], usage["output_tokens"], overridden)
-    except (ai.ClaudeError, ValueError, TypeError):
+        data, _res, _usage = call_mod.ask(
+            con, "consolidate-spinoff", prompt, model=model, run_id=run_id,
+            profile=profiles.active(con, world_id))
+    except (ai.ClaudeError, call_mod.CallRefused, ValueError, TypeError):
         return 0
     filed = 0
     for sp in (data.get("spinoff_articles") if isinstance(data, dict) else None) or []:
@@ -303,10 +320,11 @@ def propose_spinoffs(con, run_id, e, model, overridden) -> int:
         if extraction._tombstoned(con, world_id, "entity", name):
             continue
         etype = sp.get("type") if sp.get("type") in (
-            "character", "location", "faction", "concept", "item") else "concept"
+            "character", "species", "location", "faction", "concept",
+            "item") else "concept"
         cur = con.execute(
             "INSERT INTO entities (world_id, type, name, status, summary) "
-            "VALUES (?, ?, ?, 'pending_approval', ?)",
+            "VALUES (?, ?, ?, 'provisional', ?)",
             (world_id, etype, name, (sp.get("summary") or "").strip()))
         sid = cur.lastrowid
         for a in sp.get("aliases") or []:
@@ -399,11 +417,10 @@ def clarify_facts(con, run_id, e, model, overridden, note=lambda m: None) -> dic
             chapter=f"CHAPTER: {r['ordinal']}\n" if r["ordinal"] else "",
             why=why, statement=r["statement"])
         try:
-            data, usage = ai.call_json(prompt, model, timeout=180, run_id=run_id,
-                                       task="clarify-fact")
-            budget.record(con, run_id, "clarify-fact", model, world_id,
-                          usage["input_tokens"], usage["output_tokens"], overridden)
-        except (ai.ClaudeError, ValueError, TypeError):
+            data, _res, _usage = call_mod.ask(
+                con, "clarify-fact", prompt, timeout=180, model=model,
+                run_id=run_id, profile=profiles.active(con, world_id))
+        except (ai.ClaudeError, call_mod.CallRefused, ValueError, TypeError):
             continue
         if not isinstance(data, dict) or not data.get("changed"):
             continue
@@ -554,9 +571,8 @@ def sort_out_entity(con: sqlite3.Connection, run_id: int | None, entity_id: int,
     stats["cross_type_rels"] = extraction.prune_cross_type_relationships(
         con, e["world_id"])
     if stats["cross_type_rels"]:
-        note(f"{stats['cross_type_rels']} relationship(s) joined two different "
-             f"entity types and were removed; what a character does with a "
-             f"place or a skill is a fact, not a relationship.")
+        note(f"{stats['cross_type_rels']} relationship(s) joined ends their "
+             f"type cannot join and were refiled as plain connections.")
     stats["orphans"] = prune_orphans(con, e["world_id"])
     return stats
 
@@ -577,11 +593,25 @@ def consolidate_entity(con: sqlite3.Connection, run_id: int | None, entity_id: i
                 "distinct": 0, "calls": 0, "relationships": 0, "spinoffs": 0}
     world_id = e["world_id"]
     n_facts = con.execute(
-        "SELECT COUNT(*) n FROM facts WHERE entity_id=? AND status='canon'",
-        (entity_id,)).fetchone()["n"]
-    note(f"Comparing {e['name']}'s {n_facts} canon facts in Python; no model "
-         "sees the whole list.")
-    groups = [g for g in extraction.find_duplicate_facts(con, [entity_id])]
+        "SELECT COUNT(*) n FROM facts WHERE entity_id=? AND "
+        "status IN ('canon','provisional')", (entity_id,)).fetchone()["n"]
+    note(f"Comparing {e['name']}'s {n_facts} facts in Python; no model sees "
+         "the whole list.")
+    # UNRULED FACTS ARE JUDGED TOO, and this is the whole job.
+    #
+    # The duplicate judge read `status='canon'` only, so a refine that had just
+    # written ninety PROVISIONAL facts -- which is what `intake` writes, at
+    # every insert -- was judged as though none of them existed. Measured on
+    # his run 11: 90 new facts, and the judge saw none of them against the 138
+    # canon ones they restate. His report: "repeating facts that already exist
+    # ... not properly judging and combining them itself before suggesting
+    # them."
+    #
+    # Safe by construction: this function FILES PROPOSALS AND APPLIES NOTHING,
+    # so including an unruled row can only ever put a ruling in front of him --
+    # which is the one thing that was missing.
+    groups = [g for g in extraction.find_duplicate_facts(
+        con, [entity_id], include_unruled=True)]
     if not groups:
         note("No statement pairs look alike; nothing to rule on there.")
         stats = {"candidates": 0, "duplicates": 0, "debatable": 0, "distinct": 0,

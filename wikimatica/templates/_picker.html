@@ -1,0 +1,323 @@
+{#
+  THE PICKER: one way to choose anything that already exists (plan 9.4).
+
+  His ruling 2026-09-02: anything that selects between pre-existing options
+  is a clear drop-down, never a text input; always a modal; search and a
+  filter by kind once there are more than four options; multi-select; and
+  creating inline when the typed name matches nothing.
+
+  picker(name, kind, ...) renders a button showing the current choice and a
+  hidden input carrying its value (several, when multi). Pressing the button
+  opens the one shared dialog, which lists the options from either an inline
+  list (`options`, for enumerations and short lists the page already has) or
+  the world's pick endpoint (`/world/{id}/pick/{kind}.json`).
+
+  kind: entity | chapter | group | story  (server-backed, need world_id)
+        enum                              (inline options only)
+        text                              (inline suggestions; the typed
+                                           text itself may be chosen)
+  options: [{"id": .., "label": .., "sub": .., "type": ..}]
+  submit:  submit the enclosing form as soon as a choice is made
+  create:  offer "make a new entity called X" (entity) or "use X" (text)
+#}
+{#  form: id of a <form> elsewhere on the page - a picker in a table cell
+    cannot sit inside the row's form (a form cannot span cells), so its
+    hidden input joins it by attribute, the app's own form="id" pattern. #}
+{% macro picker(name, kind, world_id=None, value=None, label='', multi=false,
+                options=None, create=false, submit=false,
+                placeholder='Choose…', values=None, form=None) -%}
+<span class="pk" data-name="{{ name }}" data-kind="{{ kind }}"
+      {% if world_id %}data-world="{{ world_id }}"{% endif %}
+      {% if multi %}data-multi="1"{% endif %}
+      {% if create %}data-create="1"{% endif %}
+      {% if submit %}data-submit="1"{% endif %}
+      {% if options is not none %}data-options='{{ options | tojson }}'{% endif %}
+      data-placeholder="{{ placeholder }}">
+  <button type="button" class="pk-btn quiet">{{ label or placeholder }}</button>
+  {%- if multi -%}
+    {% for v in (values or []) %}<input type="hidden" name="{{ name }}" value="{{ v }}"{% if form %} form="{{ form }}"{% endif %}>{% endfor %}
+  {%- else -%}
+    <input type="hidden" name="{{ name }}" value="{{ value if value is not none else '' }}"{% if form %} form="{{ form }}"{% endif %}>
+  {%- endif -%}
+</span>
+{%- endmacro %}
+
+{% macro picker_css() %}
+  /* Bare rules: base.html includes this INSIDE its own style block. */
+  .pk { display:inline-flex; align-items:center; max-width:100%; }
+  .pk-btn { max-width:22rem; overflow:hidden; text-overflow:ellipsis;
+            white-space:nowrap; }
+  .pk-btn::after { content:" ▾"; opacity:0.6; }
+  #pk-modal { background:var(--surface); color:var(--ink);
+              border:1px solid var(--line); border-radius:8px;
+              padding:1rem 1.25rem; width:min(32rem, 92vw); }
+  #pk-modal::backdrop { background:rgba(0,0,0,0.35); }
+  #pk-modal h3 { margin:0 0 0.5rem; font-size:1rem; }
+  .pk-q { width:100%; box-sizing:border-box; margin-bottom:0.5rem; }
+  .pk-types { display:flex; flex-wrap:wrap; gap:0.3rem; margin-bottom:0.5rem; }
+  .pk-types button.on { border-color:var(--accent); color:var(--accent); }
+  .pk-chosen { display:flex; flex-wrap:wrap; gap:0.3rem; margin-bottom:0.5rem; }
+  .pk-chosen span { border:1px solid var(--line); border-radius:1rem;
+                    padding:0 0.5rem; font-size:0.85rem; }
+  .pk-list { list-style:none; margin:0; padding:0; max-height:50vh;
+             overflow:auto; border:1px solid var(--line); border-radius:6px; }
+  .pk-list li { padding:0.35rem 0.6rem; cursor:pointer;
+                border-bottom:1px solid var(--line); display:flex;
+                gap:0.5rem; align-items:baseline; }
+  .pk-list li:last-child { border-bottom:none; }
+  .pk-list li:hover, .pk-list li.pk-active { background:var(--code-bg); }
+  .pk-list li .sub { color:var(--muted); font-size:0.8rem; margin-left:auto;
+                     white-space:nowrap; }
+  .pk-list li.pk-make { color:var(--accent); }
+  .pk-list li.pk-none { color:var(--muted); cursor:default; }
+  .pk-kinds { display:flex; flex-wrap:wrap; gap:0.3rem; padding:0.35rem 0.6rem;
+              border-top:1px solid var(--line); }
+  .pk-foot { display:flex; gap:0.5rem; justify-content:flex-end;
+             margin-top:0.6rem; }
+{% endmacro %}
+
+{% macro picker_js() %}
+// BARE JS, with no script tag of its own, for the same reason `picker_css`
+// above is bare rules: base.html calls this INSIDE its shared script block.
+// A nested opening tag is only TEXT to the parser, and the closing tag that
+// follows it ends the OUTER block - so every function defined after this
+// point stopped existing (the citation popup, wmMenu, wmProgress, the Author
+// Tools tabs) and their source rendered on the page as visible text. Shipped
+// in P2a; found on the cast list, the first screen built on top of it.
+//
+// NEVER write the closing tag as a literal in here, comment or not: the HTML
+// parser ends a script block on that character sequence whatever the
+// JavaScript around it means. Writing this warning is how it was reintroduced
+// once already.
+// THE PICKER (plan 9.4). One dialog for every chooser on the page.
+(function () {
+  let dlg = null, st = null;
+  const esc = s => String(s == null ? "" : s).replace(/[&<>"']/g,
+    c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+
+  function ensure() {
+    if (dlg) return dlg;
+    dlg = document.createElement("dialog");
+    dlg.id = "pk-modal";
+    dlg.innerHTML =
+      '<h3 class="pk-title"></h3>' +
+      '<input class="pk-q" type="search" placeholder="Search…" hidden>' +
+      '<div class="pk-types" hidden></div>' +
+      '<div class="pk-chosen" hidden></div>' +
+      '<ul class="pk-list"></ul>' +
+      '<div class="pk-foot"><button type="button" class="pk-apply" hidden>Choose these</button>' +
+      '<button type="button" class="pk-cancel quiet">Cancel</button></div>';
+    document.body.appendChild(dlg);
+    dlg.querySelector(".pk-cancel").onclick = () => dlg.close();
+    dlg.querySelector(".pk-apply").onclick = applyMulti;
+    dlg.querySelector(".pk-q").addEventListener("input", onQuery);
+    dlg.addEventListener("keydown", onKey);
+    dlg.addEventListener("click", ev => { if (ev.target === dlg) dlg.close(); });
+    return dlg;
+  }
+
+  async function load(span, q) {
+    const inline = span.dataset.options;
+    if (inline) return {options: JSON.parse(inline), types: [], more: false};
+    const w = span.dataset.world, kind = span.dataset.kind;
+    const url = "/world/" + w + "/pick/" + kind + ".json?q=" + encodeURIComponent(q || "")
+              + "&type=" + encodeURIComponent(st && st.type || "");
+    const r = await fetch(url);
+    return r.ok ? await r.json() : {options: [], types: [], more: false};
+  }
+
+  function currentIds(span) {
+    return [...span.querySelectorAll("input[type=hidden]")].map(i => i.value).filter(Boolean);
+  }
+
+  async function open(span) {
+    ensure();
+    st = {span, multi: !!span.dataset.multi, create: !!span.dataset.create,
+          kind: span.dataset.kind, type: "", q: "", data: null,
+          chosen: new Map(), active: 0};
+    // What is already chosen stays chosen when the modal opens.
+    for (const id of currentIds(span)) st.chosen.set(String(id), null);
+    dlg.querySelector(".pk-title").textContent = span.dataset.placeholder || "Choose";
+    // THE MODAL OPENS FIRST, SAYING IT IS LOADING. `load` is a fetch for
+    // every server-backed kind, so awaiting it before showing anything meant
+    // the button did nothing at all until the request came back - on a world
+    // with a big cast, long enough to press it twice and wonder.
+    dlg.querySelector(".pk-q").hidden = true;
+    dlg.querySelector(".pk-types").hidden = true;
+    dlg.querySelector(".pk-chosen").hidden = true;
+    dlg.querySelector(".pk-apply").hidden = true;
+    dlg.querySelector(".pk-list").innerHTML = '<li class="pk-none">Loading…</li>';
+    if (!dlg.open) dlg.showModal();
+    const want = st;
+    const data = await load(span, "");
+    if (st !== want) return;     // he closed it, or opened another, meanwhile
+    st.data = data;
+    for (const o of st.data.options) if (st.chosen.has(String(o.id))) st.chosen.set(String(o.id), o.label);
+    const many = st.data.options.length > 4 || st.data.more;
+    const qbox = dlg.querySelector(".pk-q");
+    qbox.hidden = !many && !st.create; qbox.value = "";
+    dlg.querySelector(".pk-apply").hidden = !st.multi;
+    renderTypes(); render();
+    if (!dlg.open) dlg.showModal();      // already open, showing "Loading…"
+    if (!qbox.hidden) qbox.focus();
+  }
+
+  function renderTypes() {
+    const box = dlg.querySelector(".pk-types");
+    const types = (st.data.types || []);
+    const fromOptions = [...new Set(st.data.options.map(o => o.type).filter(Boolean))];
+    const list = types.length ? types : fromOptions.map(t => ({key: t, label: t}));
+    box.hidden = !(list.length > 1 && st.data.options.length > 4);
+    box.innerHTML = '<button type="button" class="quiet ' + (st.type ? "" : "on") + '" data-t="">all</button>'
+      + list.map(t => '<button type="button" class="quiet ' + (st.type === t.key ? "on" : "")
+                      + '" data-t="' + esc(t.key) + '">' + esc(t.label) + '</button>').join("");
+    box.querySelectorAll("button").forEach(b => b.onclick = async () => {
+      st.type = b.dataset.t;
+      if (!st.span.dataset.options) st.data = await load(st.span, st.q);
+      renderTypes(); render();
+    });
+  }
+
+  function visible() {
+    const q = st.q.trim().toLowerCase();
+    return st.data.options.filter(o =>
+      (!st.type || o.type === st.type) &&
+      (!q || String(o.label).toLowerCase().includes(q) || String(o.sub || "").toLowerCase().includes(q)));
+  }
+
+  function render() {
+    const ul = dlg.querySelector(".pk-list");
+    const rows = visible();
+    st.active = Math.min(st.active, Math.max(0, rows.length - 1));
+    ul.innerHTML = rows.map((o, i) =>
+      '<li data-id="' + esc(o.id) + '" class="' + (i === st.active ? "pk-active" : "") + '">'
+      + (st.multi ? '<input type="checkbox" ' + (st.chosen.has(String(o.id)) ? "checked" : "") + '> ' : "")
+      + '<span>' + esc(o.label) + '</span>'
+      + (o.sub ? '<span class="sub">' + esc(o.sub) + '</span>' : "") + '</li>').join("");
+    const q = st.q.trim();
+    const exact = rows.some(o => String(o.label).toLowerCase() === q.toLowerCase());
+    if (st.create && q && !exact) {
+      const li = document.createElement("li");
+      li.className = "pk-make";
+      li.textContent = (st.kind === "entity" ? "Make a new entity called “" : "Use “") + q + "”";
+      li.onclick = () => make(q);
+      ul.appendChild(li);
+    } else if (!rows.length) {
+      ul.innerHTML = '<li class="pk-none">Nothing matches.</li>';
+    }
+    ul.querySelectorAll("li[data-id]").forEach(li => li.onclick = () => pick(li.dataset.id));
+    renderChosen();
+  }
+
+  function renderChosen() {
+    const box = dlg.querySelector(".pk-chosen");
+    box.hidden = !st.multi || !st.chosen.size;
+    box.innerHTML = [...st.chosen.entries()].map(([id, label]) =>
+      '<span>' + esc(label || id) + '</span>').join("");
+  }
+
+  function labelOf(id) {
+    const o = st.data.options.find(x => String(x.id) === String(id));
+    return o ? o.label : String(id);
+  }
+
+  function pick(id) {
+    if (st.multi) {
+      if (st.chosen.has(String(id))) st.chosen.delete(String(id));
+      else st.chosen.set(String(id), labelOf(id));
+      render();
+      return;
+    }
+    choose(id, labelOf(id));
+  }
+
+  // A CHOICE FIRES `change` ON THE HIDDEN INPUT, because that is what the
+  // control it replaces does. A page that reloaded its estimate when the
+  // profile changed would otherwise sit there showing the previous
+  // profile's numbers above the Run button — stale, and silently so.
+  function fire(span) {
+    const i = span.querySelector("input[type=hidden]");
+    if (i) i.dispatchEvent(new Event("change", { bubbles: true }));
+  }
+
+  function choose(id, label) {
+    const span = st.span;
+    span.querySelector("input[type=hidden]").value = id;
+    span.querySelector(".pk-btn").textContent = label;
+    dlg.close();
+    fire(span);
+    if (span.dataset.submit) {
+      const form = span.closest("form");
+      if (form) form.requestSubmit();
+    }
+  }
+
+  function applyMulti() {
+    const span = st.span, name = span.dataset.name;
+    span.querySelectorAll("input[type=hidden]").forEach(i => i.remove());
+    for (const id of st.chosen.keys()) {
+      const i = document.createElement("input");
+      i.type = "hidden"; i.name = name; i.value = id;
+      span.appendChild(i);
+    }
+    const labels = [...st.chosen.values()].map(v => v || "?");
+    span.querySelector(".pk-btn").textContent =
+      labels.length ? labels.slice(0, 3).join(", ") + (labels.length > 3 ? " +" + (labels.length - 3) : "")
+                    : (span.dataset.placeholder || "Choose…");
+    dlg.close();
+    fire(span);
+    if (span.dataset.submit) {
+      const form = span.closest("form");
+      if (form) form.requestSubmit();
+    }
+  }
+
+  async function make(q) {
+    if (st.kind === "text") { choose(q, q); return; }
+    // An entity needs a kind: a row of kind buttons under the list, then one
+    // POST through the app's own create path.
+    const ul = dlg.querySelector(".pk-list");
+    const kinds = (st.data.types && st.data.types.length) ? st.data.types
+      : [{key:"character",label:"Character"},{key:"species",label:"Species"},
+         {key:"location",label:"Location"},{key:"faction",label:"Organisation"},
+         {key:"concept",label:"Concept"},{key:"item",label:"Object"}];
+    const row = document.createElement("li");
+    row.className = "pk-kinds";
+    row.innerHTML = '<span class="muted">as a…</span>' + kinds.map(k =>
+      '<button type="button" class="quiet" data-k="' + esc(k.key) + '">' + esc(k.label) + '</button>').join("");
+    ul.appendChild(row);
+    row.querySelectorAll("button").forEach(b => b.onclick = async () => {
+      const body = new URLSearchParams({name: q, etype: b.dataset.k});
+      const r = await fetch("/world/" + st.span.dataset.world + "/pick/entity/create.json",
+                            {method: "POST", body});
+      const j = await r.json();
+      if (!r.ok) { alert(j.error || "Could not create it."); return; }
+      st.data.options.push({id: j.id, label: j.label, type: b.dataset.k});
+      if (st.multi) { st.chosen.set(String(j.id), j.label); st.q = ""; dlg.querySelector(".pk-q").value = ""; render(); }
+      else choose(j.id, j.label);
+    });
+  }
+
+  async function onQuery(ev) {
+    st.q = ev.target.value;
+    if (!st.span.dataset.options && st.data.more) st.data = await load(st.span, st.q);
+    st.active = 0; render();
+  }
+
+  function onKey(ev) {
+    const rows = visible();
+    if (ev.key === "ArrowDown") { st.active = Math.min(rows.length - 1, st.active + 1); render(); ev.preventDefault(); }
+    else if (ev.key === "ArrowUp") { st.active = Math.max(0, st.active - 1); render(); ev.preventDefault(); }
+    else if (ev.key === "Enter") {
+      ev.preventDefault();
+      if (rows.length) pick(rows[st.active].id);
+      else if (st.create && st.q.trim()) make(st.q.trim());
+    }
+  }
+
+  document.addEventListener("click", ev => {
+    const btn = ev.target.closest(".pk-btn");
+    if (btn) { ev.preventDefault(); open(btn.closest(".pk")); }
+  });
+})();
+{% endmacro %}

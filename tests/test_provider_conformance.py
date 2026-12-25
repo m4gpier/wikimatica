@@ -22,6 +22,9 @@ import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+# Run on its own, this would reach a real backend: `complete` and `health` are
+# called on every backend, the two command-line ones included.
+import _offline  # noqa: E402,F401
 
 import wikimatica.db as db
 
@@ -32,6 +35,12 @@ import httpx
 
 from wikimatica import ai
 from wikimatica.providers import base
+
+# EVERY `complete` HERE WRITES A CALL LOG, and without this redirect they
+# landed in the developer's REAL call_logs/ — fake-model records found among
+# the evidence of his own runs on 2026-09-06, and enough of them would prune
+# that evidence at LOG_KEEP. The same discipline as db.DB_PATH, same reason.
+base.LOG_DIR = Path(tempfile.mkdtemp()) / "call_logs"
 
 # --- the capability surface, read from the base class rather than listed --
 # A capability added to base.Provider is automatically covered here: that is

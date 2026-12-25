@@ -6,6 +6,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import wikimatica.db as db
 
@@ -15,6 +16,7 @@ db.init()
 from fastapi.testclient import TestClient
 
 from wikimatica import pages
+import _fakecall as fakecall  # noqa: E402
 from wikimatica.app import app
 
 c = TestClient(app)
@@ -94,7 +96,7 @@ from wikimatica import consolidate as _cons
 con.execute("INSERT INTO entities (world_id, type, name, status) VALUES "
             "(1, 'character', 'Mira', 'active')")
 con.commit()
-with patch("wikimatica.ai.call_json", side_effect=lambda *a, **k: (
+with fakecall.patched(side_effect=lambda *a, **k: (
         {"relationships": [
             {"with": "Mira", "type": "ally", "overview":
              "Mira is the village friend Henrek still guards."},
@@ -121,7 +123,7 @@ def fake_call(prompt, model, timeout=600, **kwargs):
     return ({"article_html": "<p>Henrek.</p>", "summary": "s", "relationships": [],
              "obsolete_fact_ids": []},
             {"input_tokens": 10, "output_tokens": 10, "log_name": None})
-with patch("wikimatica.ai.call_json", side_effect=fake_call):
+with fakecall.patched(fake_call):
     pages.generate_prose(con, None, 1, "sonnet")
 p = captured["prompt"]
 assert "REFERENCED ENTRIES" in p
@@ -144,7 +146,7 @@ def fake_lint_flow(prompt, model, timeout=600, **kwargs):
     return ({"article_html": "<p>He serves as the anchor.</p>",
              "summary": "s", "relationships": [], "obsolete_fact_ids": []},
             usage)
-with patch("wikimatica.ai.call_json", side_effect=fake_lint_flow):
+with fakecall.patched(fake_lint_flow):
     pages.generate_prose(con, None, 1, "sonnet")
 assert len(page_calls) == 2, f"draft + one fix call expected, got {len(page_calls)}"
 assert "serves as the anchor" in page_calls[1], "fix call must contain the draft"

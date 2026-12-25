@@ -7,7 +7,7 @@
    on screen before anything is pressed. #}
 
 {% block content %}
-<p style="margin:0"><a href="/settings">&larr; System settings</a></p>
+<p style="margin:0"><a href="/settings">&larr; Settings</a></p>
 <h1 style="margin-bottom:0.15rem">Cleanup</h1>
 <p class="muted" style="margin:0.2rem 0 1rem">Wikimatica keeps logs, run
   history and caches as it works. None of it is your writing, and it can be
@@ -130,6 +130,13 @@
       <span class="muted" style="font-size:0.85rem">&mdash; one file per LLM
         call, for looking at what was sent. Useful for a run that just
         happened; rarely for one last month</span></p>
+    <p style="margin:0.4rem 0"><label>Keep the newest
+      <input type="number" name="prune_call_logs_keep" min="0" max="3650"
+             value="{{ survey.policy.prune_call_logs_keep }}" style="width:5rem">
+      calls per run</label>
+      <span class="muted" style="font-size:0.85rem">&mdash; failed calls are
+        always kept, by both rules. A scan makes about 1,600 calls, so a limit
+        below that discards the start of its own run</span></p>
     <button style="margin-top:0.4rem">Save</button>
   </form>
 </div>

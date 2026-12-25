@@ -1,0 +1,33 @@
+{% extends "site_base.html" %}
+{% block page_kind %}all{% endblock %}
+{% block search_id %}id="wm-q"{% endblock %}
+{% block all_current %} aria-current="page"{% endblock %}
+{% block content %}
+<div class="idx">
+  <div class="idxnav" role="group" aria-label="Category">
+    <button type="button" data-cat="" aria-pressed="true">{{ sym('all') | safe }}All articles<small>{{ total }}</small></button>
+    {% for c in categories %}
+    <button type="button" data-cat="{{ c.key }}" aria-pressed="false">{{ sym(c.symbol) | safe }}{{ c.label }}<small>{{ c.count }}</small></button>
+    {% endfor %}
+  </div>
+  <div>
+    <div class="idxhead">
+      <h1>All articles</h1>
+      <span class="muted"><span id="wm-shown">{{ total }}</span> of {{ total }}{% if stubs %} · {{ stubs }} stubs{% endif %}</span>
+    </div>
+    <div id="wm-entries">
+      {% for c in categories %}{% for e in c.top | sort(attribute='name') %}
+      <a class="entry" href="a/{{ e.slug }}.html" data-cat="{{ c.key }}"
+         data-search="{{ (e.name ~ ' ' ~ (e.aliases | join(' ')) ~ ' ' ~ e.summary) | lower }}">
+        <span class="chip">{% if e.portrait %}<img src="{{ e.portrait }}" alt=""{{ ' class="cut"' | safe if e.cut }} loading="lazy">{% else %}{{ sym(e.symbol) | safe }}{% endif %}</span>
+        <span>
+          <strong>{{ e.name | named }}{% if e.kind == 'stub' %}<span class="tag">Stub</span>{% endif %}</strong>
+          <small>{{ c.label }}{% if e.aliases %} · {{ e.aliases | map('named') | join(', ') }}{% endif %}{% if e.summary %} · {{ e.summary }}{% endif %}</small>
+        </span>
+      </a>
+      {% endfor %}{% endfor %}
+    </div>
+    <p class="none" id="wm-none" hidden>No articles match.</p>
+  </div>
+</div>
+{% endblock %}

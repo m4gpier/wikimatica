@@ -155,8 +155,8 @@ quiet, plot threads still owed a payoff, and continuity the scans flagged.</p>
          data-mentions="{{ s.total_mentions }}" data-type="{{ s.type }}"
          data-name="{{ s.name | lower }}"
          data-first="{{ s.first_pos if s.first_pos is not none else -1 }}">
-      <a class="who" href="/world/{{ world.id }}/entity/{{ s.entity_id }}">{{ s.name }}</a>
-      <span class="cat">{{ s.type }}</span>
+      <a class="who" href="/world/{{ world.id }}/entity/{{ s.entity_id }}">{{ s.name | named }}</a>
+      <span class="cat">{{ kind_word(s.type) }}</span>
       <span class="track"><span class="fill" style="width:{{
         (100 * s.chapters_ago / top) | round(1) if s.chapters_ago and top else 0 }}%"></span></span>
       <span class="seen">{% if s.last_chapter %}Ch {{ s.last_chapter.ordinal }} ·

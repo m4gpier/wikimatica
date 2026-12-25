@@ -132,9 +132,11 @@ con.commit()
 tid = con.execute("SELECT id FROM threads ORDER BY id DESC LIMIT 1").fetchone()["id"]
 r = c.post("/world/1/threads/%d/close" % tid, headers={"Accept": "application/json"})
 assert r.status_code == 200 and r.json()["ok"], r.text
-row = con.execute("SELECT status, resolved_chapter FROM threads WHERE id=?",
-                  (tid,)).fetchone()
-assert (row["status"], row["resolved_chapter"]) == ("paid_off", s1_last), dict(row)
+row = con.execute("SELECT thread_state, status, resolved_chapter FROM threads "
+                  "WHERE id=?", (tid,)).fetchone()
+# Quick-close pays the thread off on the NARRATIVE axis and leaves the
+# lifecycle alone -- closing a thread is not a ruling on whether it is real.
+assert (row["thread_state"], row["resolved_chapter"]) == ("paid_off", s1_last), dict(row)
 print("thread quick-close OK")
 
 # --- the page: right-rail layout, ✎ menus, quick-close buttons ---
@@ -188,7 +190,7 @@ print("staleness column split OK")
 # --- the dashboard tally counts only what Health actually shows ---
 # Utarou is long offstage AND well past the one-off cutoff; Wisp is equally
 # offstage but far too thin to survive the default filter.
-con.execute("UPDATE entities SET status='dormant' WHERE name IN ('Grendel', 'Grendal')")
+con.execute("UPDATE entities SET entity_state='dormant' WHERE name IN ('Grendel', 'Grendal')")
 con.execute("INSERT INTO entities (world_id, type, name, status, created_at) "
             "VALUES (1, 'character', 'Wisp', 'active', ?)", (time.time(),))
 wisp = con.execute("SELECT id FROM entities WHERE name='Wisp'").fetchone()["id"]

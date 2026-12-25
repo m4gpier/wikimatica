@@ -1,0 +1,105 @@
+{% extends "base.html" %}
+{% block title %}Search words · {{ world.name }}{% endblock %}
+{% block main_class %}main-wide{% endblock %}
+{% block content %}
+<style>
+  .sw-grid { columns:26rem auto; column-gap:0.7rem; margin-top:0.5rem; }
+  .sw-box { border:1px solid var(--line); border-radius:8px;
+            padding:0.5rem 0.7rem 0.6rem; background:var(--surface);
+            break-inside:avoid; margin:0 0 0.7rem; }
+  .sw-head { display:flex; align-items:baseline; gap:0.5rem;
+             margin:0 0 0.3rem; }
+  .sw-name { font-weight:600; }
+  .sw-words { display:flex; flex-wrap:wrap; gap:0.25rem; margin:0 0 0.4rem; }
+  .sw-edit { display:none; }
+  .sw-box.open .sw-edit { display:block; }
+  .sw-box.open .sw-words { display:none; }
+  .sw-edit textarea { width:100%; box-sizing:border-box; min-height:4.5rem;
+                      font-size:0.85rem; }
+  .sw-acts { display:flex; gap:0.4rem; align-items:center; }
+  .card { margin:0 0 0.5rem; }
+  h1 { margin-bottom:0.6rem; }
+</style>
+
+<h1>Search words · {{ world.name }}</h1>
+
+<div class="card">
+  <p style="margin:0 0 0.5rem">
+    <b>{{ rows | length }} concepts</b> · {{ n_words }} words ·
+    <span class="pill ok"
+      title="Concepts this world has its own words for.">User</span>
+    {{ n_user }}
+  </p>
+  <p class="muted" style="margin:0; font-size:0.88rem">
+    A search for any word here also searches the rest of its group.</p>
+  <details class="cast-more" style="margin-top:0.6rem; border-top:1px solid var(--line); padding-top:0.5rem">
+    <summary style="cursor:pointer; color:var(--accent); font-weight:600">More info</summary>
+    <p class="muted" style="margin:0.5rem 0 0; font-size:0.88rem; max-width:52rem">
+      Editing a concept replaces its shipped words for this world; emptying it
+      switches the concept off here. Numbers match both ways, so 17 finds
+      seventeen. Ordinary plurals and past tenses match on their own —
+      <em>skills</em> reaches <em>skill</em> — so a group needs one form, not
+      every form.</p>
+  </details>
+</div>
+
+<div class="sw-grid">
+{% for r in rows %}
+  <div class="sw-box{{ ' user' if r.user }}" data-concept="{{ r.concept }}">
+    <div class="sw-head">
+      <span class="sw-name">{{ r.concept }}</span>
+      <span class="muted mono" style="font-size:0.78rem">{{ r.words | length }}</span>
+      {% if r.user %}<span class="pill ok"
+        title="This world's words, not the shipped ones.">User</span>{% endif %}
+      <button type="button" class="quiet sw-open"
+              style="margin-left:auto">Edit</button>
+    </div>
+    <div class="sw-words">
+      {% for w in r.words %}<span class="pill">{{ w }}</span>{% endfor %}
+      {% if not r.words %}<span class="muted" style="font-size:0.85rem">Off</span>{% endif %}
+    </div>
+    <div class="sw-edit">
+      <form method="post" action="/world/{{ world.id }}/search/words"
+            data-loading="Saving {{ r.concept }}">
+        <input type="hidden" name="concept" value="{{ r.concept }}">
+        <textarea name="words" spellcheck="false"
+          >{{ r.words | join(', ') }}</textarea>
+        <div class="sw-acts" style="margin-top:0.35rem">
+          <button class="quiet">Save</button>
+          {% if r.user and r.shipped %}
+          <button type="submit" class="quiet"
+                  formaction="/world/{{ world.id }}/search/words/reset"
+                  title="Back to the {{ r.shipped_n }} shipped words.">Reset</button>
+          {% endif %}
+        </div>
+      </form>
+    </div>
+  </div>
+{% endfor %}
+</div>
+
+{# ADD ONE. A concept this book has and the shipped list never could —
+   `Legacy Skill`, `Tier`. Same form, same route. #}
+<div class="card">
+  <form method="post" action="/world/{{ world.id }}/search/words"
+        class="row" style="gap:0.4rem; align-items:flex-end; flex-wrap:wrap"
+        data-loading="Saving">
+    <label style="font-size:0.78rem; color:var(--ink-soft)">Concept<br>
+      <input name="concept" placeholder="legacy skill" style="width:12rem"></label>
+    <label style="font-size:0.78rem; color:var(--ink-soft); flex:1; min-width:18rem">Words<br>
+      <input name="words" placeholder="legacy, skill, inherited"
+             style="width:100%"></label>
+    <button class="quiet">Add</button>
+  </form>
+</div>
+
+<script>
+document.addEventListener('click', function (ev) {
+  var b = ev.target.closest && ev.target.closest('.sw-open');
+  if (!b) return;
+  var box = b.closest('.sw-box');
+  box.classList.toggle('open');
+  b.textContent = box.classList.contains('open') ? 'Close' : 'Edit';
+});
+</script>
+{% endblock %}

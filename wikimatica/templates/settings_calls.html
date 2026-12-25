@@ -1,0 +1,51 @@
+{% extends "base.html" %}
+{% block title %}Calls &amp; batching · Wikimatica{% endblock %}
+{% block content %}
+<h1 style="margin-bottom:0.15rem">Calls &amp; batching</h1>
+<p class="muted" style="margin:0.2rem 0 1rem">How many items share one model
+  call, whether a call may think, and whether an empty answer is asked again.
+  These belong to the active profile, <strong>{{ profile }}</strong>. A value
+  typed here overrides the profile for every run; the scan screen's "this run"
+  panel overrides both for one run. Blank clears the override.</p>
+
+<form method="post" action="/settings/calls">
+<div class="card">
+  <table>
+    <tr><th>Dial</th><th>Now</th><th>Override</th></tr>
+    {% for r in rows %}
+    <tr>
+      <td><strong>{{ r.label }}</strong><br>
+        <span class="muted" style="font-size:0.85rem">{{ r.what }}</span></td>
+      <td>{{ r.value }}{% if r.layer %} <span class="muted">({{ r.layer }})</span>{% endif %}</td>
+      <td>
+        {% if r.name == "think" %}
+        <select name="think">
+          <option value="">from the profile</option>
+          {% for v in ("off", "judgements", "all") %}
+          <option value="{{ v }}" {{ 'selected' if r.override == v }}>{{ v }}</option>
+          {% endfor %}
+        </select>
+        {% elif r.name == "empty_reask" %}
+        <select name="empty_reask">
+          <option value="">from the profile</option>
+          {% for v in ("off", "once") %}
+          <option value="{{ v }}" {{ 'selected' if r.override == v }}>{{ v }}</option>
+          {% endfor %}
+        </select>
+        {% else %}
+        <input type="text" name="{{ r.name }}" value="{{ r.override }}"
+          style="width:5rem" placeholder="profile">
+        {% endif %}
+      </td>
+    </tr>
+    {% endfor %}
+  </table>
+  <p class="muted" style="font-size:0.85rem">Backend defaults for the Claude
+    CLI, which starts a fresh process per call and so batches whatever the
+    profile says (a run may still override):
+    {% for k, v in backend.items() %}{{ k }} = {{ v }}{{ ", " if not loop.last }}{% endfor %}{% if not backend %}none{% endif %}.</p>
+  <p><button type="submit">Save</button>
+    <a href="/settings" style="margin-left:1rem">Back to settings</a></p>
+</div>
+</form>
+{% endblock %}

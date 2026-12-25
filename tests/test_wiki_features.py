@@ -91,7 +91,7 @@ assert d["name"] == "Maren" and d["summary"] == "Keeps secrets." and d["mentions
 print("preview OK")
 
 # --- dormant is a badge on the card, not a section of its own ---
-con.execute("UPDATE entities SET status='dormant' WHERE id=1")
+con.execute("UPDATE entities SET entity_state='dormant' WHERE id=1")
 con.commit()
 w = c.get("/world/1/wiki").text
 assert 'id="dormant"' not in w, "no room of its own"
@@ -103,7 +103,7 @@ assert 'data-status="dormant"' in chars, "a dormant character is still a charact
 # Offstage is the point, so it can never be the featured article.
 feat = w.split('class="featured"')[1][:400] if 'class="featured"' in w else ""
 assert 'data-status="dormant"' not in feat
-con.execute("UPDATE entities SET status='active' WHERE id=1")
+con.execute("UPDATE entities SET entity_state='active' WHERE id=1")
 con.commit()
 print("dormant badge OK")
 
@@ -222,23 +222,25 @@ r = c.post("/world/1/entity/1/portrait/delete", follow_redirects=False)
 assert not (tmp / "portraits" / "1.png").is_file()
 print("portraits OK")
 
-# --- styled export ---
+# --- the website build ---
+from wikimatica import publish
+publish.save(con, 1, {"enabled": True})
 r = c.post("/world/1/export", follow_redirects=False)
 assert r.status_code == 303
 out = web.EXPORT_DIR / "W"
 index = (out / "index.html").read_text(encoding="utf-8")
-assert "Characters" in index and "entity-1.html" in index
-page = (out / "entity-1.html").read_text(encoding="utf-8")
-assert "infobox" in page, "export pages carry the styled infobox"
-assert 'href="/world/' not in page, "export must not link back into the app"
-print("export OK")
+assert "Characters" in index and "a/maren.html" in index
+page = (out / "a" / "maren.html").read_text(encoding="utf-8")
+assert 'class="box"' in page, "website pages carry the infobox"
+assert 'href="/world/' not in page, "the website must not link back into the app"
+print("website build OK")
 
-# --- as-of export is spoiler-safe ---
-c.post("/world/1/asof", data={"chapter_id": str(ch1), "back": "/"})
+# --- a publication cutoff leaves out what comes after it ---
+publish.save(con, 1, {"cutoff_chapter_id": ch1})
 c.post("/world/1/export")
 index = (out / "index.html").read_text(encoding="utf-8")
-assert "Maren" not in index and "as of" in index
-print("as-of export OK")
+assert "Maren" not in index and not (out / "a" / "maren.html").exists()
+print("cutoff build OK")
 
 con.close()
 print("all wiki-feature tests passed")

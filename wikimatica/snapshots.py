@@ -57,6 +57,46 @@ SCOPED = [
     ("notes", "world_id = ?"),
     ("tombstones", "world_id = ?"),
     ("term_ignores", "world_id = ?"),
+    # The rejection memory joined `_wipe_wiki_data` on 2026-08-31, so it has
+    # to be carried here too or a restore would hand back a world that has
+    # forgotten every claim he turned away - and the next scan would put all
+    # of them to him again, which is the exact friction the memory exists to
+    # remove. The test that walks both lists is what caught this.
+    ("rejections", "world_id = ?"),
+    # THE REBUILT RECORD. `_wipe_wiki_data` clears these now, so a snapshot
+    # that did not carry them would restore a world with its facts but no
+    # evidence for any of them - and `scan.deltas` calls a chapter NEW when
+    # nothing cites it, so the restored world would offer to rescan itself.
+    # The chapter subquery is the scope: citations and sentences belong to a
+    # world through the chapters they point at.
+    ("citations",
+     "source_kind = 'chapter' AND source_id IN (SELECT c.id FROM "
+     "{src}.chapters c JOIN {src}.works w ON c.work_id = w.id "
+     "JOIN {src}.stories s ON w.story_id = s.id WHERE s.world_id = ?)"),
+    ("sentences",
+     "source_kind = 'chapter' AND source_id IN (SELECT c.id FROM "
+     "{src}.chapters c JOIN {src}.works w ON c.work_id = w.id "
+     "JOIN {src}.stories s ON w.story_id = s.id WHERE s.world_id = ?)"),
+    ("derivations",
+     "fact_id IN (SELECT f.id FROM {src}.facts f JOIN {src}.entities e "
+     "ON f.entity_id = e.id WHERE e.world_id = ?)"),
+    ("page_sections",
+     "entity_id IN (SELECT id FROM {src}.entities WHERE world_id = ?)"),
+    ("review_actions", "world_id = ?"),
+    ("review_skips",
+     "target_id IN (SELECT f.id FROM {src}.facts f JOIN {src}.entities e "
+     "ON f.entity_id = e.id WHERE e.world_id = ?)"),
+    ("dedup_ok",
+     "fact_a IN (SELECT f.id FROM {src}.facts f JOIN {src}.entities e "
+     "ON f.entity_id = e.id WHERE e.world_id = ?)"),
+    # Lazily created tables (2026-12-19): kept in step with _wipe_wiki_data.
+    ("section_owned",
+     "entity_id IN (SELECT id FROM {src}.entities WHERE world_id = ?)"),
+    ("infobox_views",
+     "entity_id IN (SELECT id FROM {src}.entities WHERE world_id = ?)"),
+    ("name_rulings", "world_id = ?"),
+    ("entity_merges", "world_id = ?"),
+    ("entity_separate", "world_id = ?"),
 ]
 
 _STAMP = re.compile(r"wikimatica-(\d{8})-(\d{6})(?:-([\w-]+))?\.db$")
@@ -237,8 +277,27 @@ def restore_world(con, snapshot: Path, world_id: int) -> dict:
         con.execute("ATTACH DATABASE ? AS snap", (str(snapshot),))
         copied = {}
         for table, where in SCOPED:
+            if not con.execute(
+                "SELECT 1 FROM snap.sqlite_master WHERE type='table' "
+                "AND name=?", (table,)).fetchone():
+                continue
+            if not con.execute(
+                "SELECT 1 FROM main.sqlite_master WHERE type='table' "
+                "AND name=?", (table,)).fetchone():
+                ddl = con.execute(
+                    "SELECT sql FROM snap.sqlite_master WHERE type='table' "
+                    "AND name=?", (table,)).fetchone()
+                if ddl and ddl["sql"]:
+                    con.execute(ddl["sql"])
+                else:
+                    continue
+            snap_cols = {c["name"] for c in con.execute(
+                f"PRAGMA snap.table_info({table})").fetchall()}
             cols = [c["name"] for c in con.execute(
-                f"PRAGMA table_info({table})").fetchall()]
+                f"PRAGMA main.table_info({table})").fetchall()
+                if c["name"] in snap_cols]
+            if not cols:
+                continue
             names = ", ".join(cols)
             n = where.count("?")
             cur = con.execute(

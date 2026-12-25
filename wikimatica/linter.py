@@ -25,8 +25,46 @@ def banned_phrases(con: sqlite3.Connection) -> list[str]:
     return json.loads(db.get_setting(con, "banned_phrases"))
 
 
-def lint(con: sqlite3.Connection, text: str) -> list[str]:
-    """Return a list of violations; empty means the text passes."""
+# ADVISORY: WORTH SAYING, NOT WORTH A CALL.
+#
+# The lint retry rewrites the WHOLE article. On his two real generates it
+# fired for this one rule every time, cost as much output as the article
+# itself (1,543 and 2,604 tokens), and FAILED both times — the flag reads
+# "page failed lint after retry" on each. A rule that provokes a full rewrite
+# and is not fixed by it is a rule charging for nothing.
+#
+# It is also the rule he ruled on directly (2026-09-03): headings should be
+# named, "they don't need to be mechanically enforced just encouraged". So the
+# prompt asks, this notes it, and nobody pays a rewrite for it.
+#
+# ONE STRING, used by the message and the filter, so they cannot drift.
+ADVISORY = ("is only a chapter range",)
+
+
+def needs_rewrite(violations: list[str]) -> list[str]:
+    """The violations a paid rewrite should actually be spent on."""
+    return [v for v in violations
+            if not any(mark in v for mark in ADVISORY)]
+
+
+# THE RECORD SHOWING THROUGH. An article written for the author may say what
+# the record lacks; one published to readers may not know there is a record.
+RECORD_TALK = re.compile(
+    r"\b(?:the|this|existing)\s+(?:record|narration|manuscript)\b"
+    r"|\brecorded\s+(?:as|facts?|events?|scenes?|relationships?)\b"
+    r"|\b(?:is|are|was|were)\s+(?:not\s+)?recorded\b|\bunrecorded\b"
+    r"|\b(?:relationship|authorial)\s+notes?\b"
+    r"|\bthe\s+(?:facts|notes|scenes?)\s+(?:also\s+)?"
+    r"(?:say|state|record|give|show|describe|list)s?\b"
+    r"|\(Ch\.?\s*[\d.]+,\s*(?:narration|said by\b)", re.I)
+
+
+def lint(con: sqlite3.Connection, text: str, readers: bool = False) -> list[str]:
+    """Return a list of violations; empty means the text passes.
+
+    Everything found, advisory included — `needs_rewrite` decides what is
+    worth a call, and the flag records the rest either way. `readers` is for
+    an article on a published website."""
     violations: list[str] = []
     # Same spans fix_dashes rewrites, so nothing can be flagged that the
     # mechanical pass then refuses to touch (a dash inside markup).
@@ -40,6 +78,10 @@ def lint(con: sqlite3.Connection, text: str) -> list[str]:
         violations.append("rhetorical question mark in wiki prose")
     violations.extend(out_of_order_sections(text))
     violations.extend(chapter_subsections(text))
+    if readers:
+        violations += [f"mentions the working record, which readers never see: "
+                       f"{text[max(0, m.start() - 40):m.end() + 40]!r}"
+                       for m in RECORD_TALK.finditer(text)]
     lowered = text.lower()
     for phrase in banned_phrases(con):
         idx = lowered.find(phrase.lower())
@@ -102,9 +144,10 @@ def chapter_subsections(html_body: str) -> list[str]:
         title = re.sub(r"<[^>]+>", "", m.group(1)).strip()
         head = _CH_HEAD.search(title)
         if not head:
-            out.append(f"History subheading {title!r} names no chapters: History "
-                       f"is divided by chapter, so a heading names its stretch "
-                       f"and bounds it, like 'A Woman Called Hope (Ch 3-6)'")
+            # NO WORKED EXAMPLE HERE EITHER — same reason as below.
+            out.append(f"History subheading {title!r} names no chapters: "
+                       f"History is divided by chapter, so a heading names "
+                       f"its stretch and then bounds it in brackets")
             continue
         if head.group(3):                       # a single chapter
             lo = hi = int(head.group(3))
@@ -117,9 +160,15 @@ def chapter_subsections(html_body: str) -> list[str]:
         # what they could already count.
         described = re.sub(r"[\(\)\[\],;:.\-–—]", " ", _CH_HEAD.sub(" ", title))
         if len(re.sub(r"\s+", "", described)) < 3:
-            out.append(f"History subheading {title!r} is only a chapter range: "
-                       f"it must also NAME that stretch of the story, like "
-                       f"'A Woman Called Hope (Ch 3-6)'")
+            # NO WORKED EXAMPLE. This message is quoted back to the model in
+            # the lint retry, and it used to end "like 'A Woman Called Hope
+            # (Ch 3-6)'" — a heading from his own book, in the answer's own
+            # shape, handed to a 14B model as it rewrites. That is the same
+            # trap that put an invented section in his Henrek article from
+            # `PROSE_PROMPT`; it lived here too (2026-09-03).
+            out.append(f"History subheading {title!r} is only a chapter "
+                       f"range: it must also NAME that stretch of the story, "
+                       f"in two to five words taken from what happens in it")
         if prev_end is not None and lo <= prev_end:
             out.append(f"History subheading {title!r} goes back to Ch {lo}, but "
                        f"the previous subheading already reached Ch {prev_end}: "
@@ -162,9 +211,16 @@ def chapter_subsections(html_body: str) -> list[str]:
     return out
 
 
+# The sections an article is allowed that are ABOUT the whole story rather than
+# a stretch of it. Relationships cites a character's first chapter and their
+# last, and was read as History starting over: a rewrite of the whole article,
+# which came back without its Relationships.
+SURVEYS = ("overview", "relationships", "narrative function", "author's layer")
+
+
 def out_of_order_sections(html_body: str) -> list[str]:
-    """Sections whose chapter citations restart the story. The lead is exempt:
-    a standalone opener is supposed to range over the whole arc."""
+    """Sections whose chapter citations restart the story. The lead and the
+    other `SURVEYS` are exempt: they are supposed to range over the arc."""
     parts = re.split(r"(?=<h2\b)", html_body)
     spans = []
     for p in parts:
@@ -172,7 +228,8 @@ def out_of_order_sections(html_body: str) -> list[str]:
         chapters = [int(c) for c in _CITE.findall(p)]
         if len(chapters) >= 2:
             title = re.sub(r"<[^>]+>", "", m.group(1)).strip() if m else ""
-            spans.append((title, min(chapters), max(chapters), m is not None))
+            spans.append((title, min(chapters), max(chapters),
+                          m is not None and title.lower() not in SURVEYS))
     out = []
     prev_title, prev_end = None, None
     for title, lo, hi, is_section in spans:

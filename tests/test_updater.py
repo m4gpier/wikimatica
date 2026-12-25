@@ -326,6 +326,36 @@ assert (install / "manuscripts" / "_READ ME FIRST.txt").read_text()     == "upda
 assert u.read_manifest(install)["version"] == "9.9.9"
 print("an update replaces code and leaves every user file untouched OK")
 
+# --- what is the release's and what is the author's, at 1.0.0 -------------
+# Found by running 0.3.0's updater against 1.0.0 for real (2026-12-25). The
+# skip list matched a folder name ANYWHERE in a path, so `wikimatica/themes/`,
+# the five themes a release ships, was skipped along with the author's own
+# `themes/` and no update ever copied one. And the database had been renamed
+# since the list was written: `wikimatica-next.db-wal` matched nothing in it.
+mix = TMP / "mix"
+for folder in ("wikimatica/themes", "wikimatica/profiles", "themes",
+               "profiles", "portraits", "My World", "wikimatica/__pycache__"):
+    (mix / folder).mkdir(parents=True)
+for name, body in {
+        "wikimatica/__init__.py": "x", "wikimatica/themes/parchment.json": "{}",
+        "wikimatica/profiles/max.json": "{}",
+        "themes/my-own.json": "{}", "profiles/my-own.json": "{}",
+        "portraits/1.png": "p", "wikimatica/__pycache__/a.pyc": "c",
+        "wikimatica-next.db": "db", "wikimatica-next.db-wal": "wal",
+        "wikimatica-next.db-shm": "shm", "wikimatica.db-wal": "wal",
+        "wikimatica.log": "l", "wikimatica.log.1": "l",
+        "google_credentials.json": "SECRET", "projects.json": "[]",
+        "active_project.txt": "x", "local_servers.pids.json": "[]",
+        "last-run-crash.txt": "x", "packages-before-update.txt": "x",
+        "My World/wikimatica-project.json": "{}",
+        "My World/notes.txt": "the author's"}.items():
+    (mix / name).write_text(body)
+got = u.tracked_files(mix)
+assert got == ["wikimatica/__init__.py", "wikimatica/profiles/max.json",
+               "wikimatica/themes/parchment.json"], got
+print("bundled themes ship; the author's themes, profiles, sign-in, project "
+      "folders and every database side file do not OK")
+
 # An install with no manifest deletes NOTHING, whatever the release drops.
 fresh = TMP / "nomanifest"
 (fresh / "wikimatica").mkdir(parents=True)
@@ -386,10 +416,23 @@ con.execute("INSERT INTO worlds (id, name) VALUES (1, 'Aeldra')")
 con.commit()
 flat = lambda t: " ".join(t.split())            # noqa: E731
 
-page = flat(client.get("/settings").text)
+# A CHECKOUT AND AN INSTALLED COPY ARE BOTH SIMULATED. These assertions used
+# to ask the real tree, so they held in the developer's repository and failed
+# in every installed copy - which is where the updater runs this file. Found
+# 2026-12-25 by running 0.3.0's updater against 1.0.0.
+from unittest.mock import patch
+
+AS_CHECKOUT = patch.object(u, "refusal", return_value=u.refusal(clone))
+AS_INSTALL = patch.object(u, "refusal", return_value="")
+
+with AS_CHECKOUT:
+    page = flat(client.get("/settings").text)
 assert "Updates" in page and "once a day" in page,     "the card must say plainly that the app talks to GitHub"
 assert "no identifier" in page, "and what the request does not carry"
 assert "git checkout" in page,     "on a developer's checkout the card says it updates with git instead"
+with AS_INSTALL:
+    assert "git checkout" not in flat(client.get("/settings").text), \
+        "an installed copy is not told to use git"
 
 # Derived from the installed version rather than written down, so a version
 # bump does not turn this file into a chore. NEXT is one MINOR ahead (which
@@ -431,8 +474,18 @@ assert db.get_setting(con, "update_check_enabled") == "0",     "an unticked box 
 assert db.get_setting(con, "update_channel") == "all"
 print("the toggle and the channel save OK")
 
-r = client.post("/updates/stage", follow_redirects=False)
+with AS_CHECKOUT:
+    r = client.post("/updates/stage", follow_redirects=False)
 assert "blocked" in r.headers["location"],     "staging refuses on a git checkout, and says so as 'blocked' not 'error'"
 print("staging refuses on a developer checkout OK")
+
+# An installed copy gets past that refusal. The release in the state above
+# names no signed download, so it is refused for THAT, before any request.
+with AS_INSTALL:
+    r = client.post("/updates/stage", follow_redirects=False)
+assert "sev=error" in r.headers["location"] and \
+    "signed" in r.headers["location"], r.headers["location"]
+print("an installed copy is offered the download, and an unsigned release "
+      "is refused OK")
 
 print("test_updater OK")

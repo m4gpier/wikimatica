@@ -131,10 +131,18 @@
 
 {% block content %}
 <h1 style="margin-bottom:0.15rem">Appearance</h1>
-<p class="muted" style="margin:0.2rem 0 1rem">Themes apply everywhere, static exports
-  included. Every theme can be edited — editing a bundled one saves a custom copy.</p>
+<p class="muted" style="margin:0.2rem 0 1rem">Themes set the website's default style, which is what Reader view shows. The workbench keeps a neutral
+  frame and uses the website’s fonts for articles. Editing a bundled theme saves a custom copy.</p>
 
 <style>
+  /* Capture the active theme above the neutral workbench so the specimen
+     and the live editor show the colours and fonts readers will see. */
+  {% set palette = "paper surface side-bg code-bg ink ink-soft line accent accent-ink on-accent danger stale ok warn info font-body font-display font-mono".split() %}
+  :root { {% for v in palette %}--preview-{{ v }}:var(--{{ v }});{% endfor %} }
+  #specimen {
+    {% for v in palette %}--{{ v }}:var(--preview-{{ v }});{% endfor %}
+    background:var(--paper); color:var(--ink); font-family:var(--font-body);
+  }
   .spec .ib-portrait { height:6.5rem; display:flex; align-items:center;
     justify-content:center; background:var(--code-bg); color:var(--ink-soft);
     border-radius:4px; font-family:var(--font-mono); font-size:0.72rem;
@@ -430,7 +438,7 @@
 {% if editing.source == 'user' %}
 <form method="post" action="/appearance/darken" style="margin-top:0.6rem">
   <input type="hidden" name="theme_id" value="{{ editing.id }}">
-  <button class="quiet">Generate a dark variant from the light colors</button>
+  <button class="quiet" title="Derived from the light colours">Make dark variant</button>
 </form>
 {% endif %}
 </div>

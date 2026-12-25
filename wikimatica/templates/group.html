@@ -1,12 +1,13 @@
 {% extends "base.html" %}
+{% from "_picker.html" import picker %}
 {% from "_charts.html" import lifeline_chart %}
 {% from "_graph.html" import graph_widget, graph_widget_js %}
-{% block title %}{{ g.name }} · {{ world.name }}{% endblock %}
+{% block title %}{{ g.name | named }} · {{ world.name }}{% endblock %}
 {% block content %}
 <p class="breadcrumb"><a href="/world/{{ world.id }}/wiki">{{ world.name }} wiki</a> ›
-<a href="/world/{{ world.id }}/groups">Groups</a> › {{ g.name }}</p>
+<a href="/world/{{ world.id }}/groups">Groups</a> › {{ g.name | named }}</p>
 <div class="row">
-  <h1 style="margin:0">{{ g.name }}</h1>
+  <h1 style="margin:0">{{ g.name | named }}</h1>
   <span class="pill {{ 'warn' if g.kind == 'variant' else ('ok' if g.kind in ('family','manual') else '') }}">{{ g.kind }}</span>
   {% if g.status == 'dismissed' %}<span class="pill bad">dismissed</span>{% endif %}
   {% if g.page_kind == 'prose' %}<span class="pill ok" title="{{ g.model }}">article · {{ nick(g.model) }}</span>{% endif %}
@@ -25,13 +26,13 @@
   <tr><th>Name</th><th>Type</th><th>Summary</th><th></th></tr>
   {% for m in members %}
   <tr>
-    <td><a href="/world/{{ world.id }}/entity/{{ m.id }}">{{ m.name }}</a>
+    <td><a href="/world/{{ world.id }}/entity/{{ m.id }}">{{ m.name | named }}</a>
         {% if m.narrative_status %}<span class="pill warn">{{ m.narrative_status }}</span>{% endif %}</td>
-    <td><span class="pill">{{ m.type }}</span></td>
+    <td><span class="pill">{{ kind_word(m.type) }}</span></td>
     <td class="muted">{{ m.summary }}</td>
     <td class="edit-ui"><form method="post" class="inline"
           action="/world/{{ world.id }}/group/{{ g.id }}/members/{{ m.id }}/remove"
-          onsubmit="return confirm('Remove {{ m.name }} from {{ g.name }}?')">
+          onsubmit="return confirm('Remove {{ m.name | named }} from {{ g.name | named }}?')">
         <button class="quiet">Remove</button></form></td>
   </tr>
   {% else %}
@@ -63,7 +64,7 @@ chapter, darker = more mentions.
   <p class="muted">The summary shows on the group's wiki card and feeds the LLM when
   it writes the group article.</p>
   <form method="post" action="/world/{{ world.id }}/group/{{ g.id }}/edit" class="row">
-    <input type="text" name="name" value="{{ g.name }}" required>
+    <input type="text" name="name" value="{{ g.name | named }}" required>
     <input type="text" name="summary" value="{{ g.summary }}" placeholder="One-line summary" size="45">
     <button class="quiet">Save name & summary</button>
   </form>
@@ -74,9 +75,8 @@ chapter, darker = more mentions.
   <p class="muted">Remove members from the table above. Hand-editing membership marks
   the group curated — automatic sync stops changing it.</p>
   <form method="post" action="/world/{{ world.id }}/group/{{ g.id }}/members/add" class="row">
-    <select name="entity_id" required>
-      {% for o in non_members %}<option value="{{ o.id }}">{{ o.name }}</option>{% endfor %}
-    </select>
+    {% set opts = [] %}{% for o in non_members %}{% set _ = opts.append({'id': o.id, 'label': o.name}) %}{% endfor %}
+    {{ picker('entity_id', 'enum', options=opts, placeholder='Add member…') }}
     <button class="quiet">Add member</button>
   </form>
   </div>
@@ -89,7 +89,7 @@ chapter, darker = more mentions.
     <div>
       <p class="gen-head">Generate</p>
       <form method="post" action="/world/{{ world.id }}/group/{{ g.id }}/generate"
-            id="gen-form" data-run-modal="Writing the {{ g.name }} article">
+            id="gen-form" data-run-modal="Writing the {{ g.name | named }} article">
         <div class="row" style="justify-content:center">
           {{ model_select('model', model_options.prose_default) }}
           <label title="Run even when the meter says this exceeds the cap">
@@ -108,7 +108,7 @@ chapter, darker = more mentions.
   <div class="tool-pane" id="pane-notes">
   <h3>Worldbuilding note</h3>
   <p class="muted">Filed into a category's notes file and SCANNED like any manuscript —
-  lore about {{ g.name }} that lives outside your chapters still reaches the wiki.</p>
+  lore about {{ g.name | named }} that lives outside your chapters still reaches the wiki.</p>
   {{ worldbuilding_note(world.id, '/world/' ~ world.id ~ '/group/' ~ g.id,
        'Lore worth scanning — mention the members by name so it attributes to them…') }}
   <p class="muted" style="font-size:0.85rem">Authorial notes (intent, misdirection…)

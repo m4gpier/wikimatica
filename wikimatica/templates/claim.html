@@ -1,18 +1,18 @@
 {% extends "base.html" %}
-{% block title %}Claim facts · {{ entity.name }}{% endblock %}
+{% block title %}Claim facts · {{ entity.name | named }}{% endblock %}
 {% block content %}
 <p class="breadcrumb"><a href="/world/{{ world.id }}/wiki">{{ world.name }} wiki</a> ›
-  <a href="/world/{{ world.id }}/entity/{{ entity.id }}">{{ entity.name }}</a> › Claim facts</p>
-<h1>Claim facts for {{ entity.name }}</h1>
-<p class="muted">Facts recorded on other entities that mention "{{ entity.name }}" or an alias.
-Check the ones that really belong to {{ entity.name }} and move them over. Free — no LLM calls.</p>
+  <a href="/world/{{ world.id }}/entity/{{ entity.id }}">{{ entity.name | named }}</a> › Claim facts</p>
+<h1>Claim facts for {{ entity.name | named }}</h1>
+<p class="muted">Facts recorded on other entities that mention "{{ entity.name | named }}" or an alias.
+Check the ones that really belong to {{ entity.name | named }} and move them over. Free — no LLM calls.</p>
 
 {% if facts %}
 <form method="post" action="/world/{{ world.id }}/entity/{{ entity.id }}/claim">
 <div class="row" style="margin-bottom:0.5rem">
   <label><input type="checkbox"
     onchange="document.querySelectorAll('.f-check').forEach(c => c.checked = this.checked)"> select all</label>
-  <button>Move selected to {{ entity.name }}</button>
+  <button>Move selected to {{ entity.name | named }}</button>
   <a href="/world/{{ world.id }}/entity/{{ entity.id }}"><button type="button" class="quiet">Skip</button></a>
 </div>
 <div class="overflow"><table>
@@ -28,7 +28,7 @@ Check the ones that really belong to {{ entity.name }} and move them over. Free 
 </table></div>
 </form>
 {% else %}
-<p>No facts elsewhere mention {{ entity.name }}.
+<p>No facts elsewhere mention {{ entity.name | named }}.
   <a href="/world/{{ world.id }}/entity/{{ entity.id }}">Back to the page</a>.</p>
 {% endif %}
 
@@ -37,7 +37,7 @@ Check the ones that really belong to {{ entity.name }} and move them over. Free 
   <ol style="margin:0.5rem 0 0">
     <li>Mentions are already indexed (free; happened on creation).</li>
     <li>Run a <a href="/world/{{ world.id }}/refine?entity_ids={{ entity.id }}">Refine pass</a>
-        on {{ entity.name }} to extract anything the shared history missed
+        on {{ entity.name | named }} to extract anything the shared history missed
         (re-reads only their chapters).</li>
     <li>Generate the prose page to consolidate relationships and write the article.</li>
   </ol>

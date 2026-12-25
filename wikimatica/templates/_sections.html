@@ -1,0 +1,29 @@
+{# ONE DESTINATION, SECTIONS INSIDE IT (his rule 1, 2026-09-03: one name per
+   destination). Settings was four nav entries — "World settings", "System
+   settings", "Settings" and "How it reads" — for one idea. It is one entry
+   now, and these are its sections.
+
+   The same macro carries the Queue's two views, for the same reason: the
+   queue is the destination and list-or-cards is a layout, which belongs on
+   the page rather than in the nav. #}
+
+{% macro sections(items, here) -%}
+<div class="sect">
+  {% for path, label in items %}
+    <a class="sect-tab{{ ' on' if path == here else '' }}" href="{{ path }}"
+       {% if path != here %}data-loading="Loading"{% endif %}>{{ label }}</a>
+  {% endfor %}
+</div>
+{%- endmacro %}
+
+{% macro sections_css() %}
+  /* Bare rules: a caller includes this inside its own style block. */
+  .sect { display:flex; gap:0.15rem; margin:0 0 1rem;
+          border-bottom:1px solid var(--line); }
+  .sect-tab { padding:0.4rem 0.8rem; border:1px solid transparent;
+              border-bottom:0; border-radius:6px 6px 0 0; margin-bottom:-1px;
+              color:var(--ink-soft); text-decoration:none; font-size:0.88rem; }
+  .sect-tab:hover { color:var(--ink); }
+  .sect-tab.on { border-color:var(--line); background:var(--side-bg);
+                 color:var(--ink); font-weight:600; }
+{% endmacro %}

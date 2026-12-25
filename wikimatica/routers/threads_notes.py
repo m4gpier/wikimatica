@@ -7,10 +7,26 @@ from pathlib import Path
 from fastapi import APIRouter, Form, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 
-from .. import asof, authority, ingest, mentions, pages, web
+from .. import asof, authority, budget, ingest, mentions, pages, web
 from ..web import db_conn, get_or_404, render, world_folder
 
 router = APIRouter()
+
+
+@router.post("/world/{world_id}/threads/reread")
+def threads_reread(request: Request, world_id: int, model: str = Form(""),
+                   confirm: bool = Form(False)):
+    """The thread pass, by its original address.
+
+    KEPT AND DELEGATING, not removed: this is what the Timeline and Threads
+    buttons have posted to since the pass was built, and a bookmark or a
+    cached page must not break. The one implementation is the general preset
+    launcher - `POST /world/{id}/secondlook/threads` - so there is no second
+    place that decides what the threads job needs set.
+    """
+    from .scans import second_look_preset
+    return second_look_preset(request, world_id, "threads", model=model,
+                              confirm=confirm)
 
 
 @router.get("/world/{world_id}/threads", response_class=HTMLResponse)
@@ -29,7 +45,8 @@ def threads_view(request: Request, world_id: int):
                 if t["planted_chapter"] not in asof_state["allowed"]:
                     continue
                 if t["resolved_chapter"] not in asof_state["allowed"]:
-                    t = {**t, "status": "open" if t["status"] == "paid_off" else t["status"],
+                    t = {**t, "thread_state": ("open" if t["thread_state"] == "paid_off"
+                                              else t["thread_state"]),
                          "resolved_chapter": None, "resolved_ord": None}
                 out.append(t)
             return out
@@ -46,10 +63,25 @@ def threads_view(request: Request, world_id: int):
             "WHERE s.world_id=? ORDER BY COALESCE(cp.ordinal, 999), t.id",
             (world_id,)).fetchall()]
         threads = _asof_filter(threads)
+        from .. import threadcheck as _tc
+        counts = _tc.counts(con, world_id)
+        # TWO STATES, AND BOTH DECIDE. `thread_state` says where the
+        # QUESTION stands and `status` says where the ROW stands: a thread
+        # the reread ruled was never a thread is `obsolete` with its
+        # narrative state untouched, so splitting on `thread_state` alone
+        # counted it as open. The Timeline had this right and this screen did
+        # not, which is how one record answered "how many are open" twice.
+        live = [t for t in threads if t["status"] != "obsolete"]
         sections = [
-            ("Open", "open", [t for t in threads if t["status"] == "open"]),
-            ("Paid off", "paid_off", [t for t in threads if t["status"] == "paid_off"]),
-            ("Abandoned", "abandoned", [t for t in threads if t["status"] == "abandoned"]),
+            ("Open", "open", [t for t in live if t["thread_state"] == "open"]),
+            ("Paid off", "paid_off",
+             [t for t in live if t["thread_state"] == "paid_off"]),
+            ("Abandoned", "abandoned",
+             [t for t in live if t["thread_state"] == "abandoned"]),
+            # LISTED, NOT HIDDEN. Retiring is reversible, and a question
+            # wrongly ruled out has to be findable to be put back.
+            ("Retired", "retired",
+             [t for t in threads if t["status"] == "obsolete"]),
         ]
         # Timeline: bar per thread across world reading order. Always every status,
         # independent of the table's open/all filter.
@@ -76,18 +108,32 @@ def threads_view(request: Request, world_id: int):
             r_ = pos.get(t["resolved_chapter"])
             end = r_ if r_ is not None else total - 1
             timeline.append({
-                "desc": t["description"], "status": t["status"],
+                "desc": t["description"], "thread_state": t["thread_state"],
+                # RETIRED IS A THIRD THING, not a narrative state. The chart
+                # coloured by `thread_state` alone, so a thread ruled never to
+                # have been a question kept the live yellow of the question it
+                # was raised as - 167 of his 215 bars.
+                "retired": t["status"] == "obsolete",
                 "left": 100 * p / total, "width": max(1.2, 100 * (end - p + 1) / total),
                 "planted_ord": t["planted_ord"], "resolved_ord": t["resolved_ord"],
             })
         timeline.sort(key=lambda x: x["left"])
+        # TWO LISTS, so the template folds one away without deciding what
+        # retired MEANS - that rule lives here, once, beside the sections.
+        retired_bars = [b for b in timeline if b["retired"]]
+        timeline = [b for b in timeline if not b["retired"]]
         step = max(1, total // 12)
         axis = [{"left": 100 * i / total, "label": f"Ch {ordinals[order[i]]}"}
                 for i in range(0, total, step)]
         chapter_options = [{"id": cid, "label": f"Ch {ordinals[cid]}"} for cid in order]
     return render(request, "threads.html", world=dict(world), sections=sections,
-                  timeline=timeline, axis=axis, chapter_options=chapter_options,
-                  asof=asof_state)
+                  timeline=timeline, retired_bars=retired_bars,
+                  axis=axis, chapter_options=chapter_options,
+                  asof=asof_state,
+                  # THE SAME NUMBERS THE TIMELINE SHOWS, from the same
+                  # function. Summing the sections here is what let this
+                  # screen say 215 while the Timeline said 203.
+                  open_count=counts["open"], closed_count=counts["closed"])
 
 
 @router.post("/world/{world_id}/threads/{thread_id}/edit")
@@ -96,18 +142,19 @@ def thread_edit(world_id: int, thread_id: int, planted_chapter: str = Form(""),
     with db_conn() as con:
         planted = int(planted_chapter) if planted_chapter.strip().isdigit() else None
         resolved = int(resolved_chapter) if resolved_chapter.strip().isdigit() else None
-        row = con.execute("SELECT status FROM threads WHERE id=?", (thread_id,)).fetchone()
+        row = con.execute("SELECT thread_state FROM threads WHERE id=?",
+                          (thread_id,)).fetchone()
         if row:
             if resolved is not None:
-                status = "paid_off"
-            elif row["status"] == "paid_off":
-                status = "open"  # payoff cleared: the thread is open again
+                state = "paid_off"
+            elif row["thread_state"] == "paid_off":
+                state = "open"  # payoff cleared: the thread is open again
             else:
-                status = row["status"]
+                state = row["thread_state"]
             con.execute(
-                "UPDATE threads SET planted_chapter=?, resolved_chapter=?, status=?, "
+                "UPDATE threads SET planted_chapter=?, resolved_chapter=?, thread_state=?, "
                 "authority=? WHERE id=?",
-                (planted, resolved, status, authority.author_default(con), thread_id))
+                (planted, resolved, state, authority.author_default(con), thread_id))
             con.commit()
     return RedirectResponse(f"/world/{world_id}/threads", status_code=303)
 
@@ -130,7 +177,7 @@ def thread_close(request: Request, world_id: int, thread_id: int):
                 "WHERE w.story_id=? ORDER BY w.ord DESC, c.ordinal DESC LIMIT 1",
                 (row["story_id"],)).fetchone()
             con.execute(
-                "UPDATE threads SET status='paid_off', resolved_chapter=?, authority=? "
+                "UPDATE threads SET thread_state='paid_off', resolved_chapter=?, authority=? "
                 "WHERE id=?",
                 (last["id"] if last else None, authority.author_default(con), thread_id))
             con.commit()
@@ -150,12 +197,47 @@ def threads_bulk(world_id: int, action: str = Form(...), thread_ids: list[int] =
     with db_conn() as con:
         q = ",".join("?" * len(thread_ids))
         if action == "paid_off":
-            con.execute(f"UPDATE threads SET status='paid_off' WHERE id IN ({q})", thread_ids)
+            con.execute(f"UPDATE threads SET thread_state='paid_off' WHERE id IN ({q})",
+                        thread_ids)
         elif action == "abandon":
-            con.execute(f"UPDATE threads SET status='abandoned' WHERE id IN ({q})", thread_ids)
+            con.execute(f"UPDATE threads SET thread_state='abandoned' WHERE id IN ({q})",
+                        thread_ids)
         elif action == "reopen":
-            con.execute(f"UPDATE threads SET status='open', resolved_chapter=NULL "
-                        f"WHERE id IN ({q})", thread_ids)
+            # AND IT UN-RETIRES. `status='obsolete'` is what the reread's
+            # `invalid` verdict writes, and this only ever touched the
+            # narrative state - so pressing Reopen on a retired thread
+            # changed nothing he could see. Now that Retired is a category on
+            # the screen it is a category he will act on, and this is the way
+            # back from a ruling the model got wrong.
+            #
+            # UN-RETIRING RESTORES; IT DOES NOT UNANSWER (2026-09-06). Both
+            # statements used to run, so putting back a retired thread wiped
+            # its `resolved_chapter` on the way - and 23 of the 33 threads the
+            # 24B run retired were PAID OFF, several with the payoff sentence
+            # recorded. The way back from a wrong ruling cannot itself destroy
+            # the right ones.
+            #
+            # So a retired row comes back exactly as it was, and that is all.
+            # The destructive reading of Reopen is still one press away: the
+            # thread is live again, and pressing it a second time clears the
+            # payoff the way it always did for a live thread. MY CALL, his to
+            # overturn - the alternative is that recovery is lossy.
+            retired = [r["id"] for r in con.execute(
+                f"SELECT id FROM threads WHERE id IN ({q}) AND "
+                f"status='obsolete'", thread_ids)]
+            if retired:
+                con.execute(
+                    "UPDATE threads SET status='provisional' WHERE id IN "
+                    f"({','.join('?' * len(retired))})", retired)
+                con.execute(
+                    "UPDATE threads SET thread_state='open' WHERE id IN "
+                    f"({','.join('?' * len(retired))}) AND "
+                    "resolved_chapter IS NULL", retired)
+            rest = [i for i in thread_ids if i not in set(retired)]
+            if rest:
+                con.execute(f"UPDATE threads SET thread_state='open', "
+                            f"resolved_chapter=NULL WHERE id IN "
+                            f"({','.join('?' * len(rest))})", rest)
         elif action == "delete":
             con.execute(f"DELETE FROM threads WHERE id IN ({q})", thread_ids)
         con.commit()
@@ -204,7 +286,7 @@ def notes_view(request: Request, world_id: int):
         world = get_or_404(con.execute(
             "SELECT * FROM worlds WHERE id=?", (world_id,)).fetchone(), "world")
         entities = [dict(r) for r in con.execute(
-            "SELECT id, name FROM entities WHERE world_id=? AND status='active' ORDER BY name",
+            "SELECT id, name FROM entities WHERE world_id=? AND entity_state='active' ORDER BY name",
             (world_id,)).fetchall()]
         all_notes = []
         for n in con.execute("SELECT * FROM notes WHERE world_id=? "

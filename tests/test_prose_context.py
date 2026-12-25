@@ -49,6 +49,13 @@ prompt = pages.PROSE_PROMPT.format(
     facts="\n".join(f"- (Ch {f['ordinal']}) {f['statement']}" for f in ctx["facts"]),
     scenes="\n\n".join(f"--- Scene (Ch {s['ordinal']}) ---\n{s['text']}" for s in scenes),
     rels="- none", notes="- none", referenced="- none",
+    # WHAT HAPPENED, added 2026-09-03: `_entity_context` had fetched events
+    # since it was written and the prompt had no slot for them.
+    events_block="",
+    # WHOSE CLAIM IT IS, added 2026-09-04, and empty here because none of
+    # these facts is anybody's word: the rule rides only on an article that
+    # has a spoken or thought fact in it.
+    voice_rule="",
     outline="  <h3>Early Days (Ch 1-5)</h3>", timeline="- Ch 1 (day 0) Start")
 assert "Mira dies at the gate." in prompt, "scene text must reach the prompt"
 assert "Deceased (Ch 26)" in prompt

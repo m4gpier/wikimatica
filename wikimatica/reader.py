@@ -5,7 +5,7 @@ import json
 import sqlite3
 import time
 
-from . import budget, ai, db
+from . import budget, ai, call as call_mod, db, profiles
 
 PROMPT = """You model the state of an attentive READER of this story, as of the
 latest chapter listed. Not the author's knowledge: only what the text has given.
@@ -51,8 +51,13 @@ def generate(con: sqlite3.Connection, story_id: int, model: str,
         event_lines += [f"- (Ch {e['ordinal']}) {e['description']}" for e in recent]
     else:
         event_lines = [f"- (Ch {e['ordinal']}) {e['description']}" for e in events]
+    # WHAT A READER WONDERS IS THE OPEN THREADS, and this asked for
+    # `status='open'` - a value that column never holds. So the one input the
+    # "wonders" half of the reader model is built on has been an empty list
+    # for as long as the feature has existed.
     threads = con.execute(
-        "SELECT description FROM threads WHERE story_id=? AND status='open' "
+        "SELECT description FROM threads WHERE story_id=? AND "
+        "thread_state='open' AND status != 'obsolete' "
         "ORDER BY id DESC LIMIT 30", (story_id,)).fetchall()
     misdirection = con.execute(
         "SELECT body FROM notes WHERE type='misdirection' AND world_id=?",
@@ -67,9 +72,9 @@ def generate(con: sqlite3.Connection, story_id: int, model: str,
         threads="\n".join(f"- {t['description']}" for t in threads) or "- none",
         misdirection="\n".join(f"- {m['body']}" for m in misdirection) or "- none",
     )
-    data, usage = ai.call_json(prompt, model, task="reader-model")
-    budget.record(con, None, "reader-model", model, story["world_id"],
-                  usage["input_tokens"], usage["output_tokens"], overridden)
+    data, _res, _usage = call_mod.ask(
+        con, "reader-model", prompt, model=model,
+        profile=profiles.active(con, story["world_id"]))
     if not isinstance(data, dict):
         raise ai.ClaudeError("reader model returned a non-object")
     con.execute(

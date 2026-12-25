@@ -37,7 +37,7 @@ con.commit()
 # --- split workspace: page renders; apply creates two entities, deals facts,
 # rewires the relationship, and the source keeps its own fact.
 r = c.get("/world/1/entity/1/split")
-assert r.status_code == 200 and "Deal out the facts" in r.text
+assert r.status_code == 200 and "Auto-assign by name" in r.text
 fids = {r_["statement"]: r_["id"] for r_ in con.execute(
     "SELECT id, statement FROM facts").fetchall()}
 rel_id = con.execute("SELECT id FROM relationships").fetchone()["id"]
@@ -78,10 +78,50 @@ r = c.post("/world/1/entity/1/section",
            headers={"accept": "application/json"})
 assert r.status_code == 200 and r.json()["ok"], r.text
 row = con.execute("SELECT html, kind, prior_html FROM pages WHERE entity_id=1").fetchone()
-assert row["kind"] == "manual"
+# SECTION OWNERSHIP (2026-12-19): the edited section is the author's and the
+# article stays written, so a rewrite still updates the rest. It used to make
+# the whole article manual.
+assert row["kind"] == "prose", row["kind"]
 assert "OLD dungeon" in row["html"] and "Splits into colors" in row["html"] \
     and "Julia leads the trio" in row["html"]
 assert "<script>" not in row["html"], "sanitizer must strip script tags"
+assert [o["heading"] for o in pages.owned_sections(con, 1)] == ["History"]
+# A REWRITE keeps the owned section word for word and replaces the others,
+# even when the new article orders its sections differently.
+pages.save_page(con, 1, "<p>Julia commands the trio.</p>"
+                        "<h2>Powers</h2><p>Divides into hues.</p>"
+                        "<h2>History</h2><p>Model's new history.</p>",
+                "prose", "sonnet")
+html_now = con.execute("SELECT html FROM pages WHERE entity_id=1").fetchone()["html"]
+assert "OLD dungeon" in html_now and "Model's new history" not in html_now
+assert "Divides into hues" in html_now and "commands the trio" in html_now
+# A rewrite that drops the heading does not drop the author's section.
+pages.save_page(con, 1, "<p>Lead.</p><h2>Powers</h2><p>P.</p>", "prose", "sonnet")
+html_now = con.execute("SELECT html FROM pages WHERE entity_id=1").fetchone()["html"]
+assert "OLD dungeon" in html_now, "an owned section was lost to a rewrite"
+# Released, the next rewrite may replace it.
+assert "History" in c.get("/world/1/entity/1").text
+c.post("/world/1/entity/1/section/release", data={"key": "history"})
+pages.save_page(con, 1, "<p>Lead.</p><h2>History</h2><p>Fresh.</p>", "prose", "sonnet")
+html_now = con.execute("SELECT html FROM pages WHERE entity_id=1").fetchone()["html"]
+assert "OLD dungeon" not in html_now and "Fresh." in html_now
+# Ownership goes with its entity, on any delete path.
+con.execute("INSERT INTO entities (id, world_id, type, name, status) "
+            "VALUES (9001, 1, 'character', 'Gone', 'active')")
+pages.save_page(con, 9001, "<p>L.</p><h2>A</h2><p>a</p>", "prose", "m")
+pages.splice_section(con, 9001, 1, "<h2>A</h2><p>mine</p>")
+assert pages.owned_sections(con, 9001)
+con.execute("DELETE FROM pages WHERE entity_id=9001")
+con.execute("DELETE FROM entities WHERE id=9001")
+con.commit()
+assert not pages.owned_sections(con, 9001), "ownership outlived its entity"
+print("an edited section is kept through rewrites, and released on request OK")
+# A stub has nothing a rewrite would update: editing it makes it manual.
+pages.save_page(con, 1, body, "stub")
+c.post("/world/1/entity/1/section", data={"section_index": "0",
+                                          "html_body": "<p>Mine.</p>"})
+row = con.execute("SELECT html, kind, prior_html FROM pages WHERE entity_id=1").fetchone()
+assert row["kind"] == "manual"
 assert "Found in a dungeon" in row["prior_html"], "prior version kept"
 # Lead edit (index 0) and an out-of-range index.
 r = c.post("/world/1/entity/1/section",
@@ -100,7 +140,7 @@ r = c.post("/world/1/authority", data={"kind": "fact", "item_id": str(fid), "val
 assert r.json()["authority"] == "semi", r.json()
 authority.propose(con, 1, "fact", fid, "obsolete", reason="test")
 con.commit()
-r = c.get("/world/1/queue")
+r = c.get("/world/1/queue/classic")
 assert "Proposed updates" in r.text and "Julia caught an arrow." in r.text
 pid = con.execute("SELECT id FROM proposals WHERE status='pending'").fetchone()["id"]
 r = c.post(f"/world/1/proposals/{pid}", data={"action": "reject"},

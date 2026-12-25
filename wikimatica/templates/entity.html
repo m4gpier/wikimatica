@@ -1,52 +1,154 @@
 {% extends "base.html" %}
 {% from "_graph.html" import graph_widget, graph_widget_js %}
-{% block title %}{{ v.entity.name }} · {{ world.name }}{% endblock %}
+{% from "_confidence.html" import band_dot %}
+{% from "_picker.html" import picker %}
+{% block title %}{{ v.entity.name | named }} · {{ world.name }}{% endblock %}
 {% set type_labels = type_labels_srv %}
 {% block content %}
+<div class="article-actions">
+  {% if not asof %}
+  <button class="quiet" id="edit-intro" type="button" hidden>{{ glyph('edit') }} Edit introduction</button>
+  <a href="{{ wp }}/entity/{{ v.entity.id }}/infobox">Infobox</a>
+  {% endif %}
+  {% if v.appearances %}<a href="#appearances">Mentions</a>{% endif %}
+  <a href="{{ wp }}/timeline">{{ glyph('/timeline') }} Timeline</a>
+  {% if not asof %}
+  <button class="quiet" type="button" id="show-preview" aria-pressed="false">Preview</button>
+  <a href="#tools" class="open-tools">{{ glyph('tools') }} Tools</a>
+  {% endif %}
+</div>
+<iframe id="reader-preview" title="Reader preview" sandbox="allow-scripts" hidden
+        data-url="{{ wp }}/entity/{{ v.entity.id }}/reader-preview"></iframe>
+<script>
+document.getElementById('show-preview')?.addEventListener('click', function () {
+  const frame = document.getElementById('reader-preview');
+  const open = frame.hidden;
+  if (open) {
+    toolsPanel(false);
+    frame.src = frame.dataset.url;
+  }
+  frame.hidden = !open;
+  document.body.classList.toggle('previewing', open);
+  this.textContent = open ? 'Back to editor' : 'Preview';
+  this.setAttribute('aria-pressed', String(open));
+});
+</script>
 <p class="breadcrumb">
   <a href="/world/{{ world.id }}/wiki">{{ world.name }} wiki</a> ›
   <a href="/world/{{ world.id }}/wiki#{{ v.entity.type }}">{{ type_labels[v.entity.type] }}</a> ›
-  {{ v.entity.name }}
+  {{ v.entity.name | named }}
 </p>
 
-<div class="layout-toc">
+<div class="layout-toc" style="--article-body:{{ article_fonts.body }};--article-heading:{{ article_fonts.display }}">
 <div style="min-width:0">
 
 <div class="infobox">
-  <div class="ib-title">{{ v.entity.name }}</div>
-  {% if portrait %}
-  <img src="/portraits/{{ v.entity.id }}" alt="{{ v.entity.name }}"
-       style="width:100%; display:block; border-bottom:1px solid var(--line)">
+  <div class="ib-title">{{ v.entity.name | named }}</div>
+  {#- INFOBOX VIEWS (infobox.resolve). Tabs only when there is more than one
+      view; a view's portraits cycle; one with no default opens at random. -#}
+  {% if v.infobox.multi %}
+  <div class="ib-tabs" role="tablist">
+    {% for iv in v.infobox.views %}
+    <button type="button" class="ib-tab{{ ' on' if loop.first }}" data-ibview="{{ iv.id }}">{{ iv.name }}</button>
+    {% endfor %}
+  </div>
   {% endif %}
+  {% for iv in v.infobox.views %}
+  {% if iv.portraits %}
+  <div class="ib-plate" data-view="{{ iv.id }}" {{ 'hidden' if not loop.first }}>
+    {% for p in iv.portraits %}
+    <figure {{ 'hidden' if p.id != iv.portrait }}>
+      <img src="/portraits/{{ v.entity.id }}/{{ p.id }}" alt="{{ p.caption or (v.entity.name | named) }}" loading="lazy">
+      {% if p.caption or iv.portraits | length > 1 %}
+      <figcaption>{% if iv.portraits | length > 1 %}<button type="button" class="ghost" data-ibstep="-1" title="Previous">‹</button>{% endif %}
+        <span>{{ p.caption }}{% if iv.portraits | length > 1 %}{{ ' · ' if p.caption }}{{ loop.index }}/{{ iv.portraits | length }}{% endif %}</span>
+        {% if iv.portraits | length > 1 %}<button type="button" class="ghost" data-ibstep="1" title="Next">›</button>{% endif %}</figcaption>
+      {% endif %}
+    </figure>
+    {% endfor %}
+  </div>
+  {% else %}
+  <div class="ib-placeholder" data-view="{{ iv.id }}" {{ 'hidden' if not loop.first }} aria-hidden="true">{{ category_mark | safe }}</div>
+  {% endif %}
+  {% endfor %}
   <table>
-    <tr><th>Category</th><td><a href="/world/{{ world.id }}/wiki#{{ v.entity.type }}">{{ type_labels[v.entity.type] }}</a></td></tr>
+    {# PINNABLE FIELDS carry the pin beside the value they pin (armed
+       2026-09-03). The badge above governs the whole row; a pin governs one
+       field and leaves the rest open, which is the thing a writer wants when
+       the LLM keeps getting one detail wrong and the rest right. #}
+    <tr><th>Category</th><td><a href="/world/{{ world.id }}/wiki#{{ v.entity.type }}">{{ type_labels[v.entity.type] }}</a>
+      {{ pin_mark('entities', v.entity.id, 'type', 'type' in v.pinned, 'Kind') }}</td></tr>
     {% if v.aliases %}
     <tr><th>Also known as</th><td>{% for a in v.alias_rows -%}
-      <span {% if a.misspelling %}style="color:var(--danger)" title="misspelling"{% endif %}>{{ a.alias }}</span>{{ ", " if not loop.last }}
+      <span {% if a.misspelling %}style="color:var(--danger)" title="misspelling"{% endif %}>{{ a.alias | named }}</span>{{ ", " if not loop.last }}
     {%- endfor %}</td></tr>
     {% endif %}
     {% if v.entity.narrative_status and not asof %}
     <tr><th>Status</th><td><strong>{{ v.entity.narrative_status }}</strong></td></tr>
     {% endif %}
-    {% if v.first_seen %}<tr><th>First appears</th><td>{{ v.first_seen }}</td></tr>{% endif %}
-    {% if v.last_seen %}<tr><th>Last appears</th><td>{{ v.last_seen }}</td></tr>{% endif %}
-    <tr><th>Mentions</th><td>{{ "{:,}".format(v.total_mentions) }} in {{ v.chapters_present }} chapters</td></tr>
-    {% for g in v.rel_groups %}
-    <tr><th>{{ g.category }}</th><td>{% for r in g.rels[:6] -%}
-      <a href="/world/{{ world.id }}/entity/{{ r.other_id }}"
-         title="{{ r.overview }}{% if r.as_of_chapter %} (true as of Ch {{ r.as_of_chapter }}){% endif %}">{{ r.other_name }}</a>{% if r.type %} <span class="muted">({{ r.type }}{% if r.note %}, {{ r.note }}{% endif %})</span>{% endif %}{{ ", " if not loop.last }}
-    {%- endfor %}{% if g.rels | length > 6 %} <a href="#connections" class="muted">+{{ g.rels | length - 6 }} more</a>{% endif %}</td></tr>
+    {#- PROPERTIES THE FACTS STATE (properties.infobox). Read from the
+        wording or typed on the fact; one stated two ways is left out. -#}
+    {% for iv in v.infobox.views %}
+    {% set outer = loop %}
+    {% for p in iv.rows %}
+    <tr data-view="{{ iv.id }}" {{ 'hidden' if not outer.first }}><th>{{ p.label }}</th><td>{{ p.value }}</td></tr>
     {% endfor %}
+    {% endfor %}
+    {% if v.first_seen %}<tr><th>First appears</th><td>{{ v.first_seen }}
+      {{ pin_mark('entities', v.entity.id, 'debut_chapter',
+                  'debut_chapter' in v.pinned, 'First chapter') }}</td></tr>{% endif %}
+    {% if v.last_seen %}<tr><th>Last appears</th><td>{{ v.last_seen }}
+      {{ pin_mark('entities', v.entity.id, 'retired_after_chapter',
+                  'retired_after_chapter' in v.pinned, 'Last chapter') }}</td></tr>{% endif %}
+    <tr><th>Mentions</th><td>{{ "{:,}".format(v.total_mentions) }} in {{ v.chapters_present }} chapters</td></tr>
+    {#- KEY RELATIONSHIPS: three at most, the ones the text supports from
+        the most passages or the ones the view names. All of them are under
+        Connections. -#}
+    {% for iv in v.infobox.views %}
+    {% set outer = loop %}
+    {% for r in iv.rels %}
+    <tr data-view="{{ iv.id }}" {{ 'hidden' if not outer.first }}><th>{{ r.reads | capitalize }}</th><td><a href="/world/{{ world.id }}/entity/{{ r.other_id }}">{{ r.other_name | named }}</a></td></tr>
+    {% endfor %}
+    {% endfor %}
+    {% set rel_total = v.rel_groups | sum(attribute='rels', start=[]) | length %}
+    {% if rel_total > 3 %}
+    <tr><th>Relationships</th><td><a href="#connections">All {{ rel_total }}</a></td></tr>
+    {% endif %}
     {#- Model names go through nick(): author nickname, else shortened path
         id; the full id stays on the tooltip. -#}
-    <tr><th>Tracking</th><td>{{ v.entity.status }}{% if v.entity.refined_model %} · refined
+    <tr><th>Tracking</th><td>{{ v.entity.entity_state }}{% if v.entity.status != 'canon' %}
+      · <span class="pill warn">{{ v.entity.status }}</span>{% endif %}{% if v.entity.refined_model %} · refined
       (<span title="{{ v.entity.refined_model }}">{{ nick(v.entity.refined_model) }}</span>){% endif %}</td></tr>
+    {% if not asof and v.owned_sections %}
+    <tr><th title="Sections you edited. A rewrite keeps them and updates the rest.">Your sections</th><td>
+      {% for o in v.owned_sections %}
+      <form method="post" action="/world/{{ world.id }}/entity/{{ v.entity.id }}/section/release" class="inline">
+        <input type="hidden" name="key" value="{{ o.key }}">
+        {{ o.heading }} <button class="ghost" title="Release: the next rewrite may replace it">×</button>
+      </form>{{ ' · ' if not loop.last }}
+      {% endfor %}</td></tr>
+    {% endif %}
+    {% if not asof %}
+    <tr><th>Infobox</th><td><a href="/world/{{ world.id }}/entity/{{ v.entity.id }}/infobox">{{ v.infobox.views | length }} view{{ '' if v.infobox.views | length == 1 else 's' }}</a></td></tr>
+    {% endif %}
     <tr><th>Page</th><td>{% if asof %}as-of view{% else %}{{ v.page_meta.kind or 'stub' }}{% if v.page_meta.model %} ·
       <span title="{{ v.page_meta.model }}">{{ nick(v.page_meta.model) }}</span>{% endif %}{% endif %}
-      {% if v.new_facts_since_page and not asof %}<br><span class="pill warn"
-        title="Canon facts recorded after this article was written; regenerate to fold them in">outdated</span>
-      <span class="pill warn"
-        title="Canon facts recorded after this article was written; regenerate to fold them in">{{ v.new_facts_since_page }} new facts</span>{% endif %}</td></tr>
+      {#- WHAT THE LAST REWRITE CHANGED. Offered only when there IS a previous
+          version, so the link never leads to "nothing to compare". -#}
+      {% if not asof and v.page_meta.has_prior %} ·
+      <a href="/world/{{ world.id }}/entity/{{ v.entity.id }}/rewrite">Last rewrite</a>{% endif %}
+      {# BOTH DIRECTIONS, AND NEITHER HIDDEN. A fact retired since the article
+         was written leaves it as out of date as a fact added, and the count
+         here could only ever see one of the two. #}
+      {% if not asof and (v.stale.added or v.stale.removed) %}<br><span class="pill warn"
+        title="The record has moved since this article was written. Regenerate to fold the changes in.">outdated</span>
+        {%- if v.stale.added %} <span class="pill warn"
+          title="Canon facts recorded since this article was written.">{{ v.stale.added }} new</span>{% endif %}
+        {%- if v.stale.removed %} <span class="pill warn"
+          title="Facts the article was written from that are no longer canon — retired, demoted or deleted.">{{ v.stale.removed }} gone</span>{% endif %}
+        {%- if not v.stale.known %} <span class="pill"
+          title="Written before Wikimatica recorded what an article was made from, so only additions can be counted for this one.">additions only</span>{% endif %}
+      {% endif %}</td></tr>
   </table>
   {% if v.sparkline %}
   {% set peak = v.sparkline | max %}
@@ -60,7 +162,7 @@
       {% if a %}
       <a href="/world/{{ world.id }}/chapter/{{ a.chapter_id }}">
         <rect x="{{ loop.index0 }}" y="0" width="1" height="12" fill="transparent">
-          <title>Ch {{ a.ordinal }} · {{ a.title or a.work_title }} — {{ a.count }} mention{{ 's' if a.count != 1 }}</title>
+          <title>Ch {{ chapter_no(a) }} · {{ a.title or a.work_title }} — {{ a.count }} mention{{ 's' if a.count != 1 }}</title>
         </rect>
         <rect x="{{ loop.index0 }}" y="{{ 12 - (10 * n / peak if peak else 0) - 1 }}"
               width="0.8" height="{{ (10 * n / peak if peak else 0) + 1 }}"
@@ -77,13 +179,21 @@
   {% endif %}
 </div>
 
-<h1 style="margin-top:0" id="article">{{ v.entity.name }}</h1>
+<h1 style="margin-top:0" id="article">{{ v.entity.name | named }}</h1>
 
+{% if not asof and (v.page_meta.kind or 'stub') == 'stub' %}
+<div class="stubnote"><strong>Stub</strong>
+  Collected information. Not yet written in full.</div>
+{% endif %}
 <div class="wiki-body" id="article-body"
      data-section-url="/world/{{ world.id }}/entity/{{ v.entity.id }}/section">
-  {{ v.page_html | safe }}
+  {# THE ARTICLE'S OWN CITATIONS ARE MARKS HERE and plain text everywhere
+     else: `page_marked` is the reading copy, `page_html` is what the
+     model wrote — which is what the edit box below and the export want. #}
+  {{ v.page_marked | safe }}
 </div>
-{% if not reader_mode and not asof %}
+{% if v.gallery %}<div class="wiki-body">{{ v.gallery | safe }}</div>{% endif %}
+{% if not asof %}
 <style>
   /* flow-root: each section's box hugs the text column beside the floated
      infobox, so the pencil (right:0) and the editing outline stay at the
@@ -131,6 +241,15 @@
       btn.title = index === 0 ? 'Edit the lead section'
                               : 'Edit this section';
       btn.onclick = () => editSection(wrap, index);
+      if (index === 0) {
+        const intro = document.getElementById('edit-intro');
+        intro.hidden = false;
+        intro.onclick = () => {
+          const pencil = wrap.querySelector('.sec-pencil');
+          if (pencil) pencil.click();
+          wrap.scrollIntoView({block:'center'});
+        };
+      }
       wrap.prepend(btn);
     }
     body.appendChild(wrap);
@@ -194,6 +313,15 @@
       btn.className = 'sec-pencil edit-ui';
       btn.textContent = '✎';
       btn.onclick = () => editSection(wrap, index);
+      if (index === 0) {
+        const intro = document.getElementById('edit-intro');
+        intro.hidden = false;
+        intro.onclick = () => {
+          const pencil = wrap.querySelector('.sec-pencil');
+          if (pencil) pencil.click();
+          wrap.scrollIntoView({block:'center'});
+        };
+      }
       wrap.prepend(btn);
     }
   }
@@ -201,32 +329,90 @@
 </script>
 {% endif %}
 
-{% if v.fact_appendix %}
-<div style="clear:both" id="facts">
-<h2>Fact appendix <span class="pill">{{ v.fact_appendix | map(attribute='facts') | map('length') | sum }}</span></h2>
-{% for g in v.fact_appendix %}
-<h3 style="margin:0.75rem 0 0.25rem">{{ g.category }}
+{# One renderer for both fact sections. The approved record and the unruled
+   pile are shown APART, but a fact reads the same in either: same categories,
+   same citation. A second copy of this markup would have drifted.
+   The BAND is the one difference, and it is not a property of the fact here:
+   `fact_appendix` selects one bucket, so the section tells the macro which it
+   is drawing and only the unruled one gets a dot. #}
+{% macro fact_groups(groups, status='provisional') %}
+{% for g in groups %}
+<h3 style="margin:0.75rem 0 0.25rem">{{ g.heading or g.category }}
   <span class="pill" style="font-size:0.65rem">{{ g.facts | length }}</span></h3>
 <ul style="margin:0.25rem 0">
+  {# THE APPENDIX IS THE WAY IN, his design 2026-08-30. The chapter reference
+     is a LINK to the exact sentence that made the claim, not a label - so
+     "where did that come from" is one click, and the chapter it lands on
+     shows that sentence in place with everything else it produced. #}
   {% for f in g.facts %}
-  <li>{{ f.html | safe }}{% if f.ordinal %} <small class="muted">(Ch {{ f.ordinal }})</small>{% endif %}</li>
+  {# WHERE IT CAME FROM. The source pointer was a hand-rolled anchor with a
+     plain `title`, so the one place a reader most wants to see the sentence
+     was the one mark that could not show it. It is `cite_mark` now, and who
+     said it rides on the same mark as `data-derived` — drawn apart from the
+     quotation inside the popup rather than beside the claim. #}
+  {% set derived = said_note(f.voice, f.speaker_name or '') %}
+  <li>{{ f.html | safe }}
+    {%- if f.sidx is not none and f.chapter_id %}
+    {{ provenance(cite_mark(
+         world.id, 'sentence' if f.sentence_id else 'chapter',
+         f.sentence_id or f.chapter_id,
+         'Ch ' ~ chapter_no(f) ~ ', sentence ' ~ f.sidx,
+         '/world/' ~ world.id ~ '/chapter/' ~ f.chapter_id ~ '#s' ~ f.sidx,
+         derived=derived),
+         band_dot(status, f.band, f.band_key, f.confidence)) }}
+    {%- elif f.ordinal %}
+    {{ provenance(cite_mark(
+         world.id, 'chapter', f.chapter_id or 0, 'Ch ' ~ chapter_no(f),
+         '/world/' ~ world.id ~ '/chapter/' ~ (f.chapter_id or 0),
+         derived=derived),
+         band_dot(status, f.band, f.band_key, f.confidence)) }}
+    {%- else %}
+    {{ provenance('', band_dot(status, f.band, f.band_key, f.confidence)) }}
+    {%- endif %}
+  </li>
   {% endfor %}
 </ul>
 {% endfor %}
+{% endmacro %}
+
+{% if v.fact_appendix %}
+<div style="clear:both" id="facts">
+<h2>Fact appendix <span class="pill">{{ v.fact_appendix | map(attribute='facts') | map('length') | sum }}</span></h2>
+{{ fact_groups(v.fact_appendix, 'canon') }}
+</div>
+{% endif %}
+
+{# UNRULED CLAIMS, KEPT APART. The rebuilt schema starts every fact at
+   'provisional' and only approval promotes it to 'canon', so this section is
+   never merged into the appendix above: the author must be able to tell an
+   approved fact from a proposed one at a glance, not by hovering. #}
+{% if v.provisional_facts %}
+<div style="clear:both; border-left:3px solid var(--warn); padding-left:0.85rem"
+     id="provisional">
+<h2>Awaiting approval
+  <span class="pill warn">{{ v.provisional_facts | map(attribute='facts') | map('length') | sum }}</span></h2>
+<p class="muted" style="margin:0 0 0.5rem; font-size:0.88rem">
+  Extracted but not yet ruled on in the queue. Nothing here counts as canon, and
+  articles are written from the approved record above.</p>
+{{ fact_groups(v.provisional_facts, 'provisional') }}
 </div>
 {% endif %}
 
 {% if v.appearances %}
 <div style="clear:both" id="appearances">
-<h2>Appearances <span class="pill">{{ v.appearances | length }} chapters</span></h2>
+{% set shows_presence = v.appearances | selectattr('presence', 'defined') | list | length %}
+{% set present_n = v.appearances | selectattr('presence', 'defined') | selectattr('presence', 'equalto', 'present') | list | length %}
+<h2>Appearances <span class="pill">{{ v.appearances | length }} chapters</span>{% if shows_presence %}
+  <span class="pill" title="Estimated from the text. Present: named in the narration twice or more, or speaking. Mentioned: named only in dialogue or once in passing.">{{ present_n }} present · {{ v.appearances | length - present_n }} mentioned</span>{% endif %}</h2>
 <div class="overflow"><table>
-  <tr><th>Ch</th><th>Chapter</th><th>Work</th><th>Mentions</th><th>Facts recorded</th></tr>
+  <tr><th>Ch</th><th>Chapter</th><th>Work</th><th>Mentions</th>{% if shows_presence %}<th title="Estimated from the text.">Presence</th>{% endif %}<th>Facts recorded</th></tr>
   {% for a in v.appearances %}
   <tr>
-    <td class="mono">{{ a.ordinal }}</td>
+    <td class="mono">{{ chapter_no(a) }}</td>
     <td><a href="/world/{{ world.id }}/chapter/{{ a.chapter_id }}">{{ a.title or 'untitled' }}</a></td>
     <td class="muted">{{ a.work_title }}</td>
     <td>{{ a.count }}</td>
+    {% if shows_presence %}<td class="{{ '' if a.presence == 'present' else 'muted' }}">{{ (a.presence or 'mentioned') | capitalize }}</td>{% endif %}
     <td>{{ a.facts_n or '' }}</td>
   </tr>
   {% endfor %}
@@ -241,11 +427,11 @@
 <div style="clear:both" id="connections">
 <h2>Connections <span class="pill">{{ v.rels | length }}</span></h2>
 {% for g in v.rel_groups %}
-<h3 style="margin:0.75rem 0 0.25rem">{{ g.category }}
+<h3 style="margin:0.75rem 0 0.25rem">{{ g.heading or g.category }}
   <span class="pill" style="font-size:0.65rem">{{ g.rels | length }}</span></h3>
 <ul style="margin:0.25rem 0">
   {% for r in g.rels %}
-  <li><a href="/world/{{ world.id }}/entity/{{ r.other_id }}">{{ r.other_name }}</a>
+  <li><a href="/world/{{ world.id }}/entity/{{ r.other_id }}">{{ r.other_name | named }}</a>
     {%- if r.type %} <span class="muted">— {{ r.type }}{% if r.note %} ({{ r.note }}){% endif %}</span>{% endif %}
     {%- if r.overview %}<div class="muted" style="font-size:0.88rem">{{ r.overview }}
       {%- if r.as_of_chapter %} <span class="pill" style="font-size:0.65rem">as of Ch {{ r.as_of_chapter }}</span>{% endif %}</div>{% endif %}</li>
@@ -260,8 +446,8 @@
 
 <div class="catbar">
   Categories: <a href="/world/{{ world.id }}/wiki#{{ v.entity.type }}">{{ type_labels[v.entity.type] }}</a>
-  {%- for g in my_groups %} · <a href="/world/{{ world.id }}/group/{{ g.id }}">{{ g.name }}</a>{% endfor %}
-  {%- if v.entity.status == 'dormant' %} · <span class="pill dormant"
+  {%- for g in my_groups %} · <a href="/world/{{ world.id }}/group/{{ g.id }}">{{ g.name | named }}</a>{% endfor %}
+  {%- if v.entity.entity_state == 'dormant' %} · <span class="pill dormant"
     title="Intentionally offstage: kept out of rosters and prompts">dormant</span>{% endif %}
 </div>
 
@@ -282,12 +468,19 @@
   <p style="margin:0.2rem 0">{{ auth_badge('entity', v.entity.id, v.entity.authority) }}
     <span class="muted" style="font-size:0.85rem">governs the name, summary, and metadata —
     guarded/authorial entities keep their summary through LLM refreshes</span></p>
+  {# ONE FIELD AT A TIME, where the badge is all or nothing. #}
+  <p style="margin:0.2rem 0 0.6rem">
+    {%- for col, label in (('name', 'Name'), ('summary', 'Summary')) %}
+    <span class="muted" style="font-size:0.85rem; margin-right:0.8rem">{{ label }}
+      {{ pin_mark('entities', v.entity.id, col, col in v.pinned, label) }}</span>
+    {%- endfor %}
+    <span class="muted" style="font-size:0.85rem">{{ v.pinned | length }} pinned</span></p>
 
   <div class="gen-split">
     <div>
       <p class="gen-head">Generate</p>
       <form method="post" action="/world/{{ world.id }}/entity/{{ v.entity.id }}/generate"
-            id="gen-form" data-run-modal="Writing {{ v.entity.name }}'s article">
+            id="gen-form" data-run-modal="Writing {{ v.entity.name | named }}'s article">
         <div class="row" style="justify-content:center">
           {{ model_select('model', prose_model) }}
           <label title="Run even when the meter says this exceeds the cap">
@@ -304,10 +497,25 @@
           </select>
           <span class="muted" style="font-size:0.82rem" id="gen-length-note"></span>
         </div>
+        {# LENGTH AND WORK ARE TWO DIALS, and only one was on the screen. The
+           ladder has existed since P6 and was resolved from the PROFILE alone,
+           so an article could be made longer and not cheaper. Its own control,
+           beside Length, and blank still means the profile decides. #}
+        <div class="row" style="justify-content:center; margin-top:0.5rem">
+          <label for="gen-depth">Work</label>
+          <select name="depth" id="gen-depth"
+                  title="How many LLM calls the article is worth. Separate from Length: a Brief article can be Checked, and an Exhaustive one Quick.">
+            <option value="">Profile default</option>
+            {% for key, calls, what in gen_depths %}
+            <option value="{{ key }}">{{ key | capitalize }} · {{ calls }}</option>
+            {% endfor %}
+          </select>
+          <span class="muted" style="font-size:0.82rem" id="gen-depth-note"></span>
+        </div>
         <p style="text-align:center; margin:0.7rem 0 0"><button>Generate prose page</button></p>
       </form>
       <p class="muted" style="font-size:0.82rem; text-align:center; margin:0.6rem 0 0">
-        {{ v.entity.name }}'s {{ v.facts | length }} canon fact{{ 's' if v.facts | length != 1 }}
+        {{ v.entity.name | named }}'s {{ v.facts | length }} canon fact{{ 's' if v.facts | length != 1 }}
         plus ranked scenes go in; a full article comes back.</p>
       <script>
       // Both figures come from the server for THIS entity, so the note shows
@@ -339,7 +547,7 @@
   <div class="row">
     <form method="post" action="/world/{{ world.id }}/entity/{{ v.entity.id }}/audit"
           class="inline" onsubmit="this.querySelector('button').disabled = true;
-            wmProgress('Auditing {{ v.entity.name | e }}', 'One utility-model call checks the facts against each other.')">
+            wmProgress('Auditing {{ v.entity.name | named | e }}', 'One utility-model call checks the facts against each other.')">
       <button class="quiet"
         title="One cheap LLM call checks this entity's facts against each other; contradictions become flags to rule on.">Audit facts</button>
     </form>
@@ -350,31 +558,33 @@
     </form>
     <form method="post" action="/world/{{ world.id }}/entity/{{ v.entity.id }}/consolidate"
           class="inline"
-          onsubmit="wmProgress('Sorting out {{ v.entity.name | e }}',
+          onsubmit="wmProgress('Sorting out {{ v.entity.name | named | e }}',
             'Python finds every candidate; one small question each. Everything lands in the Queue.')">
       <button class="quiet"
         title="One click, everything mechanically checkable about this entity: duplicate facts (each candidate group gets its own small question, confident and unsure alike go to the Queue), clearer wording proposed for facts that read badly, the relationship list rebuilt against the entities its facts actually name, chapters that mention it heavily but recorded almost nothing flagged for a re-scan, and orphaned rows from past splits and merges cleared. Nothing is applied without your ruling.">🧹 Sort out this entity</button>
     </form>
-    <span class="muted" style="font-size:0.85rem">Audit finds contradictions
-      (LLM); duplicates are caught mechanically. Both report to the Queue and
-      Health — nothing applies silently.</span>
+    <span class="muted" style="font-size:0.85rem">Audit reads every fact
+      against every other, unruled ones included, and is told which chapter
+      each came from — so a character who CHANGED is not reported as a
+      contradiction. Duplicates are caught mechanically. Both land in the
+      Queue as rulings; nothing applies silently.</span>
   </div>
 
   <h3 id="tool-refine" style="margin-top:1.1rem">Ownership</h3>
   <div class="row">
     <form method="post" action="/world/{{ world.id }}/entity/{{ v.entity.id }}/refine"
-          class="inline row" data-run-modal="Refining {{ v.entity.name }}">
+          class="inline row" data-run-modal="Refining {{ v.entity.name | named }}">
       {{ model_select('model', prose_model) }}
       <label title="Run even when the meter says this exceeds the cap">
         <input type="checkbox" name="override" value="true"> override cap</label>
-      <button class="quiet">Refine facts</button>
+      <button class="quiet" title="Re-reads the chapters this entity appears in densest, skipping any whose text has not moved and which already gave facts for it, then settles which facts belong where.">Refine facts</button>
     </form>
     <a class="muted" style="font-size:0.85rem; margin-left:auto"
        href="/world/{{ world.id }}/refine?entity_ids={{ v.entity.id }}"
        title="Pick the exact entities and chapters on the Refine page">full options</a>
   </div>
   <p class="muted" style="font-size:0.82rem; margin:0.4rem 0 0">
-    Re-reads the chapters where {{ v.entity.name }} appears densest, then an
+    Re-reads the chapters where {{ v.entity.name | named }} appears densest, then an
     ownership pass decides which facts belong where across entities that share
     a name (split-offs, variants): LLM-authored facts move, guarded ones file
     Queue proposals, locked ones raise flags — and a fact held past its
@@ -384,8 +594,9 @@
   <h3 id="tool-tracking" style="margin-top:1.1rem">Tracking</h3>
   <div class="row">
     <form method="post" action="/world/{{ world.id }}/entity/{{ v.entity.id }}/status" class="inline">
-      <input type="hidden" name="status" value="{{ 'dormant' if v.entity.status == 'active' else 'active' }}">
-      <button class="quiet">Mark {{ 'dormant' if v.entity.status == 'active' else 'active' }} (tracking)</button>
+      <input type="hidden" name="entity_state"
+             value="{{ 'dormant' if v.entity.entity_state == 'active' else 'active' }}">
+      <button class="quiet">Mark {{ 'dormant' if v.entity.entity_state == 'active' else 'active' }} (tracking)</button>
     </form>
     <span class="muted" style="font-size:0.85rem">Dormant entities are excluded from
       staleness nagging — for cast that's intentionally offstage.</span>
@@ -393,14 +604,11 @@
   <div class="row" style="margin-top:0.5rem">
     <form method="post" action="/world/{{ world.id }}/entity/{{ v.entity.id }}/debut"
           class="inline row">
-      <label class="muted" style="font-size:0.85rem">first appears
-        <select name="chapter_id">
-          <option value="">— from the start —</option>
-          {% for ch in chapter_options %}
-          <option value="{{ ch.id }}"
-                  {{ 'selected' if ch.id == v.entity.debut_chapter }}>{{ ch.label }}</option>
-          {% endfor %}
-        </select></label>
+      <span class="muted" style="font-size:0.85rem">first appears</span>
+      {{ picker('chapter_id', 'enum',
+                options=[{'id': '', 'label': '— from the start —'}] + chapter_options,
+                value=v.entity.debut_chapter or '', label=debut_label,
+                placeholder='First appears…') }}
       <button class="quiet">Save</button>
     </form>
     <span class="muted" style="font-size:0.85rem">Before that chapter, scans stop
@@ -411,14 +619,11 @@
   <div class="row" style="margin-top:0.5rem">
     <form method="post" action="/world/{{ world.id }}/entity/{{ v.entity.id }}/retire"
           class="inline row">
-      <label class="muted" style="font-size:0.85rem">retire after
-        <select name="chapter_id">
-          <option value="">— never —</option>
-          {% for ch in chapter_options %}
-          <option value="{{ ch.id }}"
-                  {{ 'selected' if ch.id == v.entity.retired_after_chapter }}>{{ ch.label }}</option>
-          {% endfor %}
-        </select></label>
+      <span class="muted" style="font-size:0.85rem">retire after</span>
+      {{ picker('chapter_id', 'enum',
+                options=[{'id': '', 'label': '— never —'}] + chapter_options,
+                value=v.entity.retired_after_chapter or '', label=retire_label,
+                placeholder='Retire after…') }}
       <button class="quiet">Save</button>
     </form>
     <span class="muted" style="font-size:0.85rem">After that chapter, scans stop
@@ -431,19 +636,20 @@
      that Refine settles for) and then sorts the whole record out. #}
   <h3 id="tool-recheck" style="margin-top:1.4rem">Complete Recheck</h3>
   <form method="post" action="/world/{{ world.id }}/entity/{{ v.entity.id }}/recheck"
-        data-run-modal="Rechecking {{ v.entity.name }} from scratch">
+        data-run-modal="Rechecking {{ v.entity.name | named }} from scratch">
     <div class="row" style="justify-content:center">
       {{ model_select('model', prose_model) }}
       <label title="Run even when the meter says this exceeds the cap">
         <input type="checkbox" name="override" value="true"> override cap</label>
     </div>
     <p style="text-align:center; margin:0.8rem 0 0">
-      <button style="font-size:1.05rem; padding:0.7rem 1.6rem">
+      <button style="font-size:1.05rem; padding:0.7rem 1.6rem"
+              title="Every chapter, whether its text moved or not — this is the one that skips nothing.">
         🔁 Complete Recheck</button></p>
   </form>
   <p class="muted" style="font-size:0.84rem; text-align:center; margin:0.6rem 0 0">
     Re-reads all {{ v.chapters_present }} chapter{{ 's' if v.chapters_present != 1 }}
-    {{ v.entity.name }} appears in, seeded with what is already recorded from each,
+    {{ v.entity.name | named }} appears in, seeded with what is already recorded from each,
     then sorts the record out: duplicates judged one at a time, clearer wording
     proposed, relationships rebuilt against the entities the facts actually name,
     under-scanned and rewritten chapters flagged, orphaned rows cleared.
@@ -465,6 +671,9 @@
   </div>
 
   <div class="tool-pane" id="pane-media">
+  <p><a href="/world/{{ world.id }}/entity/{{ v.entity.id }}/sections">Sections</a> ·
+    <a href="/world/{{ world.id }}/entity/{{ v.entity.id }}/infobox">Infobox views</a>
+    <span class="muted">· more portraits, captions, and what each view shows.</span></p>
   <h3 id="tool-portrait">Portrait</h3>
   <p class="muted">Shown in the infobox, hover previews, and the featured-article card.
   PNG, JPG, WEBP, or GIF.</p>
@@ -484,6 +693,26 @@
   </div>
 
   <div class="tool-pane" id="pane-identity">
+  <h3 id="tool-name">Name, category and existence</h3>
+  <p class="muted">Yours to change, and none of it costs a model call.</p>
+  <form method="post" action="/world/{{ world.id }}/entity/{{ v.entity.id }}/rename" class="row">
+    <input type="text" name="name" value="{{ v.entity.name | named }}" required style="min-width:14rem">
+    <label class="muted" style="font-size:0.85rem"><input type="checkbox" name="keep_alias" value="true" checked>
+      keep the old name as an alias</label>
+    <button class="quiet">Rename</button>
+  </form>
+  <form method="post" action="/world/{{ world.id }}/entity/{{ v.entity.id }}/retype" class="row" style="margin-top:0.4rem">
+    <span class="muted" style="font-size:0.85rem">Category</span>
+    {{ picker('etype', 'enum', options=kind_options, value=v.entity.type,
+              label=type_labels[v.entity.type], submit=true, placeholder='Category…') }}
+  </form>
+  <form method="post" action="/world/{{ world.id }}/entity/{{ v.entity.id }}/delete" class="row" style="margin-top:0.4rem"
+        onsubmit="return confirm('Delete {{ v.entity.name | named | e }} and everything filed under it? This cannot be undone.')">
+    <label class="muted" style="font-size:0.85rem"><input type="checkbox" name="banish" value="true" checked>
+      never let a scan recreate this name</label>
+    <button class="danger">Delete entity</button>
+  </form>
+
   <h3 id="tool-clarifier">Clarifier</h3>
   <p class="muted">This entity's primary purpose plus any commonly-misunderstood point.
   Injected into every article that references it, so misconceptions can't spread.
@@ -502,12 +731,10 @@
   <p class="muted">Shown in the infobox and given to the LLM when generating the article
   (e.g. Deceased, Missing, Alive). Free text; leave empty to hide the row.</p>
   <form method="post" action="/world/{{ world.id }}/entity/{{ v.entity.id }}/narrative_status" class="row">
-    <input type="text" name="narrative_status" list="ns-options"
-           value="{{ v.entity.narrative_status }}" placeholder="e.g. Deceased (Ch 26)">
-    <datalist id="ns-options">
-      <option value="Alive"><option value="Deceased"><option value="Missing">
-      <option value="Unknown"><option value="Destroyed"><option value="Disbanded">
-    </datalist>
+    {{ picker('narrative_status', 'text',
+              options=[{'id': 'Alive', 'label': 'Alive'}, {'id': 'Deceased', 'label': 'Deceased'}, {'id': 'Missing', 'label': 'Missing'}, {'id': 'Unknown', 'label': 'Unknown'}, {'id': 'Destroyed', 'label': 'Destroyed'}, {'id': 'Disbanded', 'label': 'Disbanded'}],
+              value=v.entity.narrative_status or '', create=true,
+              label=v.entity.narrative_status or '', placeholder='Status…') }}
     <button class="quiet">Save status</button>
   </form>
 
@@ -518,14 +745,30 @@
     {% for a in v.alias_rows %}
     <span class="pill" style="font-size:0.85rem; {{ 'border-color:var(--danger); color:var(--danger);' if a.misspelling else '' }}{{ 'opacity:0.75; border-style:dashed;' if a.scope == 'situational' else '' }}"
           {% if a.scope == 'situational' %}title="Situational: only applies sometimes — steers extraction, never counts raw mentions"{% endif %}>
-      {{ a.alias }}{% if a.misspelling %} (misspelling){% endif %}{% if a.scope == 'situational' %} (situational){% endif %}
+      {{ a.alias | named }}{% if a.misspelling %} (misspelling){% endif %}{% if a.scope == 'situational' %} (situational){% endif %}
       <button class="quiet" style="padding:0 0.3rem; border:none" title="Alias options"
-              onclick='openAliasModal({{ a.id }}, {{ a.alias | tojson }}, {{ a.misspelling }}, {{ (a.scope == "situational") | int }})'>✎</button>
+              onclick='openAliasModal({{ a.id }}, {{ a.alias | named | tojson }}, {{ a.misspelling }}, {{ (a.scope == "situational") | int }})'>✎</button>
     </span>
     {% else %}
     <span class="muted">No aliases; only the exact name matches.</span>
     {% endfor %}
   </div>
+  {% set situational = v.alias_rows | selectattr('scope', 'equalto', 'situational') | list %}
+  {% if situational %}
+  <table style="margin-top:0.5rem"><tr><th>Situational alias</th><th>Said by</th></tr>
+    {% for a in situational %}
+    {% set sp = alias_speakers.get(a.id, []) %}
+    <tr><td>{{ a.alias | named }}</td>
+      <td><form method="post" action="/world/{{ world.id }}/entity/{{ v.entity.id }}/alias/{{ a.id }}/speakers" class="row">
+        {{ picker('speaker_ids', 'entity', world_id=world.id, multi=true, create=true,
+                  values=sp | map(attribute='id') | list,
+                  label=(sp | map(attribute='name') | join(', ')) or 'nobody yet',
+                  placeholder='Who says it…') }}
+        <button class="quiet">Save</button>
+      </form></td></tr>
+    {% endfor %}
+  </table>
+  {% endif %}
   <form method="post" action="/world/{{ world.id }}/entity/{{ v.entity.id }}/alias" class="row" style="margin-top:0.5rem">
     <input type="text" name="alias" placeholder="Add alias…" required>
     <button class="quiet">Add</button>
@@ -534,13 +777,14 @@
 
   <div class="tool-pane" id="pane-records">
   <h3 id="tool-facts">Facts</h3>
-  <p class="muted">Move misattributed facts to their real owner, or mark noise obsolete
+  <p class="muted">Move misattributed facts to their real owner or mark noise obsolete
   (kept but hidden from pages and prompts).</p>
   <div class="overflow"><table>
-    <tr><th>Ch</th><th>Fact</th><th></th></tr>
+    <tr><th></th><th>Ch</th><th>Fact</th><th></th></tr>
     {% for f in v.facts %}
     <tr data-menu-host>
-      <td class="mono" style="vertical-align:top">{{ f.ordinal or '?' }}<br>{{ auth_badge('fact', f.id, f.authority) }}</td>
+      <td style="vertical-align:top"><input type="checkbox" name="fact_ids" value="{{ f.id }}" form="facts-move" title="Tick to move several at once"></td>
+      <td class="mono" style="vertical-align:top">{{ chapter_no(f) if f.ordinal else '?' }}<br>{{ auth_badge('fact', f.id, f.authority) }}</td>
       <td>
         <form method="post" action="/world/{{ world.id }}/fact/{{ f.id }}/edit"
               class="row fact-edit-form" style="align-items:flex-start">
@@ -550,28 +794,38 @@
         </form>
         <div class="fact-actions row" hidden>
           <form method="post" action="/world/{{ world.id }}/fact/{{ f.id }}/move" class="inline row"
-                onsubmit="return confirm('Move this fact to ' + this.target_entity.selectedOptions[0].text + '?')">
-            <select name="target_entity">
-              {% for o in others %}<option value="{{ o.id }}">{{ o.name }}</option>{% endfor %}
-            </select>
-            <button class="quiet">Move</button>
+                onsubmit="return confirm('Move this fact to ' + this.querySelector('.pk-btn').textContent + '?')">
+            {{ picker('target_entity', 'entity', world_id=world.id, submit=true, create=true, placeholder='Move to…') }}
           </form>
           <form method="post" action="/world/{{ world.id }}/fact/{{ f.id }}/status" class="inline">
             <input type="hidden" name="status" value="obsolete">
             <button class="quiet">Obsolete</button>
           </form>
+          <form method="post" action="/world/{{ world.id }}/fact/{{ f.id }}/property" class="inline row"
+                title="The infobox property this fact states. Blank reads it from the wording; - means none.">
+            <input type="text" name="property" value="{{ f.property }}" placeholder="Property" size="11">
+            <input type="text" name="value" value="{{ f.value }}" placeholder="Value" size="11">
+            <button class="quiet">Set</button>
+          </form>
         </div>
       </td>
       <td style="vertical-align:top; width:2.2rem">
-        <button type="button" class="quiet" title="Move or obsolete this fact"
-          data-menu=".fact-actions" data-menu-title="Move or obsolete this fact"
+        <button type="button" class="quiet" title="Move, obsolete or tag this fact"
+          data-menu=".fact-actions" data-menu-title="Move, obsolete or tag this fact"
           onclick="wmMenu(this)">⋯</button>
       </td>
     </tr>
     {% else %}
-    <tr><td colspan="3" class="muted">No canon facts.</td></tr>
+    <tr><td colspan="4" class="muted">No canon facts.</td></tr>
     {% endfor %}
   </table></div>
+  <form method="post" id="facts-move" action="/world/{{ world.id }}/entity/{{ v.entity.id }}/facts/move"
+        class="row" style="margin-top:0.4rem"
+        onsubmit="return confirm('Move the ticked facts to ' + this.querySelector('.pk-btn').textContent + '?')">
+    <span class="muted" style="font-size:0.85rem">Ticked facts:</span>
+    {{ picker('target_entity', 'entity', world_id=world.id, create=true, placeholder='Move to…') }}
+    <button class="quiet">Move</button>
+  </form>
   <form method="post" action="/world/{{ world.id }}/entity/{{ v.entity.id }}/fact/add"
         class="row" style="margin-top:0.5rem">
     <textarea name="statement" rows="2" placeholder="Add a fact (curated; blunt sentence)…"
@@ -584,7 +838,7 @@
     <summary class="muted" style="cursor:pointer">{{ obsolete_facts | length }} obsolete fact(s)</summary>
     <div class="overflow"><table>
       {% for f in obsolete_facts %}
-      <tr><td class="mono">{{ f.ordinal or '?' }}</td><td class="muted">{{ f.statement }}</td>
+      <tr><td class="mono">{{ chapter_no(f) if f.ordinal else '?' }}</td><td class="muted">{{ f.statement }}</td>
         <td><form method="post" action="/world/{{ world.id }}/fact/{{ f.id }}/status" class="inline">
           <input type="hidden" name="status" value="canon">
           <button class="quiet">Restore</button>
@@ -611,13 +865,7 @@
   <form method="post" action="/world/{{ world.id }}/notes" class="row">
     <input type="hidden" name="target_entity" value="{{ v.entity.id }}">
     <input type="hidden" name="redirect" value="/world/{{ world.id }}/entity/{{ v.entity.id }}">
-    <select name="type">
-      <option value="intent">intent</option>
-      <option value="misdirection">misdirection</option>
-      <option value="planned">planned</option>
-      <option value="retcon">retcon</option>
-      <option value="disambiguation">disambiguation (how to tell this variant apart)</option>
-    </select>
+    {{ picker('type', 'enum', options=note_types(), value='intent', label='intent', placeholder='Note type…') }}
     <input type="text" name="body" style="flex:1; min-width:16rem"
            placeholder="e.g. comic relief; exists to deliver goblinoid lore" required>
     <button>Add note</button>
@@ -627,7 +875,7 @@
 
   <h3>Worldbuilding note</h3>
   <p class="muted">The opposite kind: filed into a category's notes file and SCANNED like
-  any manuscript, so lore about {{ v.entity.name }} that lives outside your chapters
+  any manuscript, so lore about {{ v.entity.name | named }} that lives outside your chapters
   still reaches the wiki.</p>
   {{ worldbuilding_note(world.id, '/world/' ~ world.id ~ '/entity/' ~ v.entity.id,
        'Lore worth scanning — mention ' ~ v.entity.name ~ ' by name so it attributes here…') }}
@@ -642,23 +890,21 @@
     <tr><th>With</th><th>Type</th><th>Note</th><th></th></tr>
     {% for r in v.rels %}
     <tr>
-      <td>{{ r.a_name if r.a_name != v.entity.name else r.b_name }}</td>
+      <td>{{ (r.a_name if r.a_name != v.entity.name else r.b_name) | named }}</td>
       <td colspan="2">
         <form method="post" class="row"
               action="/world/{{ world.id }}/entity/{{ v.entity.id }}/rel/{{ r.id }}/update">
-          <input type="text" name="type" value="{{ r.type }}" list="rel-types" style="width:9rem">
+          {{ picker('type', 'enum', options=rel_type_options, value=r.type, label=r.type or 'type', placeholder='Type…') }}
           <input type="text" name="note" value="{{ r.note }}" placeholder="note" style="width:10rem">
           <input type="text" name="overview" value="{{ r.overview }}"
                  placeholder="one-sentence overview of the relationship"
                  style="flex:1; min-width:16rem">
           {% if r.as_of_chapter %}<span class="pill" title="The overview was last confirmed at this chapter">as of Ch {{ r.as_of_chapter }}</span>{% endif %}
-          <select name="direction" title="Direction of the dynamic (drawn as arrows on graphs)">
-            <option value="mutual" {{ 'selected' if not r.directed_from }}>mutual</option>
-            <option value="from_me" {{ 'selected' if r.directed_from == v.entity.id }}>
-              {{ v.entity.name }} →</option>
-            <option value="from_other" {{ 'selected' if r.directed_from and r.directed_from != v.entity.id }}>
-              → {{ v.entity.name }}</option>
-          </select>
+          {% set dirv = 'mutual' if not r.directed_from else ('from_me' if r.directed_from == v.entity.id else 'from_other') %}
+          {% set dirs = [{'id': 'mutual', 'label': 'mutual'}, {'id': 'from_me', 'label': v.entity.name ~ ' →'}, {'id': 'from_other', 'label': '→ ' ~ v.entity.name}] %}
+          {{ picker('direction', 'enum', options=dirs, value=dirv,
+                    label=(dirs | selectattr('id', 'equalto', dirv) | map(attribute='label') | first),
+                    placeholder='Direction…') }}
           <button class="quiet">Save</button>
         </form>
       </td>
@@ -676,34 +922,30 @@
   </table></div>
   <form method="post" action="/world/{{ world.id }}/entity/{{ v.entity.id }}/rel/add"
         class="row" style="margin-top:0.5rem">
-    <select name="other_entity" required>
-      {% for o in others %}<option value="{{ o.id }}">{{ o.name }}</option>{% endfor %}
-    </select>
-    <input type="text" name="type" list="rel-types" placeholder="type" style="width:9rem" required>
+    {{ picker('other_entity', 'entity', world_id=world.id, create=true, placeholder='With…') }}
+    {{ picker('type', 'enum', options=rel_type_options, placeholder='Type…') }}
     <input type="text" name="note" placeholder="note (optional)" style="min-width:12rem">
     <button class="quiet">Add relationship</button>
   </form>
-  <datalist id="rel-types">
-    <option value="ally"><option value="family"><option value="rival">
-    <option value="romantic"><option value="enemy"><option value="other">
-    <option value="variant">
-  </datalist>
   </div>
 
   <div class="tool-pane" id="pane-raw">
   <h3 id="tool-danger" style="color:var(--danger)">Merge & manual edit</h3>
   <div class="card" style="border-color:var(--danger)">
-    <p class="muted" style="margin-top:0">"{{ v.entity.name }}" disappears and becomes an
+    <p class="muted" style="margin-top:0">"{{ v.entity.name | named }}" disappears and becomes an
     alias of the entity you pick. Its facts, relationships, notes, and mention history
-    move over. This cannot be undone.</p>
+    move over. Undo is on <a href="/world/{{ world.id }}/duplicates">Duplicates</a>.</p>
     <form method="post" action="/world/{{ world.id }}/entity/{{ v.entity.id }}/merge" class="row"
-          onsubmit="return confirm('Merge {{ v.entity.name }} into ' + this.merge_into.selectedOptions[0].text + '? This cannot be undone.')">
-      <select name="merge_into" required>
-        {% for o in others %}<option value="{{ o.id }}">{{ o.name }}</option>{% endfor %}
-      </select>
+          onsubmit="return confirm('Merge {{ v.entity.name | named }} into ' + this.querySelector('.pk-btn').textContent + '?')">
+      {{ picker('merge_into', 'entity', world_id=world.id, placeholder='Merge into…') }}
       <label title="The absorbed name still matches mentions but shows red as a manuscript-fix reminder">
         <input type="checkbox" name="misspelling" value="true"> as misspelling</label>
       <button class="danger">Merge</button>
+    </form>
+    <form method="post" action="/world/{{ world.id }}/entity/{{ v.entity.id }}/absorb" class="row"
+          style="margin-top:0.5rem" data-loading="Merging">
+      {{ picker('merge_from', 'entity', world_id=world.id, multi=true, placeholder='Merge others into this…') }}
+      <button class="quiet">Merge in</button>
     </form>
   </div>
   <details style="margin-top:0.75rem">
@@ -731,8 +973,8 @@
 
   <div style="display:flex; flex-direction:column; gap:0.6rem">
     <form method="post" id="am-main"
-          onsubmit="return confirm('Make ' + amAlias + ' the main name of {{ v.entity.name | e }}? The current name becomes an alias. Mentions are unaffected.')">
-      <button style="width:100%">Make this the main name</button>
+          onsubmit="return confirm('Make ' + amAlias + ' the main name of {{ v.entity.name | named | e }}? The current name becomes an alias. Mentions are unaffected.')">
+      <button style="width:100%">Make main</button>
     </form>
 
     <form method="post" id="am-rename" class="row">
@@ -749,7 +991,7 @@
     </form>
 
     <form method="post" id="am-delete"
-          onsubmit="return confirm('Delete alias ' + amAlias + '? Its appearances stop counting toward {{ v.entity.name | e }}. This cannot be undone.')">
+          onsubmit="return confirm('Delete alias ' + amAlias + '? Its appearances stop counting toward {{ v.entity.name | named | e }}. This cannot be undone.')">
       <button class="danger" style="width:100%">Delete alias</button>
     </form>
 
@@ -782,7 +1024,8 @@
     if (!h.id) h.id = 'sec-' + i;
     items.push([h.id, h.textContent.trim(), +h.tagName[1]]);
   });
-  [['facts', 'Fact appendix'], ['appearances', 'Appearances'],
+  [['facts', 'Fact appendix'], ['provisional', 'Awaiting approval'],
+   ['appearances', 'Appearances'],
    ['connections', 'Connections'], ['tools', 'Author tools']].forEach(([id, label]) => {
     const el = document.getElementById(id);
     if (el && el.offsetParent !== null) items.push([id, label, 2]);

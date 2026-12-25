@@ -1,7 +1,19 @@
 {% extends "base.html" %}
+{% from "_picker.html" import picker %}
 {% from "_filterbar.html" import filter_bar %}
 {% block title %}Approval queue · {{ world.name }}{% endblock %}
 {% block content %}
+{# THIS SCREEN RULES ON ENTITIES ONLY. The unified queue holds every kind a
+   scan produces - facts, events, relationships, threads, entities and aliases
+   - grouped by chapter. This one stays until the four things it still does
+   alone are ported: the duplicate hint in place, spin-off proposals, fixing a
+   type while ruling, and setting an alias's kind in the same click. #}
+<p class="muted" style="margin:0 0 0.6rem; font-size:0.86rem">
+  This screen rules on <b>entities only</b>.
+  <a href="/world/{{ world.id }}/queue">Queue</a> holds every kind a scan produced,
+  grouped by chapter — facts, events, relationships and threads beside the
+  entities that earned them.
+</p>
 <h1 style="margin-bottom:0.15rem">Approval queue · {{ world.name }}</h1>
 <p class="muted" style="margin:0.2rem 0 1rem">New entities wait here so a misparsed
 name never silently becomes a page. Merge duplicates into their real entity.</p>
@@ -227,9 +239,9 @@ reminder. Rejecting tombstones the name so reruns never re-propose it.</p>
   <div class="row" style="gap:0.5rem; padding:0.18rem 0">
     <label class="row" style="gap:0.5rem; flex:1">
       <input type="checkbox" name="alias_ids" value="{{ a.rid }}" onchange="aliasCount()">
-      <strong>{{ a.alias }}</strong>
+      <strong>{{ a.alias | named }}</strong>
       <span class="muted">→</span>
-      <a href="/world/{{ world.id }}/entity/{{ a.eid }}">{{ a.name }}</a>
+      <a href="/world/{{ world.id }}/entity/{{ a.eid }}">{{ a.name | named }}</a>
     </label>
     <select name="kind_{{ a.rid }}" style="font-size:0.82rem"
             title="How this name applies when approved">
@@ -262,7 +274,7 @@ function aliasAll(box) {
    The bulk form is EMPTY — every control reaches it through form="pend-bulk",
    because each card carries its own approve/reject forms and forms must
    never nest. #}
-<form method="post" action="/world/{{ world.id }}/queue/bulk" id="pend-bulk"></form>
+<form method="post" action="/world/{{ world.id }}/queue/classic/bulk" id="pend-bulk"></form>
 <div class="row q-bar">
   <label class="muted"><input type="checkbox" id="pend-all" onchange="pendAll(this)">
     select all</label>
@@ -297,14 +309,14 @@ function aliasAll(box) {
     <label class="row q-pick" style="gap:0.45rem">
       <input type="checkbox" name="entity_ids" value="{{ e.id }}" form="pend-bulk"
              onchange="pendCount()">
-      <strong>{{ e.name }}</strong>
+      <strong>{{ e.name | named }}</strong>
     </label>
-    <span class="pill">{{ e.type }}</span>
-    {% if e.aliases %}<span class="muted">aliases: {{ e.aliases | join(', ') }}</span>{% endif %}
+    <span class="pill">{{ kind_word(e.type) }}</span>
+    {% if e.aliases %}<span class="muted">aliases: {{ e.aliases | map('named') | join(', ') }}</span>{% endif %}
   </div>
   {% if e.dup_name %}
   <p class="q-dup" style="margin:0.4rem 0">
-    <span class="pill warn">possibly {{ e.dup_name }}</span>
+    <span class="pill warn">possibly {{ e.dup_name | named }}</span>
     <span class="muted" style="font-size:0.85rem">— the scan matched an existing
     entity. Merge it below, using "as misspelling" for a spelling variant.</span></p>
   {% endif %}
@@ -323,23 +335,21 @@ function aliasAll(box) {
   </div>
   {% endif %}
   <div class="row" style="gap:0.5rem">
-    <form method="post" action="/world/{{ world.id }}/queue/{{ e.id }}" class="inline row">
+    <form method="post" action="/world/{{ world.id }}/queue/classic/{{ e.id }}" class="inline row">
       <input type="hidden" name="action" value="approve">
-      <select name="etype">
-        {% for t in etypes %}
-        <option value="{{ t }}" {{ 'selected' if t == e.type else '' }}>{{ t }}</option>
-        {% endfor %}
-      </select>
-      <button>Approve</button>
+      {{ picker('etype', 'enum', options=kind_options(world.id),
+                value=e.type, label=e.type,
+                placeholder='What kind of thing?') }}
+      <button>Keep</button>
     </form>
     {# Data attributes, not a tojson'd onclick: jinja's tojson leaves double
        quotes intact, so a name carrying one would break the attribute. #}
     <button type="button" class="quiet q-merge" data-entity="{{ e.id }}"
-            data-name="{{ e.name }}" data-hint="{{ e.dup_hint_entity_id or 0 }}">
+            data-name="{{ e.name | named }}" data-hint="{{ e.dup_hint_entity_id or 0 }}">
       Merge into…</button>
-    <form method="post" action="/world/{{ world.id }}/queue/{{ e.id }}" class="inline"
+    <form method="post" action="/world/{{ world.id }}/queue/classic/{{ e.id }}" class="inline"
           style="margin-left:auto"
-          onsubmit="return confirm('Reject {{ e.name }}? Its extracted facts and aliases are deleted. This cannot be undone.')">
+          onsubmit="return confirm('Reject {{ e.name | named }}? Its extracted facts and aliases are deleted. This cannot be undone.')">
       <input type="hidden" name="action" value="reject">
       <button class="danger">Reject</button>
     </form>

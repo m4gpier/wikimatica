@@ -6,6 +6,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import wikimatica.db as db
 
@@ -13,6 +14,7 @@ db.DB_PATH = Path(tempfile.mkdtemp()) / "t.db"
 db.init()
 
 from wikimatica import mentions
+import _fakecall as fakecall  # noqa: E402
 from wikimatica.extraction import apply_extraction, build_prompt
 
 con = db.connect()
@@ -42,15 +44,17 @@ assert counts["Snow Fox"] == 1, counts    # 'the snow fox' lowercase matches
 print("case-matching OK:", counts)
 
 # Threads: resolution by id, and the open list appears in the prompt.
-con.execute("INSERT INTO threads (story_id, description, status) VALUES "
+con.execute("INSERT INTO threads (story_id, description, thread_state) VALUES "
             "(1, 'Who sent the letter?', 'open')")
 tid = con.execute("SELECT id FROM threads").fetchone()["id"]
 prompt = build_prompt(con, 1, "C2", "Some chapter text.", False, story_id=1)
 assert f"{tid}: Who sent the letter?" in prompt, "open threads must be in prompt"
 assert "at most 2" in prompt.lower() or "MAJOR unresolved" in prompt
 apply_extraction(con, 1, 1, 1, {"threads_resolved": [tid]}, "haiku")
-status = con.execute("SELECT status FROM threads WHERE id=?", (tid,)).fetchone()["status"]
-assert status == "paid_off", status
+# A payoff moves `thread_state`; `status` is the lifecycle and stays put.
+row = con.execute("SELECT thread_state, status FROM threads WHERE id=?",
+                  (tid,)).fetchone()
+assert row["thread_state"] == "paid_off", dict(row)
 print("thread id resolution OK")
 
 # An entities_present entry that matches nothing known is a NEW entity —
@@ -63,7 +67,7 @@ apply_extraction(con, 1, 1, 1, {
 }, "test-model")
 alice = con.execute(
     "SELECT id, type, status FROM entities WHERE name='Alice'").fetchone()
-assert alice and alice["status"] == "pending_approval" \
+assert alice and alice["status"] == "provisional" \
     and alice["type"] == "character", \
     "unmatched present-entry should become a pending new entity"
 n = con.execute("SELECT COUNT(*) n FROM facts WHERE entity_id=?",
@@ -145,18 +149,20 @@ assert "modelB" in [m["full"] for m in grp["models"]], \
     "a hidden task default must keep rendering"
 print("model nickname + visibility round-trip OK")
 
-# Nav registry: Help renders every registered page with its one-liner, and
-# reader mode keeps the SIDEBAR (registry-driven) instead of a top-bar swap.
+# Nav registry: Help renders every registered page with its one-liner.
 r = c.get("/help")
 assert r.status_code == 200 and "Every page, in one line" in r.text
 assert "Call logs" in r.text and "Browse" in r.text and "Queue" in r.text
+# READER VIEW IS THE BUILT WEBSITE from 1.0.0 (tests/test_reader_view.py), not
+# a mode of this app. The cookie an earlier version set for a year leaves the
+# sidebar and the tray exactly as they are.
 c.cookies.set("reader_mode", "1")
 r = c.get("/world/1/wiki")
-assert 'class="side"' in r.text, "reader mode must keep the sidebar"
-assert "exit reader view" in r.text
-assert "/world/1/queue" not in r.text, "author pages must not appear in reader nav"
+assert 'class="side"' in r.text and "Queue</a>" in r.text
+assert 'title="Reader view"' in r.text
+assert 'title="Leave reader view"' not in r.text
 c.cookies.set("reader_mode", "0")
-print("nav registry + reader sidebar OK")
+print("nav registry OK, and the old reader cookie changes nothing")
 
 # Library landing is a SHELF: a card per world carrying what that world needs
 # from you. Per-world sources moved to that world's admin page (pass (r)).
@@ -164,12 +170,14 @@ r = c.get("/")
 assert r.status_code == 200
 assert "Sources &amp; structure" not in r.text, "sources belong to the world now"
 assert 'class="wl-card"' in r.text and 'class="wl-bar"' in r.text
-assert "entities ·" in r.text and "chapter" in r.text, "size line missing"
+size_line = r.text.split('class="wl-size">', 1)[1].split('</div>', 1)[0]
+assert all(s in size_line for s in ("entit", "chapter", "article", "word")), size_line
 assert "New world" in r.text and 'action="/worlds"' in r.text
-assert "/world/1/admin" in r.text, "the card points at the world's own admin"
-r = c.get("/world/1/admin")
-assert r.status_code == 200 and 'id="sources"' in r.text
-assert "Sources &amp; structure" in r.text and "/world/1/upload" in r.text
+assert 'class="wl-name" href="/world/1"' in r.text
+assert 'aria-label="Grid"' in r.text and 'aria-label="List"' in r.text
+r = c.get("/world/1/manuscripts")
+assert r.status_code == 200 and "<h1>Manuscripts</h1>" in r.text
+assert "/world/1/upload" in r.text
 print("library shelf + sources on world admin OK")
 
 # Writing stats page renders from indexed data.
@@ -213,11 +221,14 @@ def fake_speed_call(prompt, model, timeout=600, **kwargs):
             "output_tokens": 200, "estimated": False, "log_name": ""}
 
 
-with patch("wikimatica.ai.call", side_effect=fake_speed_call):
+# THE SPEED TEST GOES THROUGH `call.ask(raw=True)` since 2026-09-05, which is
+# what put it on the ledger and in the trail. Stubbing the old door left this
+# reaching a REAL backend — it tried localhost:11434 and said so.
+with fakecall.patched(raw_fake=fake_speed_call):
     r = c.post("/settings/test_speed", data={"provider_id": "claude_cli"})
 assert r.status_code == 200 and r.json()["ok"], r.text
 # A specific model can be timed too — stored under its own selector.
-with patch("wikimatica.ai.call", side_effect=fake_speed_call):
+with fakecall.patched(raw_fake=fake_speed_call):
     r = c.post("/settings/test_speed",
                data={"provider_id": "claude_cli", "model": "opus"})
 assert r.json()["ok"], r.text
@@ -247,8 +258,8 @@ with patch("wikimatica.health.warm_model",
            side_effect=lambda *a, **k: (order.append("warm"),
                                         {"ok": True, "seconds": 4.2,
                                          "detail": "loaded"})[1]), \
-     patch("wikimatica.ai.call",
-           side_effect=lambda *a, **k: (order.append("time"), fake_speed_call(*a, **k))[1]):
+     fakecall.patched(raw_fake=lambda *a, **k: (order.append("time"),
+                                               fake_speed_call(*a, **k))[1]):
     r = c.post("/settings/test_speed", data={"provider_id": "openai_compat"})
 assert r.json()["ok"], r.text
 assert order == ["warm", "time"], order
@@ -292,7 +303,7 @@ def fake_ask_answer(prompt, model, timeout=600, **kwargs):
             {"input_tokens": 4, "output_tokens": 4, "log_name": None})
 
 
-with patch("wikimatica.ai.call_json", side_effect=fake_ask_answer):
+with fakecall.patched(fake_ask_answer):
     r = c.get("/world/1/search", params={"q": "Hope church", "do": "ask"})
 assert r.status_code == 200 and "Hope prays." in r.text, \
     "do=ask must route the bar's text into ask-the-wiki"
@@ -316,7 +327,9 @@ con.execute("UPDATE settings SET value=? WHERE key='model_speeds'",
             (_json.dumps({"claude_cli:sonnet": {"tps": 50.0, "at": 1.0}}),))
 con.commit()
 r = c.get("/world/1/wiki")
-assert 'id="llm-dlg"' in r.text and 'class="llm-btn"' in r.text
+# THE SQUARE KEEPS `llm-btn`, because `llmAlarm` keys on it and is the
+# only warning that no backend can actually run.
+assert 'id="llm-dlg"' in r.text and "llm-btn" in r.text
 # Each backend in its own card, active/Switch sharing one control box, and
 # the page-level actions living in the dialog header.
 assert 'class="llm-card' in r.text and 'class="llm-state' in r.text
@@ -326,6 +339,47 @@ assert "Full backend settings →" not in r.text, "footer links moved to the hea
 assert "llm-measured" in r.text and "measured:" not in r.text
 assert 'data-tps="50.0"' in r.text, "options must carry their own measurement"
 print("LLM switcher OK")
+
+# One press moves EVERY role to the chosen model and its backend goes active
+# (his ask, 2026-09-06). The task routing is cleared on purpose: a category
+# pinned to another backend would silently keep its old model, and "all
+# models" that moves two of three is a lie wearing a flash message.
+con.execute("UPDATE settings SET value=? WHERE key='task_providers'",
+            (_json.dumps({"scan": "claude_cli", "prose": "", "utility": ""}),))
+con.commit()
+db.set_setting(con, "provider_openai_compat", _json.dumps(
+    {"models": ["m-old", "m-new"], "scan_model": "m-old",
+     "prose_model": "m-old", "utility_model": "m-old",
+     # The banner test below reads this config too, and `backend_state`
+     # keys "local setup" off base_url - a fixture without one would
+     # quietly turn that test's openai_compat user into an API-only one.
+     "base_url": "http://localhost:11434"}))
+c.post("/settings/use_model",
+       data={"model": "openai_compat:m-new", "back": "/"},
+       follow_redirects=False)
+_cfg = _json.loads(con.execute(
+    "SELECT value FROM settings WHERE key='provider_openai_compat'"
+    ).fetchone()["value"])
+assert all(_cfg[k] == "m-new" for k in
+           ("scan_model", "prose_model", "utility_model")), _cfg
+assert con.execute("SELECT value FROM settings WHERE key='ai_provider'"
+                   ).fetchone()["value"] == "openai_compat"
+_routing = _json.loads(con.execute(
+    "SELECT value FROM settings WHERE key='task_providers'"
+    ).fetchone()["value"])
+assert not any(_routing.values()), \
+    "a category pinned elsewhere would keep its old model - all means all"
+c.post("/settings/use_model",
+       data={"model": "openai_compat:m-ghost", "back": "/"},
+       follow_redirects=False)
+_cfg = _json.loads(con.execute(
+    "SELECT value FROM settings WHERE key='provider_openai_compat'"
+    ).fetchone()["value"])
+assert _cfg["scan_model"] == "m-new", "an unlisted model must change nothing"
+r = c.get("/world/1/wiki")
+assert '/settings/use_model' in r.text and ">Use everywhere<" in r.text, \
+    "the popup must carry the one-press switch"
+print("Use everywhere moves every role and the backend OK")
 
 # The Library's "local server is not running" banner shows ONLY for setups
 # that use the openai_compat backend (active or task-routed) — never for

@@ -1,0 +1,289 @@
+{% extends "base.html" %}
+{% from "_picker.html" import picker %}
+{% block title %}Cast list · {{ world.name }}{% endblock %}
+{% block main_class %}main-wide{% endblock %}
+{% block content %}
+<style>
+  /* ONE BOUNDED SUMMARY, then the list (his layout notes, 2026-09-03). The
+     screen used to open with three paragraphs of prose carrying four numbers
+     inside sentences; the numbers are now the summary and the sentences are
+     gone. */
+  .cast-line { margin:0 0 0.5rem; font-size:0.95rem; }
+  .cast-acts { gap:0.4rem; flex-wrap:wrap; align-items:center; }
+  .cast-more { margin-top:0.7rem; border-top:1px solid var(--line);
+               padding-top:0.5rem; }
+  .cast-more > summary { cursor:pointer; color:var(--accent); font-weight:600; }
+  .cast-grid { columns:18rem auto; column-gap:0.7rem; margin-top:0.6rem; }
+  .cast-box { border:1px solid var(--line); border-radius:8px;
+              padding:0.5rem 0.7rem 0.6rem; background:var(--surface);
+              break-inside:avoid; margin:0 0 0.7rem; }
+  .cast-area { font-size:0.72rem; text-transform:uppercase;
+               letter-spacing:0.06em; color:var(--ink-soft);
+               margin:0 0 0.35rem; font-weight:600; }
+  .cast-row2 { display:grid; gap:0.6rem; align-items:baseline;
+               grid-template-columns:1fr auto; font-size:0.84rem;
+               padding:0.14rem 0; border-top:1px solid var(--line); }
+  .cast-row2:first-of-type { border-top:0; }
+  .cast-row2 span:last-child { text-align:right; }
+
+  /* THE LIST. Numbers right, names left, and every row one line high — the
+     three pickers that used to sit on every row made a 143-name list eleven
+     screens long. They are one press away instead. */
+  .cast-tbl th, .cast-tbl td { padding:0.3rem 0.7rem 0.3rem 0; }
+  .cast-tbl td.num { text-align:right; font-family:var(--font-mono);
+                     font-size:0.85em; }
+  .cast-tbl th.num { text-align:right; }
+  .cast-here { color:var(--accent-ink); font-weight:700; }
+  .cast-cue { font-family:var(--font-mono); font-size:0.72rem;
+              color:var(--ink-soft); }
+  .cast-by { font-family:var(--font-mono); font-size:0.72rem;
+             color:var(--ink-soft); text-transform:uppercase;
+             letter-spacing:0.04em; }
+  .cast-open.on { border-color:var(--accent); color:var(--accent); }
+  .cast-form[hidden] { display:none; }
+  .cast-form td { background:var(--code-bg); }
+  .cast-rule { display:flex; gap:0.8rem; align-items:flex-end;
+               flex-wrap:wrap; margin:0; }
+  .cast-rule label { display:block; font-size:0.78rem; color:var(--ink-soft); }
+  .cast-sec { display:flex; align-items:baseline; gap:0.5rem;
+              margin:0.9rem 0 0.2rem; }
+  .cast-sec h2 { margin:0; font-size:1.05rem; }
+  /* NO GAPS BETWEEN THINGS (his note, 2026-09-03). The summary, the filters
+     and the list are one column of work, not three cards adrift. */
+  h1 { margin-bottom:0.6rem; }
+  .card { margin:0 0 0.5rem; }
+  .cast-filters { gap:0.3rem; margin:0 0 0.2rem; flex-wrap:wrap;
+                  align-items:center; }
+</style>
+
+<h1>Cast list · {{ world.name }}</h1>
+
+<div class="card">
+  {# THE SUMMARY IS THE OVERVIEW, and every part of it is one press below
+     (his rule, 2026-09-03). These four are of the WORLD, not of the filter —
+     a filter must not make the total move. #}
+  <p class="cast-line">
+    <b>{{ counts.all }} names</b> ·
+    {{ counts.new }} not in wiki ·
+    {{ counts.known }} in wiki ·
+    {{ counts.get('pending', 0) }} undecided
+    {%- if counted_at %} · counted {{ counted_at | ts }}{% endif %}
+  </p>
+
+  <div class="row cast-acts">
+    <form method="post" action="/world/{{ world.id }}/cast/count"
+          style="margin:0" data-loading="Counting names"
+          data-loading-sub="Every chapter in the world. No LLM call.">
+      <button class="quiet"
+              title="Reads every chapter again and recounts. No LLM call, no tokens, a few seconds.">Count names</button>
+    </form>
+    <form method="post" action="/world/{{ world.id }}/cast/rule"
+          style="margin:0"
+          data-run-modal="Ruling the undecided names"
+          data-run-done="run" data-run-done-label="See what it ruled">
+      <button {{ 'disabled' if not counts.get('pending', 0) }}
+              title="Asks the LLM what each undecided name is. Everything and Exacting do this at the start of a scan; on any other profile, this is how it gets done.">Rule
+        undecided · {{ counts.get('pending', 0) }}</button>
+    </form>
+  </div>
+
+  <details class="cast-more">
+    <summary>More info</summary>
+    <div class="cast-grid">
+      <div class="cast-box">
+        <h4 class="cast-area">Ruled by</h4>
+        {% for key, word in (('author', 'You'), ('model', 'LLM'),
+                             ('mechanical', 'Count'), ('none', 'Nobody')) %}
+        <div class="cast-row2"><span>{{ word }}</span>
+          <span class="mono">{{ by.get(key, 0) }}</span></div>
+        {% endfor %}
+      </div>
+      <div class="cast-box">
+        <h4 class="cast-area">Lines</h4>
+        <div class="cast-row2" title="How often a name is capitalised where a sentence did not just start. At or above this, the count rules it a name on its own.">
+          <span>Count rules it</span>
+          <span class="mono">≥ {{ (cap_line * 100) | round | int }}%</span></div>
+        <div class="cast-row2" title="Below the count's line, down to this one, the name is put to the LLM instead.">
+          <span>LLM rules it</span>
+          <span class="mono">{% if floor_line < cap_line %}{{ (floor_line * 100) | round | int }}–{{ (cap_line * 100) | round | int }}%{% else %}off{% endif %}</span></div>
+        <div class="cast-row2" title="A name used fewer times than this is not counted at all.">
+          <span>Fewest uses</span>
+          <span class="mono">{{ uses_line }}</span></div>
+        <div class="cast-row2"><span>Profile</span>
+          <span><a href="/profiles">{{ profile_label or 'Default' }}</a></span></div>
+      </div>
+    </div>
+  </details>
+</div>
+
+<div class="row cast-filters">
+  {# ONE NAME PER RULING. These pills, the pill on every row and the picker
+     inside every form all read from `census.RULINGS`, so a ruling is called
+     the same thing wherever it is met. #}
+  {% set flabel = dict(ruling_labels, all='All', missing='Not created') %}
+  {% for f in filters %}
+  <a class="pill {{ 'on' if show == f else '' }}"
+     href="/world/{{ world.id }}/cast?show={{ f }}{{ '&q=' ~ q if q else '' }}"
+     data-loading="Cast list"
+     {% if f == 'missing' %}title="Ruled worth an entry, and no scan has reached the chapter that would create it yet."
+     {% elif ruling_help.get(f) %}title="{{ ruling_help[f] }}"{% endif %}
+     >{{ flabel.get(f, f) }} <span class="muted">{{ counts.get(f, 0) }}</span></a>
+  {% endfor %}
+  <form method="get" action="/world/{{ world.id }}/cast" class="row"
+        style="gap:0.3rem; margin:0 0 0 0.4rem" data-loading="Cast list">
+    <input type="hidden" name="show" value="{{ show }}">
+    <input type="search" name="q" value="{{ q }}" placeholder="Name"
+           style="width:9rem">
+    <button class="quiet">Find</button>
+  </form>
+  {% if show != 'all' or q %}
+  <span class="muted" style="font-size:0.82rem"
+    >Showing {{ rows | length }} of {{ counts.all }}</span>
+  {% endif %}
+</div>
+
+{% if not rows %}
+  <div class="card" style="padding:1.25rem">
+    {% if counts.get('all', 0) %}
+      <p style="margin:0">No name matches.</p>
+    {% else %}
+      <p style="margin:0"><b>Nothing counted yet.</b>
+        <span class="muted">Press <em>Count names</em> — it costs nothing.</span></p>
+    {% endif %}
+  </div>
+{% else %}
+
+{# ONE ROW, rendered the same in both sections. A name already on the record
+   and a name that is not are the same KIND of thing with the same controls;
+   only where they sit and what they are marked with differs. #}
+{% macro row(r) %}
+<tr>
+  <td>
+    {% if r.known %}<span class="cast-here"
+       title="Already in your wiki. A scan files against it rather than creating anything.">✓</span> {% endif %}
+    {% if r.known_id %}
+      <a href="/world/{{ world.id }}/entity/{{ r.known_id }}"
+         data-loading="{{ (r.known_name or r.name) | named }}">{{ r.name | named }}</a>
+    {% else %}{{ r.name | named }}{% endif %}
+    {% if r.known and r.on_record is not none and not r.on_record %}
+      <span class="muted" style="font-size:0.78rem">· {{ r.known_name | named }}</span>
+    {% endif %}
+    {% if r.name | named != r.name %}
+      <span class="muted" style="font-size:0.78rem"
+            title="The manuscript writes it this way, so that is what the record stores and what every search matches. Only the display is title-cased.">“{{ r.name | named }}”</span>
+    {% endif %}
+    {% if r.kind_cue %}
+      <span class="cast-cue"
+            title="A mechanical guess from the words around it. The ruling is what counts.">{{ r.kind_cue }}?</span>
+    {% endif %}
+  </td>
+  <td class="num">{{ r.uses }}</td>
+  <td class="num">{{ (r.cap_ratio * 100) | round | int }}%</td>
+  {# BOTH ENDS OF A NAME'S LIFE, counted by the same census walk. One cell:
+     the range is the figure, and a name said once shows one chapter. #}
+  <td class="muted">{{ ('Ch ' ~ r.first_ordinal
+                        ~ ('–' ~ r.last_ordinal
+                           if r.last_ordinal and r.last_ordinal != r.first_ordinal
+                           else ''))
+                       if r.first_ordinal else '—' }}</td>
+  <td>
+    <span class="pill {{ 'ok' if r.ruling == 'entity' else ('warn' if r.ruling == 'pending' else '') }}"
+          title="{{ ruling_help.get(r.ruling, '') }}"
+      >{{ ruling_labels.get(r.ruling, r.ruling) }}</span>
+    {% if r.ruling == 'entity' and r.ruled_kind %}
+      <span class="cast-cue">{{ r.ruled_kind }}</span>
+    {% elif r.ruling == 'alias' and r.owner_name %}
+      <span class="cast-cue">{{ r.owner_name | named }}</span>
+    {% endif %}
+  </td>
+  <td class="cast-by">
+    {%- if r.ruled_by == 'author' %}You
+    {%- elif r.ruled_by == 'model' %}LLM
+    {%- elif r.ruled_by == 'mechanical' %}Count
+    {%- else %}—{% endif -%}
+  </td>
+  <td style="text-align:right">
+    <button type="button" class="quiet cast-open">Rule</button>
+  </td>
+</tr>
+{# THE FORM IS ONE PRESS DOWN. Three pickers on every row is three pickers
+   times two hundred names; here it is the full width of the table, opened on
+   the one row he wants. #}
+<tr class="cast-form" hidden>
+  <td colspan="7">
+    <form method="post" action="/world/{{ world.id }}/cast/{{ r.id }}/rule"
+          class="cast-rule"
+          data-loading="Ruling {{ r.name | named }}"
+          data-loading-sub="Your ruling outranks the count and every later LLM pass.">
+      <label>Ruling
+        {{ picker('ruling', 'enum', value=r.ruling,
+                  options=rulings,
+                  label=ruling_labels.get(r.ruling, ''),
+                  placeholder='Ruling') }}</label>
+      <label title="Read only when the ruling is worth an entry.">Kind
+        {{ picker('kind', 'enum', value=r.ruled_kind, options=kinds,
+                  label=r.ruled_kind or '', placeholder='Kind') }}</label>
+      {# `Same as`, not `Belongs to`: the queue's cast drawer already calls
+         this field that, and `Belongs to` is the FACT relation. Two words for
+         one field on two screens is the thing his first rule forbids. #}
+      <label title="Read only when the ruling is another name.">Same as
+        {{ picker('owner', 'entity', world_id=world.id, value=r.ruled_owner,
+                  label=r.owner_name or '', placeholder='Entity') }}</label>
+      <button class="quiet"
+              title="Worth an entry creates the entry now. Your ruling survives every recount.">Apply</button>
+    </form>
+  </td>
+</tr>
+{% endmacro %}
+
+{% macro table(items) %}
+<table class="grid cast-tbl">
+  <thead>
+    <tr>
+      <th>Name</th>
+      <th class="num" style="width:5rem">Uses</th>
+      <th class="num" style="width:7rem"
+          title="How often it is capitalised where a sentence did not just start. A name is nearly always; an ordinary word hardly ever.">Capitalised</th>
+      <th style="width:7rem" title="Where the book first and last uses this name.">Seen</th>
+      <th style="width:14rem">Ruling</th>
+      <th style="width:5rem">By</th>
+      <th style="width:4rem"></th>
+    </tr>
+  </thead>
+  <tbody>{% for r in items %}{{ row(r) }}{% endfor %}</tbody>
+</table>
+{% endmacro %}
+
+{# NEW NAMES FIRST. Putting the ones the record has never heard of on top is
+   what makes the separation useful: they are the only rows that can still
+   change what a scan does. #}
+{% if new_names %}
+<div class="cast-sec"><h2>Not in wiki</h2>
+  <span class="muted">{{ new_names | length }}</span></div>
+{{ table(new_names) }}
+{% endif %}
+
+{% if here %}
+<div class="cast-sec"><h2
+  title="An entry of this name, or a name that resolves to one. Recounted every scan; the ruling does not move.">In wiki</h2>
+  <span class="muted">{{ here | length }}</span></div>
+{{ table(here) }}
+{% endif %}
+
+{% endif %}
+
+<script>
+// One press opens the row's own form. Delegated, because the list is long and
+// two hundred listeners for a control he presses twice is two hundred too
+// many.
+document.addEventListener('click', function (ev) {
+  var b = ev.target.closest && ev.target.closest('.cast-open');
+  if (!b) return;
+  var form = b.closest('tr').nextElementSibling;
+  if (!form || !form.classList.contains('cast-form')) return;
+  var opening = form.hidden;
+  form.hidden = !opening;
+  b.classList.toggle('on', opening);
+});
+</script>
+{% endblock %}

@@ -57,7 +57,7 @@ assert pending == {"BJ", "Hank"}, pending
 print("auto-approval OK")
 
 # --- the Queue lists them; bulk approve and bulk reject both rule ---
-page = c.get("/world/1/queue").text
+page = c.get("/world/1/queue/classic").text
 assert "New aliases" in page and 'id="alias-bulk"' in page
 assert "Hank" in page and "BJ" in page
 rid = {r["alias"]: r["id"] for r in con.execute(
@@ -83,21 +83,21 @@ print("alias triage in the Queue OK")
 
 # --- approving queued entities offers a one-click refine of exactly them ---
 con.execute("INSERT INTO entities (world_id, type, name, status, created_at) "
-            "VALUES (1, 'character', 'Newbie', 'pending_approval', ?)",
+            "VALUES (1, 'character', 'Newbie', 'provisional', ?)",
             (time.time(),))
 newbie = con.execute("SELECT last_insert_rowid() AS id").fetchone()["id"]
 con.commit()
-r = c.post("/world/1/queue/bulk",
+r = c.post("/world/1/queue/classic/bulk",
            data={"action": "approve", "entity_ids": [newbie]},
            follow_redirects=False)
 assert "refine=%d" % newbie in r.headers["location"], r.headers["location"]
-chip = c.get("/world/1/queue?refine=%d" % newbie).text
+chip = c.get("/world/1/queue/classic?refine=%d" % newbie).text
 assert "Refine now" in chip
 assert "/world/1/refine?entity_ids=%d" % newbie in chip
 print("refine-after-approve chip OK")
 
 # --- the dashboard counts pending aliases as decisions ---
-con.execute("INSERT INTO aliases (entity_id, alias, approved) VALUES (?, 'Rex', 0)",
+con.execute("INSERT INTO aliases (entity_id, alias, approved, status) VALUES (?, 'Rex', 0, 'provisional')",
             (henrek,))
 con.commit()
 dash = c.get("/world/1").text
@@ -111,7 +111,7 @@ con.execute("INSERT INTO aliases (entity_id, alias, approved) VALUES (?, 'the mi
 con.execute("INSERT INTO aliases (entity_id, alias, approved) VALUES (?, 'Hnerek', 0)",
             (henrek,))
 con.commit()
-page = c.get("/world/1/queue").text
+page = c.get("/world/1/queue/classic").text
 assert 'name="kind_' in page and ">situational<" in page and ">misspelling<" in page
 rid2 = {r["alias"]: r["id"] for r in con.execute(
     "SELECT id, alias FROM aliases WHERE approved=0").fetchall()}

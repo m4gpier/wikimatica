@@ -13,6 +13,10 @@ from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+# Run on its own, this would reach a real backend: the recheck it books runs
+# for real on a background thread.
+import _offline  # noqa: E402,F401
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import wikimatica.db as db
 
@@ -20,6 +24,7 @@ db.DB_PATH = Path(tempfile.mkdtemp()) / "t.db"
 db.init()
 
 from wikimatica import ai, consolidate, pages
+import _fakecall as fakecall  # noqa: E402
 
 con = db.connect()
 con.execute("INSERT INTO worlds (name) VALUES ('W')")
@@ -67,7 +72,7 @@ def writer(prompt, model, timeout=600, **kwargs):
 
 
 before = canon()
-with patch("wikimatica.ai.call_json", side_effect=writer):
+with fakecall.patched(writer):
     pages.generate_prose(con, None, 1, "m")
 assert canon() == before, "the writing pass must never retire a fact"
 assert con.execute("SELECT COUNT(*) n FROM relationships").fetchone()["n"] == 0, \
@@ -96,6 +101,11 @@ print("the writing prompt asks only for writing, in chapter order OK")
 from wikimatica import linter as _lint
 topic_cut = ("<h2>Governance</h2><p>a (Ch 7) b (Ch 32)</p>"
              "<h2>Military Actions</h2><p>c (Ch 11) d (Ch 47)</p>")
+# Relationships and the Overview range over the whole story, and may.
+assert not _lint.out_of_order_sections(
+    "<h2>Overview</h2><p>a (Ch 1) b (Ch 60)</p>"
+    "<h2>History</h2><p>a (Ch 1) b (Ch 60)</p>"
+    "<h2>Relationships</h2><p>a (Ch 2) b (Ch 50)</p>")
 assert any("cut by topic" in v for v in _lint.out_of_order_sections(topic_cut)), \
     "a section restarting the story must be a violation"
 assert not _lint.out_of_order_sections(
@@ -178,7 +188,7 @@ def judge(verdict, confident=True):
         return ({"relationships": [], "spinoff_articles": []}, usage)
     return _f
 
-with patch("wikimatica.ai.call_json", side_effect=judge(True)):
+with fakecall.patched(side_effect=judge(True)):
     s = consolidate.consolidate_entity(con, None, 1, "m")
 assert s["candidates"] >= 1, s
 assert len(asked) == s["candidates"], "one focused call per candidate group"
@@ -196,7 +206,7 @@ print("judge sees one candidate group at a time, files to the Queue OK")
 con.execute("DELETE FROM proposals")
 con.execute("DELETE FROM dedup_ok")
 con.commit()
-with patch("wikimatica.ai.call_json", side_effect=judge(True, confident=False)):
+with fakecall.patched(side_effect=judge(True, confident=False)):
     s = consolidate.consolidate_entity(con, None, 1, "m")
 assert s["debatable"] >= 1 and s["duplicates"] == 0, s
 detail = con.execute("SELECT reason FROM proposals WHERE status='pending'").fetchone()
@@ -208,14 +218,14 @@ print("an unsure judge produces a debatable card, not a retirement OK")
 con.execute("DELETE FROM proposals")
 con.execute("DELETE FROM dedup_ok")
 con.commit()
-with patch("wikimatica.ai.call_json", side_effect=judge(False)):
+with fakecall.patched(side_effect=judge(False)):
     s = consolidate.consolidate_entity(con, None, 1, "m")
 assert s["distinct"] >= 1 and pending() == 0, s
 assert con.execute("SELECT COUNT(*) n FROM dedup_ok").fetchone()["n"] >= 1, \
     "a distinct ruling must be remembered"
 # Asked again, the pair is no longer even a candidate.
 asked.clear()
-with patch("wikimatica.ai.call_json", side_effect=judge(False)):
+with fakecall.patched(side_effect=judge(False)):
     s2 = consolidate.consolidate_entity(con, None, 1, "m")
 assert s2["candidates"] == 0 and not asked, "a remembered ruling must not be re-asked"
 print("a distinct ruling sticks and is never re-asked OK")
@@ -225,7 +235,7 @@ con.execute("DELETE FROM dedup_ok")
 con.commit()
 def broken(prompt, model, timeout=600, **kwargs):
     raise ai.ClaudeError("backend down")
-with patch("wikimatica.ai.call_json", side_effect=broken):
+with fakecall.patched(broken):
     s = consolidate.consolidate_entity(con, None, 1, "m")
 assert canon() == before, "a failed judge must never cost a fact"
 assert s["duplicates"] == 0, s
@@ -280,7 +290,7 @@ calls = []
 def counted(prompt, model, timeout=600, **kwargs):
     calls.append(prompt)
     return ({}, {"input_tokens": 1, "output_tokens": 1, "log_name": None})
-with patch("wikimatica.ai.call_json", side_effect=counted):
+with fakecall.patched(counted):
     consolidate.sort_out_entity(con, None, 1, "m", ask=False)
 assert not calls, "ask=False must not call the model at all"
 print("mechanical-only mode makes no calls OK")
@@ -321,25 +331,72 @@ rc.commit()
 
 launched = {}
 def _fake_start(kind, model, world_id, items, overridden,
-                target_entities=None, sort_out=False):
+                target_entities=None, sort_out=False, **kw):
     launched.update(kind=kind, items=len(items), targets=target_entities,
                     sort_out=sort_out)
     return 999
 
-with patch("wikimatica.routers.scans.runner.start_run", side_effect=_fake_start):
+# The door is shut by default, and says why rather than 500ing.
+r = _c.post("/world/1/entity/1/recheck", data={"model": "m"},
+            headers={"accept": "application/json"})
+# REFINE IS BACK ONLINE (plan §18.10). `web.REFINE_OFFLINE` was never about
+# the feature -- it shut the LEGACY write door, which files facts with no
+# citation. The per-entity button runs the rebuilt path now, where every fact
+# goes through `intake` anchored and scored.
+#
+# AND IT IS PRICED BEFORE IT SPENDS. A recheck reads every chapter, so on a
+# 25-chapter entity it is 26 calls and the budget gate stops to ask -- which
+# is the gate doing its job, not the button failing. That it fires here is
+# also the proof the uncapped case survived the launcher: capped at fifteen it
+# would have been under the limit and sailed through silently.
+assert r.json().get("needs_confirm"), (r.status_code, r.text)
+assert "26 call" in r.json()["what"], r.json()["what"]
+r = _c.post("/world/1/entity/1/recheck",
+            data={"model": "m", "confirm": "true"},
+            headers={"accept": "application/json"})
+assert r.status_code == 200 and r.json().get("run_id"), r.text
+
+# THE GUARANTEE THIS FILE EXISTS FOR, re-asserted against the rebuilt path:
+# Complete Recheck reads EVERY chapter whether its text moved or not, where a
+# plain Refine stops at its densest-fifteen default. That difference is the
+# whole reason there are two buttons.
+booked = {}
+
+
+def _fake_refine(world_id, model, **kw):
+    booked.clear()
+    booked.update(kw)
+    return 999
+
+
+with patch("wikimatica.runner.start_refine", side_effect=_fake_refine):
     r = _c.post("/world/1/entity/1/recheck", data={"model": "m"},
                 headers={"accept": "application/json"})
 assert r.status_code == 200, (r.status_code, r.text[:200])
-assert launched["kind"] == "refine", launched
-assert launched["items"] == 25, f"every chapter must be re-read, got {launched['items']}"
-assert launched["sort_out"] is True, "the recheck must chain the sort out"
-assert launched["targets"] == ["Kaeli"], launched
+assert booked["force"] is True, "a recheck must not skip an unchanged chapter"
+assert booked["cap"] == 0, "and must not stop at the densest fifteen"
+assert booked["selection"]["entities"] == [1], booked["selection"]
+assert set(booked["mode"]) == {"reread", "judge", "audit"}, \
+    "the recheck must chain the sort out, which is what `judge` now means"
 
-# Refine, by contrast, still stops at its densest-fifteen default.
-launched.clear()
-with patch("wikimatica.routers.scans.runner.start_run", side_effect=_fake_start):
+# Refine, by contrast, keeps the cap and the skip.
+with patch("wikimatica.runner.start_refine", side_effect=_fake_refine):
     _c.post("/world/1/entity/1/refine", data={"model": "m"},
             headers={"accept": "application/json"})
-assert launched["items"] == 15, launched
-assert launched["sort_out"] is False, "plain Refine must not chain the sort out"
+assert not booked.get("force"), "a plain refine must still skip unchanged chapters"
+assert booked["mode"] == ("reread",), "plain Refine must not chain the sort out"
+
+# ...and the cap it keeps is a real fifteen, measured through the planner
+# rather than trusted: the two buttons must differ in what they READ, not only
+# in what they pass.
+import wikimatica.db_next as _dn  # noqa: E402
+from wikimatica import refine as _refine  # noqa: E402
+_rec = _dn.connect()
+try:
+    _sel = _refine.scope(_rec, 1, entities=[1])
+    assert len(_refine.plan(_rec, 1, _sel)["chapters"]) == 15
+    assert len(_refine.plan(_rec, 1, _sel, force=True, cap=0)["chapters"]) == 25
+finally:
+    _rec.close()
+
 print("Complete Recheck re-reads every chapter and chains the sort out OK")

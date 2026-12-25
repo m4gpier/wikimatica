@@ -1,0 +1,183 @@
+{% extends "base.html" %}
+{% from "_picker.html" import picker %}
+{% block title %}Website · {{ world.name }}{% endblock %}
+{% block main_class %}main-wide{% endblock %}
+
+{# THE WEBSITE SCREEN. Off for every world until switched on here. Settings
+   are stored apart from the build, so a rebuild never loses them; the build
+   itself is publish.build behind POST /world/{id}/export. #}
+
+{% block content %}
+<style>
+  .ws-grid { columns:26rem auto; column-gap:0.7rem; }
+  .ws-box { border:1px solid var(--line); border-radius:8px;
+            background:var(--surface); padding:0.6rem 0.8rem 0.8rem;
+            break-inside:avoid; margin:0 0 0.7rem; }
+  .ws-box h2 { margin:0 0 0.5rem; font-size:0.78rem; text-transform:uppercase;
+               letter-spacing:0.06em; color:var(--ink-soft); font-weight:600;
+               display:flex; justify-content:space-between; }
+  .ws-row { display:grid; grid-template-columns:9rem 1fr; gap:0.6rem;
+            align-items:center; padding:0.25rem 0; }
+  .ws-row > label { font-size:0.88rem; font-weight:600; }
+  .ws-row input[type=text], .ws-row input[type=url], .ws-row textarea,
+  .ws-box textarea { width:100%; box-sizing:border-box; }
+  .ws-nav, .ws-cat { display:grid; gap:0.35rem; align-items:center;
+                     padding:0.2rem 0; }
+  .ws-nav { grid-template-columns:6.5rem 9rem 1fr auto; }
+  .ws-cat { grid-template-columns:1.4rem 3.2rem 1fr 9rem 2.5rem; }
+  .ws-cat .sym { width:1.2rem; height:1.2rem; color:var(--accent); }
+  .ws-cat input, .ws-cat select, .ws-nav input, .ws-nav select {
+    min-width:0; width:100%; box-sizing:border-box; }
+  .ws-num { text-align:right; font-family:var(--font-mono); }
+  .ws-state { display:flex; gap:0.8rem; align-items:center; flex-wrap:wrap; }
+</style>
+
+<div class="page-head">
+  <h1>Website</h1>
+  <div class="ws-state">
+    <span class="pill{{ ' on' if cfg.enabled else '' }}">{{ 'Publishing on' if cfg.enabled else 'Publishing off' }}</span>
+    <form method="post" action="/world/{{ world.id }}/website" class="inline">
+      <input type="hidden" name="only" value="enabled">
+      <input type="hidden" name="enabled" value="{{ '0' if cfg.enabled else '1' }}">
+      <button class="quiet">{{ 'Turn off' if cfg.enabled else 'Turn on' }}</button>
+    </form>
+    {% if cfg.enabled and not cutoff_error %}
+    <form method="post" action="/world/{{ world.id }}/export" class="inline"
+          data-loading="Building website">
+      <button>Build website</button>
+    </form>
+    {% endif %}
+  </div>
+</div>
+
+{% if not cfg.enabled %}
+<p class="muted">Nothing is written to disk while publishing is off.</p>
+{% endif %}
+
+{% if cutoff_error %}<p role="alert" class="card">{{ cutoff_error }}</p>{% endif %}
+<div class="ws-grid">
+  <div class="ws-box">
+    <h2>{{ "All chapters" if cutoff_error else "Build" }} <span>{{ articles + stubs }} pages</span></h2>
+    <div class="ws-row"><label>Articles</label><span class="ws-num">{{ articles }}</span></div>
+    <div class="ws-row"><label title="Collected information, not yet written in full.">Stubs</label><span class="ws-num">{{ stubs }}</span></div>
+    {% if held %}<div class="ws-row"><label title="First appears after the publication cutoff.">Held back</label><span class="ws-num">{{ held }}</span></div>{% endif %}
+    <div class="ws-row"><label>Folder</label><span class="mono" style="overflow-wrap:anywhere; font-size:0.82rem">{{ out_dir }}</span></div>
+    <div class="ws-row"><label>Last build</label><span>{{ last.generated if last else 'None' }}{% if last %} · <a href="/world/{{ world.id }}/reader-view" target="_blank" rel="noopener">Reader view</a>{% endif %}</span></div>
+    <div class="ws-row"><label title="Send readers here with a search term in place of {query}.">Search link</label><span class="mono" style="overflow-wrap:anywhere; font-size:0.82rem">{{ search_template }}</span></div>
+    <p class="muted" style="margin:0.5rem 0 0; font-size:0.85rem">Upload the
+      folder's contents to any static host. Unreviewed entries, author notes
+      and anything past the cutoff are left out of the build.</p>
+  </div>
+
+  <form method="post" action="/world/{{ world.id }}/website" id="ws-form" style="display:contents">
+  <div class="ws-box">
+    <h2>Site</h2>
+    <div class="ws-row"><label for="world-symbol">World symbol</label>
+      <select id="world-symbol" name="symbol">{% for option in symbol_options %}
+        <option value="{{ option.id }}" {{ 'selected' if cfg.symbol == option.id }}>{{ option.label }}</option>
+      {% endfor %}</select></div>
+    <div class="ws-row"><label for="ws-title">Title</label>
+      <input type="text" id="ws-title" name="title" value="{{ cfg.title }}" placeholder="{{ world.name }}"></div>
+    <div class="ws-row"><label for="ws-welcome">Welcome</label>
+      <textarea id="ws-welcome" name="welcome" rows="3">{{ cfg.welcome }}</textarea></div>
+    <div class="ws-row"><label for="ws-corner" title="Shown on the homepage. Blank leaves it out.">Author's corner</label>
+      <textarea id="ws-corner" name="corner" rows="3">{{ cfg.corner }}</textarea></div>
+    <div class="ws-row"><label for="ws-base" title="The site's public address, if known. Used for share links.">Address</label>
+      <input type="url" id="ws-base" name="base_url" value="{{ cfg.base_url }}" placeholder="https://"></div>
+  </div>
+
+  <div class="ws-box">
+    <h2>Publication cutoff</h2>
+    <div class="ws-row"><label title="Nothing after this chapter is in the build.">Publish to</label>
+      {{ picker('cutoff_chapter_id', 'chapter', world_id=world.id,
+                value=cutoff.id if cutoff else '',
+                label=cutoff.label if cutoff else '', placeholder=('Select a chapter' if cutoff_error else 'All chapters')) }}</div>
+    {% if cutoff or cutoff_error %}<label class="muted" style="font-size:0.85rem"><input type="checkbox" name="cutoff_clear" value="1"> Publish all chapters</label>{% endif %}
+    <p class="muted" style="margin:0.5rem 0 0; font-size:0.85rem">With a cutoff,
+      every page is a stub built from the published chapters only.</p>
+  </div>
+
+  <div class="ws-box">
+    <h2>Spotlight</h2>
+    <div class="ws-row"><label for="ws-spot" title="0 hides the spotlight.">Articles</label>
+      <input type="number" id="ws-spot" name="spotlight_count" min="0" max="20" value="{{ cfg.spotlight_count }}" style="width:5rem"></div>
+    <div class="ws-row"><label title="Shown first. The rest are the most mentioned.">Pinned</label>
+      {{ picker('pinned', 'entity', world_id=world.id, multi=true,
+                values=pinned | map(attribute='id') | list,
+                label=(pinned | map(attribute='name') | map('named') | join(', ')),
+                placeholder='None') }}</div>
+  </div>
+
+  <div class="ws-box">
+    <h2>Category bar <span>{{ categories | length }}</span></h2>
+    {% for c in categories %}
+    <div class="ws-cat" title="{{ c.count }} published">
+      {{ sym(c.symbol) | safe }}
+      <input type="number" name="cat_ord" value="{{ loop.index }}" min="1" title="Order">
+      <input type="hidden" name="cat_key" value="{{ c.key }}">
+      <input type="text" name="cat_label" value="{{ c.own }}" placeholder="{{ c.label }}" title="Label">
+      {{ picker('cat_symbol', 'enum', options=symbol_options, value=c.chosen,
+                label=symbol_label.get(c.chosen, ''), placeholder='Default') }}
+      <span class="ws-num muted">{{ c.count }}</span>
+    </div>
+    {% endfor %}
+    <p class="muted" style="margin:0.5rem 0 0; font-size:0.85rem">A category
+      with no published pages is left off the bar.</p>
+  </div>
+
+  <div class="ws-box">
+    <h2>Pages and links <span id="ws-navn">{{ cfg.nav | length }}</span></h2>
+    <div id="ws-navs">
+      {% for n in cfg.nav %}
+      <div class="ws-nav">
+        <select name="nav_kind"><option value="embed"{{ ' selected' if n.kind == 'embed' else '' }}>Embed</option><option value="link"{{ ' selected' if n.kind == 'link' else '' }}>Link</option></select>
+        <input type="text" name="nav_label" value="{{ n.label }}" placeholder="Label" title="Menu / Label puts it in a menu">
+        <input type="url" name="nav_url" value="{{ n.url }}" placeholder="https://">
+        <button type="button" class="quiet ws-del" title="Remove">&times;</button>
+      </div>
+      {% endfor %}
+    </div>
+    <button type="button" class="quiet" id="ws-add" style="margin-top:0.35rem">Add page</button>
+    <p class="muted" style="margin:0.5rem 0 0; font-size:0.85rem">Embed shows
+      another site inside a page of this one. Link opens it.</p>
+  </div>
+
+  <div class="ws-box">
+    <h2>Look</h2>
+    <div class="ws-row"><label>Theme</label>
+      {{ picker('theme', 'enum', options=theme_options, value=cfg.theme,
+                label=theme_label.get(cfg.theme, ''), placeholder='App theme') }}</div>
+    <label for="ws-css" style="font-size:0.88rem; font-weight:600" title="Loaded after the site's own styles on every page.">Custom CSS</label>
+    <textarea id="ws-css" name="custom_css" rows="6" class="mono" spellcheck="false">{{ cfg.custom_css }}</textarea>
+  </div>
+  </form>
+</div>
+
+<div class="row" style="margin-top:0.3rem">
+  <button form="ws-form">Save</button>
+</div>
+
+<template id="ws-navt">
+  <div class="ws-nav">
+    <select name="nav_kind"><option value="embed">Embed</option><option value="link">Link</option></select>
+    <input type="text" name="nav_label" placeholder="Label" title="Menu / Label puts it in a menu">
+    <input type="url" name="nav_url" placeholder="https://">
+    <button type="button" class="quiet ws-del" title="Remove">&times;</button>
+  </div>
+</template>
+<script>
+(function () {
+  var box = document.getElementById('ws-navs');
+  var n = document.getElementById('ws-navn');
+  function count() { n.textContent = box.children.length; }
+  document.getElementById('ws-add').addEventListener('click', function () {
+    box.appendChild(document.getElementById('ws-navt').content.cloneNode(true));
+    count();
+  });
+  box.addEventListener('click', function (e) {
+    var b = e.target.closest('.ws-del');
+    if (b) { b.closest('.ws-nav').remove(); count(); }
+  });
+})();
+</script>
+{% endblock %}
